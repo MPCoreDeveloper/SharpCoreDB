@@ -8123,3 +8123,38 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `C:\Users\Posse\AppData\Local\Cline\SharpCoreDB-2.3.17-christmas-linkedin.txt`; the HTML source is
   `C:\Users\Posse\AppData\Local\Cline\render\sharpcoredb-2.3.17-christmas.html`.
 
+
+### 2026-12-25 — release 2.3.18: concurrent writers (R-CW, #917), PostgreSQL-wire feature pass, temporal and queue fixes
+
+- Release content: everything in `docs/CHANGELOG.md` › `[2.3.18]` — the MVCC / multi-writer work of requirement R-CW
+  (phases 2a–3: `MvccStore`, `MvccTable`, `ConcurrencyMode.MultiWriter`, snapshots, first-committer-wins row conflicts,
+  the store's log as its own WAL, durable `DROP TABLE`, secondary indexes, the shared `WHERE` evaluator, the server
+  hosting a multi-writer database, retryable `40001`, the kill -9 harness on that layout), the PostgreSQL-wire feature
+  pass (#912 notice, #913 durability suite, #914 advisory locks, #915 LISTEN/NOTIFY, #916 RLS through `CREATE POLICY`,
+  #920 shared advisory locks and `pg_advisory_unlock_all()`, and the #914 follow-ups), the reporter's #917 findings
+  (first-committer-wins against committed history, `SKIP LOCKED` after `LIMIT`/`OFFSET`, `WITH … UPDATE … FROM`, the
+  bound `LIMIT`, `SKIP LOCKED` inside a subquery and inside a CTE body, the computed `SET`/`DELETE` shapes, the
+  `WITH … UPDATE … RETURNING` Describe/Execute mismatch that broke the connection), #922 (UTC `DateTime` through EF
+  Core), #923 (`CHANGES()` per connection), #924 (EF Core `DateTimeOffset`/`DateOnly`/`TimeOnly`/`TimeSpan`), #925
+  (closed PostgreSQL connection released its session; `53300` at the session quota), and the earlier #908–#911, #918
+  and #919 fixes that were in `[Unreleased]`.
+- Version metadata: the 28 packable `src/*` projects move 2.3.17 → 2.3.18 with the 2.3.18 `PackageReleaseNotes`;
+  `Directory.Packages.props` `<SharpCoreDBVersion>` moves 2.3.17 → 2.3.18; the core package's
+  `PackageValidationBaselineVersion` advances 2.3.16 → 2.3.17 (the published baseline).
+- `docs/CHANGELOG.md` gains `## [2.3.18] - 2026-12-25` directly under `[Unreleased]`, so the whole Unreleased block
+  becomes the release.
+- Front-door docs rewritten for the actual release content (the version stamps were bumped mechanically, the release
+  prose by hand so the 2.3.17 text is not relabelled): `README.md`, `NuGet.README.md` and the identical
+  `src/SharpCoreDB/README.md` / `src/SharpCoreDB/NuGet.README.md` carry the six-bullet "Current release — v2.3.18
+  (2026-12-25)" block and the 2.3.18 install snippet; `ROADMAP.md` (Last updated 2.3.18 · 2026-12-25, a new v2.3.18
+  section above the 2.3.17 one); `docs/PROJECT_STATUS.md` (version, the 2.3.18 current-release paragraph, and 2.3.17
+  restored as the previous-release paragraph); `docs/FEATURE_MATRIX.md` (header, the measured suite numbers of this
+  release — 12 800 tests in 15 projects, 0 failed — and the 2.3.18 / 2.3.17 paragraphs); `docs/INDEX.md` (status line
+  and the `[2.3.18]` + `[2.3.17]` changelog pointers); the package READMEs under `src/` (current-version stamps,
+  instalment snippets and the "inherits the core 2.3.18 engine changes" bullets, with the "introduced in v2.3.17"
+  history lines kept on 2.3.17).
+- Verified on the release tree: `dotnet build SharpCoreDB.CI.slnf -c Release` **0 errors**; all 15 test suites green
+  (SharpCoreDB.Tests 9 991 / 0 failed / 1 skipped, VectorSearch 372, EF Core 180, Functional.Linq2DB 99, Server
+  integration 999, Provider.Sync 137, Analytics 393, CQRS 99, EventSourcing 90, Functional 98, Functional.Dapper 3,
+  Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Search 272 — **12 800 tests, 0 failed**).
+- Commit: release commit on `master`, pushed to `origin/master`.

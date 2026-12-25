@@ -5,13 +5,13 @@
 
   **Dapper Integration · Health Checks · Repository Pattern · Bulk Operations · Performance Monitoring · FluentMigrator**
 
-  **Version:** 2.3.17
+  **Version:** 2.3.18
   **Status:** Production Ready
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
   [![.NET](https://img.shields.io/badge/.NET-10.0-blue.svg)](https://dotnet.microsoft.com/download)
   [![C#](https://img.shields.io/badge/C%23-14-blueviolet.svg)](https://learn.microsoft.com/dotnet/csharp/)
-  [![NuGet](https://img.shields.io/badge/NuGet-2.3.17-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
+  [![NuGet](https://img.shields.io/badge/NuGet-2.3.18-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
 
 </div>
 
@@ -19,10 +19,10 @@
 
 Convenience extensions package for `SharpCoreDB`.
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
--  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
--  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  **Aligned package metadata and version references to the synchronized 2.3.18 release line.**
+-  Inherits the core 2.3.18 engine changes: multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED), the PostgreSQL-wire feature set (advisory locks including the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, CREATE POLICY row-level security) and the temporal, queue and EF Core fixes.
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -67,17 +67,17 @@ services.Configure<ProcessorOptions>(options =>
 
 Explicit configuration is preserved and is not overwritten by the extension.
 
-## Changes in v2.3.17
+## Changes in v2.3.18
 
-- Package/docs synchronized to `v2.3.17`
+- Package/docs synchronized to `v2.3.18`
 - Guidance updated for optional migration/health scenarios
 - FluentMigrator now defaults to SQLite syntax compatibility when using `AddSharpCoreDBFluentMigrator()`
-- Inherits core reliability improvements from SharpCoreDB v2.3.17
+- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.18
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.17
+dotnet add package SharpCoreDB.Extensions --version 2.3.18
 ```
 
 ## Documentation

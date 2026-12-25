@@ -14,9 +14,9 @@ This directory contains examples demonstrating how to use @sharpcoredb/client to
 - Connection pooling patterns
 - Error handling and latency checks
 
-## Changes in v2.3.17
+## Changes in v2.3.18
 
-- Example docs aligned to the current `v2.3.17` server/client release line
+- Example docs aligned to the current `v2.3.18` server/client release line
 - References updated for gRPC-first server usage
 
 ## Prerequisites

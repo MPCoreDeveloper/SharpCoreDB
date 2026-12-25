@@ -80,10 +80,10 @@ This is the foundation for:
 
 ```bash
 # Core database
-dotnet add package SharpCoreDB --version 2.3.17
+dotnet add package SharpCoreDB --version 2.3.18
 
 # Vector search extension
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.17
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.18
 ```
 
 ### 2. Register Vector Search

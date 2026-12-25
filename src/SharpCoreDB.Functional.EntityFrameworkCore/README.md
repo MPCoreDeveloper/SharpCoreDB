@@ -2,13 +2,13 @@
 
 Entity Framework Core adapter for `SharpCoreDB.Functional`.
 
-**Version:** `v2.3.17`
+**Version:** `v2.3.18`
 **Package:** `SharpCoreDB.Functional.EntityFrameworkCore`
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
--  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
--  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  **Aligned package metadata and version references to the synchronized 2.3.18 release line.**
+-  Inherits the core 2.3.18 engine changes: multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED), the PostgreSQL-wire feature set (advisory locks including the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, CREATE POLICY row-level security) and the temporal, queue and EF Core fixes.
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,7 +18,7 @@ Entity Framework Core adapter for `SharpCoreDB.Functional`.
 - `Task<Seq<T>>` for sequence-based query results
 - Complements `SharpCoreDB.EntityFrameworkCore` provider usage
 
-## Changes in v2.3.17
+## Changes in v2.3.18
 
 - Functional EF Core adapter introduced in `v2.3.17`
 - Documentation aligned with modular functional package family
@@ -27,7 +27,7 @@ Entity Framework Core adapter for `SharpCoreDB.Functional`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.17
+dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.18
 ```
 
 ## Documentation

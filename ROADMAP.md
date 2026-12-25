@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.17 · 2026-12-24 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.18 · 2026-12-25 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -83,7 +83,7 @@ databases and the per-tenant databases a tenant gets provisioned with.
 - ✅ **gRPC over HTTPS** (HTTP/2 + HTTP/3) — primary protocol
 - ✅ **Binary TCP handler, REST API, WebSocket streaming** — secondary protocols
 - ✅ **Multi-database hosting + system databases** (`master`, `model`, `msdb`, `tempdb`) — one `DatabaseInstance` and one transaction gate per hosted database
-- ✅ **PostgreSQL wire endpoint** — PostgreSQL-shaped catalog (`pg_class`, `pg_attribute`, `pg_index`, `pg_sequences`, `pg_get_functiondef`) and PostgreSQL dialect profile; `FOR UPDATE` / `SKIP LOCKED` are handled as a write (2.3.16–2.3.17)
+- ✅ **PostgreSQL wire endpoint** — PostgreSQL-shaped catalog (`pg_class`, `pg_attribute`, `pg_index`, `pg_sequences`, `pg_get_functiondef`) and PostgreSQL dialect profile; `FOR UPDATE` / `SKIP LOCKED` are handled as a write (2.3.16–2.3.18)
 - ✅ **TLS 1.2+ enforced** — no plain HTTP endpoints
 - ✅ **JWT authentication + optional mTLS**
 - ✅ **RBAC** (Admin / Writer / Reader roles)
@@ -210,6 +210,32 @@ databases and the per-tenant databases a tenant gets provisioned with.
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.18 — concurrent writers (R-CW, #917), PostgreSQL-wire feature pass, temporal and queue fixes (2026-12-25)
+
+**The concurrent-writers release.** Requirement R-CW lands end to end: `ConcurrencyMode.MultiWriter` puts a database's
+tables on an MVCC store — commit-LSN snapshots, append-only row versions with per-row first-committer-wins conflicts, a
+crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes on the store, one shared `WHERE` evaluator
+for both layouts, and the server hosting a multi-writer database (a session's transaction is its own handle on the
+store, a write conflict answers retryable `40001` / gRPC `Aborted`, and the kill -9 / restart harness runs on that
+layout). `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows rather than the database, and a write statement's
+`IN (SELECT … FOR UPDATE SKIP LOCKED)` — with a literal or a bound `LIMIT $n` — or a `WITH` CTE body carrying the clause
+claims the rows it chose, so queue workers skip each other's rows instead of colliding.
+
+Over the **PostgreSQL wire**: advisory locks (`pg_advisory_xact_lock` / `pg_try_advisory_xact_lock`,
+`pg_advisory_lock` / `pg_try_advisory_lock`, the shared forms, `pg_advisory_unlock_shared` / `pg_advisory_unlock_all()`,
+`hashtext` / `hashtextextended` keys over literals and parameters), `LISTEN` / `NOTIFY` with transactional delivery and
+an idle listener woken without polling, row-level security through `CREATE POLICY` / `DROP POLICY` / `ALTER TABLE …
+ENABLE ROW LEVEL SECURITY`, a `NoticeResponse` when a row-locking clause is dropped, and the kill -9 / restart
+durability suite published under concurrent writes. A session that closes gives its session back, and a tenant at its
+session quota is refused with `53300` instead of a failed login (#925); a `WITH … UPDATE … RETURNING` answers its rows
+instead of breaking the connection.
+
+**EF Core**: `DateTime` (UTC instants), `DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan` round-trip, plain and
+nullable (#922, #924); two live `DbContext`s on one file share the process-wide engine pool (#918). **Single-file
+storage**: `DROP TABLE` takes the table's blocks with it (#919). **Queue-safe writes**: `SELECT CHANGES()` and
+`ExecuteNonQuery()` report the connection's own last statement on any thread (#923).
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) › `[2.3.18]`.
 
 ### v2.3.17 — schema and metadata contract (#874), PostgreSQL-wire catalog parity, single-file durability fixes (2026-12-24)
 
@@ -462,9 +488,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.17)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.18)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.17**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.18**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

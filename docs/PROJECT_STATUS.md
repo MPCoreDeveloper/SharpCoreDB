@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.17 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.17 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 24, 2026
+**Version:** 2.3.18 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.18 release on the main branch · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 25, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -24,27 +24,33 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.17` (2026-12-24)** — **the schema and metadata contract release (issue #874) plus a
-PostgreSQL-wire catalog pass**. Issue #874 lands end to end: `TableInfo.Schema`/`LocalName` split a schema-qualified
-name, `CREATE SCHEMA`/`DROP SCHEMA` and `IMetadataProvider.GetSchemas()` report the schemas, and tables, views,
-indexes, sequences and procedures carry their schema on both storage layouts — in `information_schema`, in the
-`pg_catalog` views and over gRPC. Sequences join the contract (`CREATE SEQUENCE`, `NEXT VALUE FOR`,
-`information_schema.sequences`, `IMetadataProvider.GetSequences()`), `GENERATED … AS IDENTITY` honours
-`START WITH`/`INCREMENT BY` and refuses an explicit value, `ColumnInfo` gains the computed/identity metadata, and
-`ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` plus `DROP CONSTRAINT` work on both
-layouts. Over the **PostgreSQL wire** the catalog answers in PostgreSQL's own shapes: catalog columns in their
-PostgreSQL types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`,
-honest index access methods (`relam` 403/405, `USING btree`/`USING hash`), schema-qualified objects in their schema,
-`pg_attrdef`/`pg_depend` with or without the `pg_catalog.` prefix, `'\x0102ff'::bytea` hex literals, `RETURNING *` on
-a schema-qualified INSERT, and result columns typed from the schema (joins and the known aggregates included).
-**Single-file storage** carries the durability fixes of #899 and #903–#906: a queued block write is pending until its
-bytes are committed, the raw write stream takes the storage lock, a no-op VACUUM returns its page, corruption is
-reported instead of self-healed, and a raw/delta write clears the Compressed flag. Also in 2.3.17: the EF Core
-provider writes SQL literals culture-invariantly (`2.5`, never `2,5`) and leaves generated columns to the database,
-`SharpCoreDB.Server` removes the embedded WebAdmin portal (management lives in SCDMS), `CAST` over a derived table or
-join and a correlated subquery's derived table/join condition/recursive CTE read the enclosing row correctly, and the
-new-code SonarCloud backlog dropped 660 → 248 with the gate green. No public signature removed. Notes:
-[`CHANGELOG.md`](CHANGELOG.md) › `[2.3.17]`.
+The **current release is `2.3.18` (2026-12-25)** — **the concurrent-writers release (requirement R-CW, issue #917) plus
+a PostgreSQL-wire feature pass**. `ConcurrencyMode.MultiWriter` puts a database's tables on an MVCC store:
+commit-LSN snapshots, append-only row versions with per-row first-committer-wins conflicts, a crash-safe log that is its
+own WAL, durable `DROP TABLE`, secondary indexes on the store, one shared `WHERE` evaluator for both layouts, and the
+server hosting that layout — a session's transaction is its own handle on the store, a write conflict answers retryable
+`40001` (gRPC `Aborted`), and the kill -9 / restart harness runs on it. `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]`
+locks rows rather than the database; a write statement's `IN (SELECT … FOR UPDATE SKIP LOCKED)` (literal or bound
+`LIMIT $n`) and a `WITH` CTE body carrying the clause claim the rows they chose, so queue workers skip each other's rows.
+Over the **PostgreSQL wire**: advisory locks (`pg_advisory_xact_lock`/`pg_advisory_lock`, the shared variants,
+`pg_advisory_unlock_all()`, `hashtext`/`hashtextextended` keys), `LISTEN`/`NOTIFY` with transactional delivery, row-level
+security through `CREATE POLICY`/`DROP POLICY`, a `NoticeResponse` when a row-locking clause is dropped, and the kill -9
+durability suite (#912–#916, #920). A closed connection gives its session back and a tenant at its session quota is
+refused with `53300` (#925); a `WITH … UPDATE … RETURNING` answers its rows instead of breaking the connection. **EF
+Core**: `DateTime` UTC instants, `DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan` round-trip, plain and nullable
+(#922, #924), and two live `DbContext`s on one file share the process-wide engine pool (#918). **Single-file storage**:
+`DROP TABLE` takes the table's blocks with it (#919). **Queue-safe writes**: `SELECT CHANGES()` and `ExecuteNonQuery()`
+report the connection's own last statement on any thread (#923). Suites on the release tree: 15 projects, 12 800 tests,
+0 failed; `SharpCoreDB.CI.slnf` 0 errors. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.18]`.
+
+The **previous release was `2.3.17` (2026-12-24)** — **the schema and metadata contract (issue #874) plus a
+PostgreSQL-wire catalog pass**: schemas end to end (`TableInfo.Schema`/`LocalName`, `CREATE SCHEMA`/`DROP SCHEMA`,
+schema-qualified tables, views, indexes, sequences and procedures on both layouts, in `information_schema`, `pg_catalog`
+and gRPC), sequences and `GENERATED … AS IDENTITY`, computed/identity column metadata,
+`ALTER TABLE … ADD [CONSTRAINT name] …` / `DROP CONSTRAINT`, the PostgreSQL-shaped catalog (`pg_sequences`, `CALL` and
+`pg_get_functiondef`, index access methods, hex `bytea` literals, `RETURNING *`), the single-file durability fixes
+(#899, #903–#906), culture-invariant EF Core SQL literals and the WebAdmin removal from `SharpCoreDB.Server`.
+Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.17]`.
 
 The **previous release was `2.3.16` (2026-12-22)** — **the SQLite/PostgreSQL/T-SQL compatibility release**. A live
 **SQLite syntax oracle** checks every corpus case against real SQLite 3.55 on both storage layouts, the
@@ -330,7 +336,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   `SharpCoreDB.HybridSearch` and `SharpCoreDB.Aspire.Hosting` ship on this line for the first time
 - ✅ **2.1.0 was published from `master`, and `2.1.1` followed as a patch (2026-10-25)** — the publish
   trigger is the `push: branches: [master]` job in `.github/workflows/ci.yml`, which packs and pushes the
-  28 packages; `2.3.17` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
+  28 packages; `2.3.18` is the current release. History: [`CHANGELOG.md`](CHANGELOG.md).
 - ✅ **Linux/macOS data-integrity defect fixed** — the AES-GCM cipher caches were shared across threads,
   which is only safe on Windows (dotnet/runtime#53320); they are thread-affine now, so concurrent
   encryption cannot corrupt a cipher's native state or repeat a nonce off Windows

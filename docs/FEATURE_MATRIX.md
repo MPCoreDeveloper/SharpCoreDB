@@ -1,21 +1,29 @@
-# SharpCoreDB Feature Matrix (2.3.17)
+# SharpCoreDB Feature Matrix (2.3.18)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.17** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.18** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status measured 2026-12-15 on `master` (core suite re-measured 2026-12-20): core suite **6 916 / 0 failed / 1 skipped**, server integration
-> **467 / 0 / 0**, VectorSearch **372 / 0**, EF Core **116 / 0**, linq2db **99 / 0**, plus 12 further test projects
-> (Analytics, CQRS, EventSourcing, Functional.*, Graph.Advanced, HybridSearch, Identity, Projections, Provider.Sync,
-> Search — **1 264 / 0**): **6 101 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
+> Status measured 2026-12-25 on `master` (Release build, CI filter): core suite **9 991 / 0 failed / 1 skipped**,
+> server integration **999 / 0 / 0**, VectorSearch **372 / 0**, EF Core **180 / 0**, linq2db **99 / 0**, plus nine
+> further test projects (Analytics 393, CQRS 99, EventSourcing 90, Functional 98, Functional.Dapper 3,
+> Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Provider.Sync 137, Search 272 — **1 159 / 0**):
+> **12 800 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> **2.3.17** is the schema and metadata contract release (issue #874) plus a PostgreSQL-wire catalog pass: schemas
-> end to end (`TableInfo.Schema`/`LocalName`, `CREATE SCHEMA`/`DROP SCHEMA`, schema-qualified tables, views, indexes,
-> sequences and procedures on both layouts, in `information_schema`, `pg_catalog` and gRPC), sequences over the wire
-> (`pg_sequences`/`pg_sequence`), computed and identity column metadata, declared constraint names and
-> `ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` / `DROP CONSTRAINT`, catalog columns in
-> their PostgreSQL types, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index access methods,
-> hex `bytea` literals and `RETURNING *` on schema-qualified INSERTs, the single-file durability fixes (#899,
-> #903–#906), culture-invariant EF Core SQL literals and the WebAdmin removal from `SharpCoreDB.Server` — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.17]`.
+> **2.3.18** is the concurrent-writers release (requirement R-CW, issue #917) plus a PostgreSQL-wire feature pass:
+> `ConcurrencyMode.MultiWriter` on an MVCC store (commit-LSN snapshots, first-committer-wins row conflicts, a
+> crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes, one shared `WHERE` evaluator, the
+> server hosting that layout), row locks over the wire (`FOR UPDATE` / `NOWAIT` / `SKIP LOCKED`, including a
+> `SKIP LOCKED` subquery with a literal or bound `LIMIT $n` and a `WITH` CTE body), advisory locks with the shared
+> forms and `pg_advisory_unlock_all()`, `LISTEN`/`NOTIFY`, `CREATE POLICY` row-level security, a `NoticeResponse` for
+> a dropped locking clause and the kill -9 durability suite (#912–#916, #920), the session released on close with
+> `53300` at the quota (#925), `WITH … UPDATE … RETURNING` answered instead of breaking the connection, EF Core
+> temporal types (`DateTimeOffset`, `DateOnly`, `TimeOnly`, `TimeSpan`, plain and nullable) and one engine pool for
+> two live `DbContext`s (#918, #922, #924), single-file `DROP TABLE` removing the table's blocks (#919) and the
+> per-connection `CHANGES()` (#923) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.18]`.
+> **2.3.17** was the schema and metadata contract (issue #874) plus a PostgreSQL-wire catalog pass: schemas end to
+> end, sequences and identity columns, computed/identity column metadata, `ALTER TABLE … ADD [CONSTRAINT name] …` /
+> `DROP CONSTRAINT`, the PostgreSQL-shaped catalog (`pg_sequences`, `CALL` and `pg_get_functiondef`, index access
+> methods, hex `bytea`, `RETURNING *`), the single-file durability fixes (#899, #903–#906), culture-invariant EF Core
+> SQL literals and the WebAdmin removal from `SharpCoreDB.Server`.
 > **2.3.16** was the SQLite/PostgreSQL/T-SQL compatibility release: the live SQLite syntax oracle (every corpus case
 > checked against real SQLite 3.55 on both layouts), the PostgreSQL wire catalog (`pg_class`, `pg_attribute`,
 > `pg_constraint`, `pg_proc`, `pg_index` from real catalog rows), the dialect-profile foundation with the PostgreSQL
@@ -202,7 +210,7 @@
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.17)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.18)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

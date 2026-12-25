@@ -2,13 +2,13 @@
 
 Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
-**Version:** `v2.3.17`
+**Version:** `v2.3.18`
 **Package:** `SharpCoreDB.Graph.Advanced`
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
--  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
--  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  **Aligned package metadata and version references to the synchronized 2.3.18 release line.**
+-  Inherits the core 2.3.18 engine changes: multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED), the PostgreSQL-wire feature set (advisory locks including the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, CREATE POLICY row-level security) and the temporal, queue and EF Core fixes.
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -20,14 +20,14 @@ Advanced graph analytics and GraphRAG package for `SharpCoreDB`.
 
 ## What's new in v1.9.1
 
-- Advanced graph analytics package aligned with the `v2.3.17` ecosystem release line
+- Advanced graph analytics package aligned with the `v2.3.18` ecosystem release line
 - Maintained GraphRAG SQL registration guidance for DI-based applications
 - Documentation consolidated around current graph, vector, and observability workflows
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.17
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.18
 ```
 
 ## Quick start

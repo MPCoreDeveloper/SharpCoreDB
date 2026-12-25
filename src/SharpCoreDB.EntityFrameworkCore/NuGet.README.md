@@ -1,6 +1,6 @@
-# SharpCoreDB.EntityFrameworkCore 2.3.17
+# SharpCoreDB.EntityFrameworkCore 2.3.18
 
-> Current package version **2.3.17**; the release notes below describe the version they name.
+> Current package version **2.3.18**; the release notes below describe the version they name.
 **Entity Framework Core Provider for SharpCoreDB**
 
 Full EF Core integration with SharpCoreDB's encryption and performance for modern .NET applications.
@@ -11,15 +11,15 @@ Full EF Core integration with SharpCoreDB's encryption and performance for moder
 - Root cause was missing Guid normalization during INSERT parameter binding (now aligned with DateTime handling).
 - The recommended pattern now works reliably with Guid primary keys and foreign keys.
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
 -  **Culture-invariant SQL literals**: `FormatSqlValue` writes `IFormattable` values with `CultureInfo.InvariantCulture`, so a machine with a decimal comma sends `2.5` instead of `2,5` in the VALUES tuple of an INSERT. `SqlValueFormattingTests` pins the contract for both formatter copies.
 -  **A generated (computed) column stays out of the statements SaveChanges writes** - the database computes it, as SQLite does, and a statement that assigns one is refused.
--  Aligned package metadata and version references to the synchronized 2.3.17 release line.
+-  Aligned package metadata and version references to the synchronized 2.3.18 release line.
 
 ## Features
 
--  Inherits metadata improvements from SharpCoreDB v2.3.17
+-  Inherits the engine changes of SharpCoreDB v2.3.18
 -  Entity Framework Core integration
 -  Enterprise distributed features support
 -  Zero breaking changes
@@ -62,10 +62,10 @@ var users = await context.Users.Where(u => u.IsActive).ToListAsync();
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.17
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.18
 ```
 
-**Requires:** SharpCoreDB v2.3.17+, EntityFrameworkCore v8.0+
+**Requires:** SharpCoreDB v2.3.18+, EntityFrameworkCore v8.0+
 
 ---
 

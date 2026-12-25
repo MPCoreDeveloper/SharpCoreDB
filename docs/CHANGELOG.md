@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.18] - 2026-12-25
+
 ### Added
 
 - **MVCC phase 2b-2, slice 8: the store's log *is* the WAL for a multi-writer database (requirement R-CW, issue #917).**

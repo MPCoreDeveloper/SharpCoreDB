@@ -7,7 +7,7 @@
     
     <!-- NuGet Package Metadata -->
     <PackageId>SharpCoreDB.Serilog.Sinks</PackageId>
-    <Version>2.3.17</Version>
+    <Version>2.3.18</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB.Serilog.Sinks</Product>
@@ -24,7 +24,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <PackageReleaseNotes>v2.3.17 (2026-12-24): encrypted single-file SQL database for .NET 11 / C# 15. This release completes the schema and metadata contract (#874: schema-qualified names, sequences, identity and computed columns, declared constraint names, ALTER TABLE ADD/DROP CONSTRAINT), brings the PostgreSQL-wire catalog to PostgreSQL's types and shapes (pg_sequences, CALL and pg_get_functiondef, index access methods, hex bytea, RETURNING *), fixes single-file storage durability (#899, #903-#906) and the EF Core provider's culture-dependent SQL literals, and removes the embedded WebAdmin portal from SharpCoreDB.Server. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.18 (2026-12-25): encrypted single-file SQL database for .NET 11 / C# 15. This release adds multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED / NOWAIT over the PostgreSQL wire), the PostgreSQL-wire feature set (advisory locks with the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, row-level security through CREATE POLICY, a NoticeResponse when a row-locking clause is dropped, the kill -9 durability suite), and fixes: a WITH … UPDATE … RETURNING that broke the connection, SKIP LOCKED inside a subquery or CTE (with a bound LIMIT), the EF Core temporal types (DateTimeOffset, DateOnly, TimeOnly, TimeSpan), two live DbContexts on one file, single-file DROP TABLE leaving its blocks behind, and a per-connection CHANGES(). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

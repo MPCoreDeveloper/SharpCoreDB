@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.17
+dotnet add package SharpCoreDB --version 2.3.18
 ```
 
 ```csharp
@@ -101,18 +101,18 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.17 (2026-12-24)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.18 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
 
-The **schema and metadata contract** release (issue #874) plus a PostgreSQL-wire catalog pass:
+The **concurrent-writers** release (requirement R-CW, issue #917) plus a PostgreSQL-wire feature pass:
 
-- **Schemas end to end** — `TableInfo.Schema`/`LocalName`, `CREATE SCHEMA`/`DROP SCHEMA`, and schema-qualified tables, views, indexes, sequences and procedures on both storage layouts, in `information_schema`, in `pg_catalog` and over gRPC.
-- **Sequences and identity columns** — `CREATE SEQUENCE`, `NEXT VALUE FOR`, `information_schema.sequences`, `GENERATED … AS IDENTITY` with `START WITH`/`INCREMENT BY`, and computed/identity column metadata (`ColumnInfo.IsGenerated`, …); `ALTER TABLE … ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY | FOREIGN KEY` and `DROP CONSTRAINT` on both layouts.
-- **PostgreSQL wire** — catalog columns in their PostgreSQL types, `pg_sequences`/`pg_sequence`, `CALL name(args)` with a PostgreSQL-shaped `pg_get_functiondef`, honest index access methods, schema-qualified objects in their schema, hex `'\x0102ff'::bytea` literals, `RETURNING *` on a schema-qualified INSERT, and result columns typed from the schema (joins and aggregates included).
-- **Single-file storage durability** — a queued block write is pending until its bytes are committed, the raw write stream takes the storage lock, a no-op VACUUM returns its page, corruption is reported instead of self-healed, and a raw/delta write clears the Compressed flag (#899, #903–#906).
-- **EF Core provider** — culture-invariant SQL literals (`2.5`, never `2,5` on an `nl-NL` machine) and generated columns left to the database.
-- **`SharpCoreDB.Server`** — the embedded WebAdmin portal is removed; the management UI lives in [SCDMS](https://github.com/MPCoreDeveloper/SCDMS).
+- **Multi-writer databases** — `ConcurrencyMode.MultiWriter` puts a database's tables on an MVCC store: commit-LSN snapshots, append-only row versions with per-row first-committer-wins conflicts, a crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes, one shared `WHERE` evaluator for both layouts, and the server hosting that layout (a session's transaction is its own handle on the store, a write conflict answers retryable `40001`).
+- **Row locks over the wire** — `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows, not the database; a write statement's `IN (SELECT … FOR UPDATE SKIP LOCKED)` (literal or bound `LIMIT $n`) and a `WITH` CTE body carrying the clause claim the rows they chose, so queue workers skip each other's rows instead of colliding.
+- **PostgreSQL wire** — advisory locks (`pg_advisory_xact_lock`/`pg_advisory_lock`, the shared variants, `pg_advisory_unlock_all()`, `hashtext`/`hashtextextended` keys), `LISTEN`/`NOTIFY` with transactional delivery, row-level security through `CREATE POLICY`/`DROP POLICY`, a `NoticeResponse` when a row-locking clause is dropped, and the kill -9 durability suite (#912–#916, #920). A closed connection now gives its session back, and a tenant at its session quota is refused with `53300` (#925).
+- **EF Core** — `DateTime` UTC instants, `DateTimeOffset`, `DateOnly`, `TimeOnly` and `TimeSpan` round-trip, plain and nullable (#922, #924); two live `DbContext`s on one file share the process-wide engine pool (#918).
+- **Queue-safe writes** — a `WITH … UPDATE … RETURNING` answers its rows instead of breaking the connection, and `SELECT CHANGES()` / `ExecuteNonQuery()` report the connection's own last statement on any thread (#923).
+- **Single-file storage** — `DROP TABLE` takes the table's blocks with it, so a table created again under the same name starts empty (#919).
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.17 (2026-12-24)**, was the schema and metadata contract (issue #874) with the PostgreSQL-wire catalog pass and the single-file durability fixes.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

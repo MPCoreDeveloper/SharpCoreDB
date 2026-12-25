@@ -1,6 +1,6 @@
 # SharpCoreDB.Distributed Documentation
 
-**Version line:** `v2.3.17` (`master`, net11.0 / C# 15)
+**Version line:** `v2.3.18` (`master`, net11.0 / C# 15)
 
 ## v1.9.5 changes (historical)
 

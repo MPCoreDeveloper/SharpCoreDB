@@ -1,19 +1,19 @@
-# SharpCoreDB.Serilog.Sinks 2.3.17
+# SharpCoreDB.Serilog.Sinks 2.3.18
 
-> Current package version **2.3.17**; the release notes below describe the version they name.
+> Current package version **2.3.18**; the release notes below describe the version they name.
 **Serilog Sink for SharpCoreDB**
 
 Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnly storage for maximum write speed.
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
--  **Aligned package metadata and version references to the synchronized 2.3.17 release line.**
--  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, the PostgreSQL-wire catalog parity fixes, and the single-file storage durability fixes (#899, #903-#906).
+-  **Aligned package metadata and version references to the synchronized 2.3.18 release line.**
+-  Inherits the core 2.3.18 engine changes: multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED), the PostgreSQL-wire feature set (advisory locks including the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, CREATE POLICY row-level security) and the temporal, queue and EF Core fixes.
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
 
--  Inherits metadata improvements from SharpCoreDB v2.3.17
+-  Inherits the engine changes of SharpCoreDB v2.3.18
 -  Efficient batch logging
 -  Enterprise encryption
 -  Production ready
@@ -50,12 +50,12 @@ Log.Error(ex, "An error occurred");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.17
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.18
 ```
 
-**Requires:** SharpCoreDB v2.3.17+, Serilog v2.13+
+**Requires:** SharpCoreDB v2.3.18+, Serilog v2.13+
 
 ---
 
-**Version:** 2.3.17 | **Status:**  Production Ready
+**Version:** 2.3.18 | **Status:**  Production Ready
 

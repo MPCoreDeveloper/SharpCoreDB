@@ -42,7 +42,7 @@
     
     <!-- NuGet Package Properties -->
     <PackageId>SharpCoreDB</PackageId>
-    <Version>2.3.17</Version>
+    <Version>2.3.18</Version>
     <!-- AssemblyVersion is the binding identity: it stays on the major.minor line (2.2.0.0 was the 2.2 line and had gone
          stale) so a patch release does not change what a consumer's reference resolves to. FileVersion tracks the release
          itself and is derived, so it cannot drift behind the package version again. -->
@@ -53,7 +53,7 @@
     <Product>SharpCoreDB</Product>
     <Description>Encrypted, single-file SQL database for .NET 11: AES-256-GCM at rest, SQLite-like SQL and storage, ACID transactions, and no native SQLCipher binaries. Optional providers, gRPC server and PostgreSQL-wire endpoints.</Description>
     <Copyright>Copyright (c) 2026 MPCoreDeveloper</Copyright>
-    <PackageReleaseNotes>v2.3.17 (2026-12-24): encrypted single-file SQL database for .NET 11 / C# 15. This release completes the schema and metadata contract (#874: schema-qualified names, sequences, identity and computed columns, declared constraint names, ALTER TABLE ADD/DROP CONSTRAINT), brings the PostgreSQL-wire catalog to PostgreSQL's types and shapes (pg_sequences, CALL and pg_get_functiondef, index access methods, hex bytea, RETURNING *), fixes single-file storage durability (#899, #903-#906) and the EF Core provider's culture-dependent SQL literals, and removes the embedded WebAdmin portal from SharpCoreDB.Server. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.18 (2026-12-25): encrypted single-file SQL database for .NET 11 / C# 15. This release adds multi-writer databases (requirement R-CW: MVCC with commit-LSN snapshots, ConcurrencyMode.MultiWriter, row locks FOR UPDATE / SKIP LOCKED / NOWAIT over the PostgreSQL wire), the PostgreSQL-wire feature set (advisory locks with the shared forms and pg_advisory_unlock_all(), LISTEN/NOTIFY, row-level security through CREATE POLICY, a NoticeResponse when a row-locking clause is dropped, the kill -9 durability suite), and fixes: a WITH … UPDATE … RETURNING that broke the connection, SKIP LOCKED inside a subquery or CTE (with a bound LIMIT), the EF Core temporal types (DateTimeOffset, DateOnly, TimeOnly, TimeSpan), two live DbContexts on one file, single-file DROP TABLE leaving its blocks behind, and a per-connection CHANGES(). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
     <PackageTags>database;embedded;encryption;sql;sqlite;aes-gcm;single-file;net11;csharp15;acid;wal</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/MPCoreDeveloper/SharpCoreDB</PackageProjectUrl>
@@ -72,7 +72,7 @@
          public API against the previous published package and fails on a breaking change. Start on the
          core package only; roll out to the other shipping packages once this proves stable. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.3.16</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.3.17</PackageValidationBaselineVersion>
     
     <!-- Platform-specific optimizations -->
     <Optimize>true</Optimize>

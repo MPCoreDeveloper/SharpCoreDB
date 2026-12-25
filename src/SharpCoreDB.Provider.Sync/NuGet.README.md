@@ -1,16 +1,16 @@
-# SharpCoreDB.Provider.Sync 2.3.17
+# SharpCoreDB.Provider.Sync 2.3.18
 
-> Current package version **2.3.17**; the release notes below describe the version they name.
+> Current package version **2.3.18**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
 -  **Dotmim.Sync change tracking records changes again** - every insert, update or delete on a tracked table failed.
 -  **A Sync database name given as a Windows path is read on Linux and macOS.**
--  Inherits the core 2.3.17 engine changes: schema-qualified names, sequences and identity/computed-column metadata, single-file storage fixes.
--  Aligned package metadata and version references to the synchronized 2.3.17 release line.
+-  Inherits the core 2.3.18 engine changes: multi-writer databases, the PostgreSQL-wire feature set and the temporal, queue and EF Core fixes.
+-  Aligned package metadata and version references to the synchronized 2.3.18 release line.
 
 ## Features
 
@@ -68,12 +68,12 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.17
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.18
 ```
 
-**Requires:** SharpCoreDB v2.3.17+, Dotmim.Sync.Core v1.3.0+
+**Requires:** SharpCoreDB v2.3.18+, Dotmim.Sync.Core v1.3.0+
 
 ---
 
-**Version:** 2.3.17 | **Status:**  Production Ready | **Phase:** 10.1 Complete
+**Version:** 2.3.18 | **Status:**  Production Ready | **Phase:** 10.1 Complete
 

@@ -2,9 +2,9 @@
 
 TypeScript/JavaScript client SDK for SharpCoreDB Server.
 
-## Patch updates in v2.3.17
+## Patch updates in v2.3.18
 
--  **Aligned docs and examples to the SharpCoreDB 2.3.17 server release line** (the client package keeps its own version line).
+-  **Aligned docs and examples to the SharpCoreDB 2.3.18 server release line** (the client package keeps its own version line).
 -  The server side of this release needs no client change: the PostgreSQL-wire catalog and `CALL`/`pg_get_functiondef` parity fixes and the #874 metadata contract travel over the existing endpoints.
 
 ## Features
@@ -14,9 +14,9 @@ TypeScript/JavaScript client SDK for SharpCoreDB Server.
 - Connection pooling and runtime metrics helpers
 - TypeScript definitions for typed integration
 
-## Changes in v2.3.17
+## Changes in v2.3.18
 
-- SDK documentation aligned to the SharpCoreDB `v2.3.17` server line
+- SDK documentation aligned to the SharpCoreDB `v2.3.18` server line
 - Protocol and connection guidance refreshed
 - Example references updated for current server endpoints
 
