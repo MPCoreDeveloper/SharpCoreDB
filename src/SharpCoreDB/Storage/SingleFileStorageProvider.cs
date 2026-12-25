@@ -1358,10 +1358,15 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 Entry = SetChecksum(entry, checksumArray)
             };
 
-            Volatile.Write(ref _hasPendingWrites, 1);
-
             // Queue the operation (non-blocking - returns immediately)
             await _writeQueue.Writer.WriteAsync(writeOp, cancellationToken).ConfigureAwait(false);
+
+            // Issue #921: the pending flag is raised *after* the operation is queued. Raised before, a flush that ran
+            // between the two saw an empty queue, cleared the flag, and the operation that landed right after it was
+            // left in the queue with the flag down — the next FlushAsync() early-returned on "nothing pending", the
+            // registry was never persisted with the new block offset, and a reopen read the previous block (an
+            // UPDATE that set a column to '' came back as the old value under the instrumented run).
+            Volatile.Write(ref _hasPendingWrites, 1);
 
             // ✅ Update cache immediately (allows reads to see written data)
             _blockCache[blockName] = new BlockMetadata
@@ -2182,7 +2187,19 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             await _fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        Volatile.Write(ref _hasPendingWrites, 0);
+        // Issue #921: a write that is queued while this flush runs is not left behind it. The pending flag is cleared
+        // only when the queue is empty and the registry holds nothing dirty — anything that arrived meanwhile is
+        // flushed here (bounded), and while it is not, the flag stays up so the caller's next FlushAsync() does not
+        // early-return on a pending write.
+        for (var pass = 0; pass < 4 && (_writeQueue.Reader.Count > 0 || _blockRegistry.HasDirtyEntries); pass++)
+        {
+            await FlushPendingWritesAsync(cancellationToken, flushToDisk: flushToDisk).ConfigureAwait(false);
+        }
+
+        if (_writeQueue.Reader.Count == 0 && !_blockRegistry.HasDirtyEntries)
+        {
+            Volatile.Write(ref _hasPendingWrites, 0);
+        }
     }
 
     /// <summary>

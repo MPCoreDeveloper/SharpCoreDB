@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A single-file flush that races a queued write no longer leaves that write behind (issue #921).** The #921 report
+  was a `singlefile-legacy-json` reopen where an `UPDATE t SET tag = ''` came back as the old `'c3'`, only under the
+  instrumented coverage run. Reading the write queue for it turned up an ordering hazard: `WriteBlockAsync` raised
+  `_hasPendingWrites` **before** the operation was queued, so a flush that ran in between saw an empty queue, cleared
+  the flag, and the operation that landed right after it sat in the queue with the flag down — the next `FlushAsync()`
+  (and `ForceFlushAsync()`) early-returned on "nothing pending", the registry was never persisted with the new block
+  offset, and a reopen read the previous block. The flag is now raised after the enqueue, and `FlushInternalAsync` only
+  clears it when the queue is empty and the registry holds nothing dirty, re-draining (bounded) anything that arrived
+  while it ran. The hazard is pinned by `SingleFileWriteQueueFlushTests` (four writers and a flusher racing, then one
+  flush and a reopen that must read every writer's last value) — a regression guard: the race window itself is too
+  narrow to reproduce deterministically, so the original CI flake stays tracked on the issue until a red coverage run
+  pins it.
+
 ## [2.3.18] - 2026-12-25
 
 ### Added
