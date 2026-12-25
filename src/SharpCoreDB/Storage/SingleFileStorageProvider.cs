@@ -932,8 +932,8 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     /// <summary>True when the registry entry carries a checksum (the metadata blocks are written without one).</summary>
     /// <param name="entry">The registry entry.</param>
     /// <returns><see langword="true"/> when a checksum is stored.</returns>
-    private static unsafe bool HasStoredChecksum(BlockEntry entry) =>
-        new ReadOnlySpan<byte>(entry.Checksum, 32).IndexOfAnyExcept((byte)0) >= 0;
+    private static bool HasStoredChecksum(BlockEntry entry) =>
+        GetChecksum(entry).AsSpan().IndexOfAnyExcept((byte)0) >= 0;
 
     /// <summary>
     /// Bootstraps a new single-file database (header bootstrap + initial metadata regions) or loads
