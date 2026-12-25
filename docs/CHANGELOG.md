@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2, slice 6: secondary indexes on a multi-writer table (requirement R-CW, issue #917).** `MvccTable`
+  now declares, persists and serves indexes: `CREATE INDEX` (hash or B-tree, one column) lands in the same
+  `PersistedIndexDto` shape a single-writer table uses — visible in `information_schema.indexes`, carried in the table
+  descriptor (`Indexes`) and registered again on the reopen path — and `FindByIndex` looks the value up in a
+  value → row keys map that is rebuilt from the rows the reader's own context sees after any write. A candidate row is
+  always re-read through the reader's transaction or snapshot, so a stale entry can cost time but never change an
+  answer. `GetHashIndexStatistics` reports `(UniqueKeys, TotalRows, AvgRowsPerKey)` from the map. A `UNIQUE` index, a
+  multi-column index and a vector index are refused with `NotSupportedException` — the primary key stays the one
+  enforced key. Pinned by `MvccTableTests` (`AnIndex_AnswersLookupsAcrossWrites_AndReportsItsStatistics`,
+  `AnIndex_SeesATransactionsOwnWrites_AndNotAConcurrentWriters`, `AUniqueIndex_IsRefused_AndAnIndexCanBeRemoved`) and
+  `MvccDatabaseTests` (`CreateIndex_OnAMultiWriterTable_ServesLookups_AndSurvivesAReopen`,
+  `AUniqueIndex_OnAMultiWriterTable_IsRefused`) — 54 MVCC tests, all green.
 - **MVCC phase 2b-2, slice 5: durable `DROP TABLE` on the store and the reopen round-trip matrix on the multi-writer
   layout (requirement R-CW, issue #917).** `IMvccStore.DropTable(table)` writes a drop record (log payload type 5:
   commit LSN + table name) and flushes it to disk before the table's version chains and row claims are removed, so a

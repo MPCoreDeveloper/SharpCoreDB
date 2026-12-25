@@ -22,16 +22,25 @@ namespace SharpCoreDB.Storage.Mvcc;
 /// </summary>
 internal sealed class MvccTable : ITable
 {
-    private const string NoIndexMessage =
-        "MvccTable: secondary indexes arrive with the next phase (the store's per-row version chain is the primary key index).";
-
     private const string NoDdlMessage = "MvccTable: ALTER TABLE on a multi-writer table arrives with the next phase.";
+
+    private const string NoUniqueIndexMessage =
+        "MvccTable: a UNIQUE index arrives with a later phase — the primary key is the enforced key.";
 
     private readonly IMvccStore _store;
     private readonly Func<Dictionary<string, object>, string?, bool>? _matches;
     private readonly Table? _evaluator;
     private readonly Dictionary<string, long> _columnUsage = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object> _metadata = new(StringComparer.Ordinal);
+
+    // Secondary indexes (phase 2b-2, slice 6): the declared definitions and, per indexed column, the value → row keys
+    // map. The map is rebuilt from the rows the current context sees whenever a write touched the table since the last
+    // build — an index only ever narrows the candidates, the row itself is re-read, so a stale entry can cost time but
+    // never change an answer.
+    private readonly List<PersistedIndexDto> _indexDefinitions = [];
+    private readonly Dictionary<string, Dictionary<string, List<string>>> _indexData = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _indexGate = new();
+    private bool _indexesDirty = true;
     private readonly List<string> _columns;
     private readonly List<DataType> _columnTypes;
     private readonly List<bool> _isAuto;
@@ -209,6 +218,7 @@ internal sealed class MvccTable : ITable
         _columnLocaleNames.AddRange(schema.ColumnLocaleNames);
         _evaluator?.ApplySchema(schema);
         _cachedRowCount = -1;
+        _indexesDirty = true;
     }
 
     /// <inheritdoc />
@@ -315,30 +325,38 @@ internal sealed class MvccTable : ITable
     }
 
     /// <inheritdoc />
-    public Dictionary<string, object>? FindByPrimaryKey(object key)
-    {
-        var keyText = KeyText(key);
-        if (MvccContext.CurrentTransaction is { } transaction)
-        {
-            var bytes = transaction.Read(Name, keyText);
-            return bytes is null ? null : BinaryRowSerializer.Deserialize(bytes);
-        }
-
-        if (MvccContext.CurrentSnapshot is { } pinned)
-        {
-            var pinnedBytes = pinned.Read(Name, keyText);
-            return pinnedBytes is null ? null : BinaryRowSerializer.Deserialize(pinnedBytes);
-        }
-
-        using var snapshot = _store.AcquireSnapshot();
-        var visible = snapshot.Read(Name, keyText);
-        return visible is null ? null : BinaryRowSerializer.Deserialize(visible);
-    }
+    public Dictionary<string, object>? FindByPrimaryKey(object key) => ReadKey(KeyText(key));
 
     /// <inheritdoc />
-    public List<Dictionary<string, object>> FindByIndex(string column, object value) =>
-        [.. ReadRows().Where(row => Equals(Lookup(row, column), value) ||
-            string.Equals(Lookup(row, column)?.ToString(), value?.ToString(), StringComparison.Ordinal))];
+    public List<Dictionary<string, object>> FindByIndex(string column, object value)
+    {
+        if (!HasIndexOn(column))
+        {
+            // No index on the column: the scan every table without one does.
+            return [.. ReadRows().Where(row => Equals(Lookup(row, column), value) ||
+                string.Equals(Lookup(row, column)?.ToString(), value?.ToString(), StringComparison.Ordinal))];
+        }
+
+        // The index narrows the candidates to the row keys holding the value; each row is then re-read through the
+        // reader's own context, so a row another writer just changed or removed can never leak through stale entries.
+        EnsureIndexes();
+        List<Dictionary<string, object>> found = [];
+        var map = _indexData.TryGetValue(column, out var indexed) ? indexed : null;
+        if (map is null || !map.TryGetValue(IndexKey(value), out var keys))
+        {
+            return found;
+        }
+
+        foreach (var key in keys.ToArray())
+        {
+            if (ReadKey(key) is { } row)
+            {
+                found.Add(row);
+            }
+        }
+
+        return found;
+    }
 
     /// <inheritdoc />
     public bool UpdateByPrimaryKey(object key, Dictionary<string, object> updates)
@@ -389,16 +407,93 @@ internal sealed class MvccTable : ITable
     }
 
     /// <inheritdoc />
-    public void CreateHashIndex(string columnName) => throw new NotSupportedException(NoIndexMessage);
+    public void CreateHashIndex(string columnName) => AddIndex(columnName, columnName);
 
     /// <inheritdoc />
-    public void CreateHashIndex(string indexName, string columnName, bool isUnique = false) => throw new NotSupportedException(NoIndexMessage);
+    public void CreateHashIndex(string indexName, string columnName, bool isUnique = false)
+    {
+        if (isUnique)
+        {
+            throw new NotSupportedException(NoUniqueIndexMessage);
+        }
+
+        AddIndex(indexName, columnName);
+    }
 
     /// <inheritdoc />
-    public bool HasHashIndex(string columnName) => false;
+    public bool HasHashIndex(string columnName) => HasIndexOn(columnName);
 
     /// <inheritdoc />
-    public (int UniqueKeys, int TotalRows, double AvgRowsPerKey)? GetHashIndexStatistics(string columnName) => null;
+    public (int UniqueKeys, int TotalRows, double AvgRowsPerKey)? GetHashIndexStatistics(string columnName)
+    {
+        if (!HasIndexOn(columnName))
+        {
+            return null;
+        }
+
+        EnsureIndexes();
+        if (!_indexData.TryGetValue(columnName, out var map) || map.Count == 0)
+        {
+            return (0, 0, 0d);
+        }
+
+        var rows = 0;
+        foreach (var keys in map.Values)
+        {
+            rows += keys.Count;
+        }
+
+        return (map.Count, rows, (double)rows / map.Count);
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions
+    {
+        get
+        {
+            lock (_indexGate)
+            {
+                return [.. _indexDefinitions];
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void RegisterIndexDefinition(PersistedIndexDto definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        if (definition.Columns is not { Count: 1 } columns || string.IsNullOrEmpty(columns[0]))
+        {
+            throw new NotSupportedException(
+                $"MvccTable '{Name}': a secondary index covers exactly one column — '{definition.Name}' declares " +
+                $"{(definition.Columns?.Count ?? 0)}.");
+        }
+
+        if (definition.IsUnique)
+        {
+            throw new NotSupportedException(NoUniqueIndexMessage);
+        }
+
+        if (string.Equals(definition.Kind, PersistedIndexDto.VectorKind, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException(
+                $"MvccTable '{Name}': a vector index arrives with a later phase — '{definition.Name}' is {definition.Kind}.");
+        }
+
+        AddIndex(
+            definition.Name ?? columns[0],
+            columns[0],
+            definition.Kind ?? PersistedIndexDto.HashKind,
+            definition.Sql);
+    }
+
+    /// <inheritdoc />
+    public bool RemoveIndexDefinition(string indexName) => RemoveIndex(indexName);
+
+    /// <inheritdoc />
+    public bool HasIndex(string nameOrColumn) =>
+        HasIndexOn(nameOrColumn) ||
+        _indexDefinitions.Exists(definition => string.Equals(definition.Name, nameOrColumn, StringComparison.OrdinalIgnoreCase));
 
     /// <inheritdoc />
     public void IncrementColumnUsage(string columnName) => TrackColumnUsage(columnName);
@@ -425,11 +520,17 @@ internal sealed class MvccTable : ITable
     }
 
     /// <inheritdoc />
-    public bool RemoveHashIndex(string columnName) => false;
+    public bool RemoveHashIndex(string columnName) => RemoveIndex(columnName);
 
     /// <inheritdoc />
     public void ClearAllIndexes()
     {
+        lock (_indexGate)
+        {
+            _indexDefinitions.Clear();
+            _indexData.Clear();
+            _indexesDirty = true;
+        }
     }
 
     /// <inheritdoc />
@@ -439,13 +540,21 @@ internal sealed class MvccTable : ITable
     public void RefreshRowCount() => _cachedRowCount = CountRows();
 
     /// <inheritdoc />
-    public void CreateBTreeIndex(string columnName) => throw new NotSupportedException(NoIndexMessage);
+    public void CreateBTreeIndex(string columnName) => AddIndex(columnName, columnName, PersistedIndexDto.BTreeKind);
 
     /// <inheritdoc />
-    public void CreateBTreeIndex(string indexName, string columnName, bool isUnique = false) => throw new NotSupportedException(NoIndexMessage);
+    public void CreateBTreeIndex(string indexName, string columnName, bool isUnique = false)
+    {
+        if (isUnique)
+        {
+            throw new NotSupportedException(NoUniqueIndexMessage);
+        }
+
+        AddIndex(indexName, columnName, PersistedIndexDto.BTreeKind);
+    }
 
     /// <inheritdoc />
-    public bool HasBTreeIndex(string columnName) => false;
+    public bool HasBTreeIndex(string columnName) => HasIndexOn(columnName);
 
     /// <inheritdoc />
     public void Flush()
@@ -507,6 +616,133 @@ internal sealed class MvccTable : ITable
         return Decode(snapshot.Scan(Name));
     }
 
+    /// <summary>The row under <paramref name="key"/> as the current flow sees it (its transaction's, its pinned snapshot's, or a fresh snapshot's).</summary>
+    private Dictionary<string, object>? ReadKey(string key)
+    {
+        if (MvccContext.CurrentTransaction is { } transaction)
+        {
+            var bytes = transaction.Read(Name, key);
+            return bytes is null ? null : BinaryRowSerializer.Deserialize(bytes);
+        }
+
+        if (MvccContext.CurrentSnapshot is { } pinned)
+        {
+            var pinnedBytes = pinned.Read(Name, key);
+            return pinnedBytes is null ? null : BinaryRowSerializer.Deserialize(pinnedBytes);
+        }
+
+        using var snapshot = _store.AcquireSnapshot();
+        var visible = snapshot.Read(Name, key);
+        return visible is null ? null : BinaryRowSerializer.Deserialize(visible);
+    }
+
+    /// <summary>Whether an index (hash or B-tree) is declared on <paramref name="column"/>.</summary>
+    private bool HasIndexOn(string column)
+    {
+        lock (_indexGate)
+        {
+            return _indexDefinitions.Exists(definition =>
+                definition.Columns is { Count: 1 } columns &&
+                string.Equals(columns[0], column, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>Declares an index: the catalogue entry whose data is built from the rows on demand.</summary>
+    private void AddIndex(string name, string column, string kind = PersistedIndexDto.HashKind, string? sql = null)
+    {
+        if (!_columns.Exists(candidate => string.Equals(candidate, column, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException($"Column {column} does not exist in table {Name}");
+        }
+
+        lock (_indexGate)
+        {
+            if (_indexDefinitions.Exists(existing => string.Equals(existing.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            _indexDefinitions.Add(new PersistedIndexDto
+            {
+                Name = name,
+                Columns = [column],
+                Kind = kind,
+                IsUnique = false,
+                Sql = sql ?? $"CREATE INDEX {name} ON {Name} ({column})",
+            });
+            _indexesDirty = true;
+        }
+    }
+
+    /// <summary>Removes an index by its name or by its column; <see langword="false"/> when there is none.</summary>
+    private bool RemoveIndex(string nameOrColumn)
+    {
+        lock (_indexGate)
+        {
+            var index = _indexDefinitions.FindIndex(definition =>
+                string.Equals(definition.Name, nameOrColumn, StringComparison.OrdinalIgnoreCase) ||
+                (definition.Columns is { Count: 1 } columns &&
+                    string.Equals(columns[0], nameOrColumn, StringComparison.OrdinalIgnoreCase)));
+            if (index < 0)
+            {
+                return false;
+            }
+
+            _indexDefinitions.RemoveAt(index);
+            _indexData.Clear();
+            _indexesDirty = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the index maps when a write touched the table since the last build: the maps hold the rows the current
+    /// flow sees, so they are as fresh as the reader asking. The index gate is leaf-level — no store lock is taken
+    /// before it.
+    /// </summary>
+    private void EnsureIndexes()
+    {
+        lock (_indexGate)
+        {
+            if (!_indexesDirty)
+            {
+                return;
+            }
+
+            var rows = ReadRows();
+            _indexData.Clear();
+            foreach (var definition in _indexDefinitions)
+            {
+                var column = definition.Columns![0];
+                Dictionary<string, List<string>> map = new(StringComparer.Ordinal);
+                foreach (var row in rows)
+                {
+                    var indexKey = IndexKey(Lookup(row, column));
+                    if (!map.TryGetValue(indexKey, out var keys))
+                    {
+                        keys = [];
+                        map[indexKey] = keys;
+                    }
+
+                    keys.Add(RowKey(row));
+                }
+
+                _indexData[column] = map;
+            }
+
+            _indexesDirty = false;
+        }
+    }
+
+    /// <summary>The map key of a column value: the text a lookup passes in names the same key.</summary>
+    private static string IndexKey(object? value) => value switch
+    {
+        null or DBNull => "\u0000null",
+        string text => text,
+        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? string.Empty,
+    };
+
     /// <summary>
     /// Encodes a row for the store. SQL's NULL arrives from the parser as <see cref="DBNull"/> and the serializer's
     /// type tags know only <see langword="null"/>: without this mapping a NULL column came back as the empty string
@@ -547,13 +783,16 @@ internal sealed class MvccTable : ITable
     /// </summary>
     private void RunWrite(Action<IMvccTransaction> work)
     {
+        // Any write — even one that rolls back — makes the index maps suspect, so the next lookup rebuilds them.
         if (MvccContext.CurrentTransaction is { } transaction)
         {
+            _indexesDirty = true;
             work(transaction);
             return;
         }
 
         using var own = _store.Begin();
+        _indexesDirty = true;
         work(own);
         own.Commit();
     }

@@ -304,4 +304,80 @@ public sealed class MvccTableTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(
             () => new MvccTable(store, "items", ["id", "v"], [DataType.Integer, DataType.String], primaryKeyIndex: -1));
     }
+
+    [Fact]
+    public void AnIndex_AnswersLookupsAcrossWrites_AndReportsItsStatistics()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+        table.Insert(Row(2, "b"));
+        table.Insert(Row(3, "a"));
+
+        table.CreateHashIndex("v");
+        Assert.True(table.HasHashIndex("v"));
+        Assert.False(table.HasHashIndex("id"));
+        Assert.Equal(
+            ["1", "3"],
+            table.FindByIndex("v", "a").Select(row => Convert.ToString(row["id"])!).OrderBy(static id => id, StringComparer.Ordinal));
+
+        // A write makes the next lookup rebuild the map, so the new row is found...
+        table.Insert(Row(4, "a"));
+        Assert.Equal(3, table.FindByIndex("v", "a").Count);
+
+        // ...and a row that left the value is no longer returned for it.
+        table.Update("v = 'a'", new Dictionary<string, object> { ["v"] = "c" });
+        Assert.Empty(table.FindByIndex("v", "a"));
+        Assert.Equal(3, table.FindByIndex("v", "c").Count);
+
+        var statistics = table.GetHashIndexStatistics("v")!.Value;
+        Assert.Equal(2, statistics.UniqueKeys);   // "b" and "c"
+        Assert.Equal(4, statistics.TotalRows);
+        Assert.Equal(2d, statistics.AvgRowsPerKey);
+    }
+
+    [Fact]
+    public void AnIndex_SeesATransactionsOwnWrites_AndNotAConcurrentWriters()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.CreateHashIndex("v");
+        table.Insert(Row(1, "a"));
+        Assert.Single(table.FindByIndex("v", "a"));
+
+        using var writer = store.Begin();
+        using (MvccContext.Use(writer))
+        {
+            table.Insert(Row(2, "a"));
+            Assert.Equal(2, table.FindByIndex("v", "a").Count);
+        }
+
+        // The uncommitted row is in nobody else's answer.
+        Assert.Single(table.FindByIndex("v", "a"));
+
+        writer.Commit();
+        Assert.Equal(2, table.FindByIndex("v", "a").Count);
+    }
+
+    [Fact]
+    public void AUniqueIndex_IsRefused_AndAnIndexCanBeRemoved()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        Assert.Throws<NotSupportedException>(() => table.CreateHashIndex("ix_v", "v", isUnique: true));
+        Assert.False(table.HasHashIndex("v"));
+
+        table.CreateBTreeIndex("ix_v", "v");
+        Assert.True(table.HasIndex("ix_v"));
+        Assert.True(table.HasIndex("v"));
+        Assert.Single(table.FindByIndex("v", "a"));
+
+        Assert.True(table.RemoveIndexDefinition("ix_v"));
+        Assert.False(table.HasIndex("v"));
+        // Without an index the lookup scans instead of failing.
+        Assert.Single(table.FindByIndex("v", "a"));
+        Assert.Null(table.GetHashIndexStatistics("v"));
+    }
 }

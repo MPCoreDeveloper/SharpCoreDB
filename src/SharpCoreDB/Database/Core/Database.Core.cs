@@ -467,7 +467,15 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
                 {
                     // A multi-writer database keeps its rows on the MVCC store: rebuild the table from the persisted
                     // descriptor instead of opening the single-writer record files (there are none to open).
-                    tables[table.Name] = CreateMvccTable(table);
+                    var mvccTable = CreateMvccTable(table);
+                    foreach (var definition in ReadIndexDefinitions(tableDict) ?? [])
+                    {
+                        // The declared indexes come back the way the single-writer path restores them; the map itself
+                        // is rebuilt from the store's rows on the first lookup.
+                        mvccTable.RegisterIndexDefinition(definition);
+                    }
+
+                    tables[table.Name] = mvccTable;
                     continue;
                 }
 
@@ -731,6 +739,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             UniqueConstraints = [.. mvcc.UniqueConstraints],
             ForeignKeys = [.. mvcc.ForeignKeys],
             CreateSql = mvcc.CreateSql,
+            // Declared indexes travel the way they do for a single-writer table: the definition survives a reopen,
+            // the map is rebuilt from the store's rows on first lookup.
+            Indexes = mvcc.RegisteredIndexDefinitions.Count > 0 ? [.. mvcc.RegisteredIndexDefinitions] : null,
         }));
         
         var meta = new Dictionary<string, object> { [PersistenceConstants.TablesKey] = tablesList };

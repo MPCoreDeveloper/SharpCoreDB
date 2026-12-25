@@ -254,4 +254,42 @@ public sealed class MvccDatabaseTests : IDisposable
         Assert.Equal(string.Empty, rows[1]["s"]);
         Assert.True(rows[1]["n"] is null or DBNull, "a NULL column comes back as NULL, not as an empty string");
     }
+
+    [Fact]
+    public void CreateIndex_OnAMultiWriterTable_ServesLookups_AndSurvivesAReopen()
+    {
+        using (var db = Open())
+        {
+            db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+            db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a'), (2, 'b'), (3, 'a')");
+            db.ExecuteSQL("CREATE INDEX ix_items_v ON items (v)");
+
+            Assert.Equal(2, db.FindByIndex("items", "v", "a").Count);
+            var listed = db.ExecuteQuery(
+                "SELECT index_name, column_name FROM information_schema.indexes WHERE table_name = 'items'");
+            Assert.Contains(listed, row => Convert.ToString(row["index_name"]) == "ix_items_v");
+        }
+
+        // The definition travels in the descriptor; the map is rebuilt from the store's rows on the first lookup.
+        using var reopened = Open();
+        Assert.Equal(2, reopened.FindByIndex("items", "v", "a").Count);
+        var afterReopen = reopened.ExecuteQuery(
+            "SELECT index_name FROM information_schema.indexes WHERE table_name = 'items'");
+        Assert.Contains(afterReopen, row => Convert.ToString(row["index_name"]) == "ix_items_v");
+    }
+
+    [Fact]
+    public void AUniqueIndex_OnAMultiWriterTable_IsRefused()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)");
+        db.ExecuteSQL("INSERT INTO items (id, v) VALUES (1, 'a')");
+
+        // Only the primary key is an enforced key on the store today: a UNIQUE index is refused, never silently flat.
+        var error = Assert.Throws<NotSupportedException>(() => db.ExecuteSQL("CREATE UNIQUE INDEX ix_items_v ON items (v)"));
+        Assert.Contains("UNIQUE", error.Message);
+
+        var listed = db.ExecuteQuery("SELECT index_name FROM information_schema.indexes WHERE table_name = 'items'");
+        Assert.DoesNotContain(listed, row => Convert.ToString(row["index_name"]) == "ix_items_v");
+    }
 }
