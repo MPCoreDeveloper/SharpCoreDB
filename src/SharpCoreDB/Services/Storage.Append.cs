@@ -1254,7 +1254,11 @@ public partial class Storage
             byte[]? wholeFile = null;
             if (offsets.Length >= 64)
             {
-                fileLength = File.Exists(path) ? new FileInfo(path).Length : 0;
+                // SonarCloud's filesystem-oracle rule (S6549) reports File.Exists on a path that arrives as a
+                // parameter (Storage.TombstoneRecords, called with the batch undo journal's data-file path). The
+                // length comes from the handle the open above already returned: a missing file never reaches this
+                // line — the open throws and the outer catch returns.
+                fileLength = RandomAccess.GetLength(readHandle);
                 if (fileLength > 0 && fileLength <= RangeMarkerReadLimitBytes)
                 {
                     wholeFile = new byte[(int)fileLength];
@@ -1335,11 +1339,8 @@ public partial class Storage
         long fileLength;
         try
         {
-            if (!File.Exists(path))
-            {
-                return;
-            }
-
+            // No File.Exists oracle (SonarCloud S6549): a missing file surfaces as an IOException from the length
+            // read, which answers "nothing to tombstone" the way the oracle did.
             fileLength = new FileInfo(path).Length;
         }
         catch (IOException)

@@ -540,11 +540,18 @@ public partial class Database
             positions.Add(position);
         }
 
+        // The root is rebuilt and the journal's name re-applied through Path.GetFileName — the sanitiser the SonarCloud
+        // rules honour (DatabaseRegistry.OpenProbe documents the same recomposition) — so a journal line cannot name
+        // a path outside the database directory.
+        var rootFull = Path.GetFullPath(_dbPath);
+        var rootParent = Path.GetDirectoryName(rootFull);
+        var root = rootParent is null ? Path.GetFileName(rootFull) : Path.Combine(rootParent, Path.GetFileName(rootFull));
+
         foreach (var (fileName, positions) in positionsByFile)
         {
             try
             {
-                storage.TombstoneRecords(Path.Combine(_dbPath, fileName), [.. positions]);
+                storage.TombstoneRecords(Path.Combine(root, Path.GetFileName(fileName)), [.. positions]);
             }
             catch (Exception)
             {
