@@ -338,6 +338,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A committed write is no longer overwritten by a transaction with an older snapshot (issue #917, the reporter's
+  real-server run on `ConcurrencyMode: MultiWriter`).** First-committer-wins only looked at the *open* transactions
+  (`_rowOwners`), so the commit that ended the winner's transaction freed the row again and a second transaction that
+  had begun before that commit wrote over it: two workers claimed the same job and the first one's committed write was
+  gone (4 workers and 60 jobs gave 70, 80, 85 and 82 successful claims in four runs; PostgreSQL gave 60). `MvccStore.Set`
+  now also compares the row's newest committed version with the writer's snapshot — a version that landed after the
+  snapshot is a conflict — so the second writer is refused with `MvccWriteConflictException`, which now names the
+  committing transaction and says that is what happened (`OwnerCommitted`). The refusal is still that one row: the
+  transaction keeps its other rows and retries, and a fresh transaction reads the committed value and may take the row.
+  A committed delete is covered too — a tombstone is a version, and without the check an older snapshot resurrected the
+  row. Pinned by `MvccStoreTests.R4_ACommittedWrite_IsNotOverwrittenByATransactionWithAnOlderSnapshot` (the reporter's
+  A/B table) and `R4_ACommittedDelete_IsNotResurrectedByATransactionWithAnOlderSnapshot`.
+- **`SKIP LOCKED` applies its `LIMIT`/`OFFSET` after the locks, and `WITH … UPDATE … FROM cte` runs (issue #917).**
+  With 5 pending jobs, two workers asking for `ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED` gave the first rows 1-2 and
+  the second none, where PostgreSQL hands out 3-4: the engine's `LIMIT` cut the result before the row locks ran. On a
+  multi-writer database a `SKIP LOCKED` statement's top-level `LIMIT`/`OFFSET` is taken off the statement
+  (`PgWireSql.TryDetachLimitOffset`), the rows are scanned and claimed in order with a claim budget of `OFFSET + LIMIT`
+  rows (a worker asking for one row no longer claims the whole table), and the limit/offset is applied after the locks —
+  in both protocols, including the Describe path where Npgsql's query actually runs. `NOWAIT` and plain `FOR UPDATE`
+  keep their shape. And `WITH due AS (…) UPDATE jobs SET … FROM due WHERE jobs.id = due.id` did nothing (directory) or
+  failed with "no such column: due.id" (single file) because the UPDATE after a WITH skipped the single-source FROM
+  rewrite the plain statement gets; `ExecuteWithDml` now rewrites it into the correlated EXISTS form whose subqueries
+  read the CTE. Pinned by `PgWireMvccRowLockTests.SkipLocked_AppliesTheLimitAfterTheLocks_NotBefore` and four
+  `WITH … UPDATE … FROM cte` rows in `WithBeforeDmlTests` (both layouts).
 - **A UTC `DateTime` saved through EF Core comes back as the instant it was, with its milliseconds (issue #922).** A
   `DateTime` with `Kind = Utc` and milliseconds was stored shifted by the machine's own UTC offset — 12:00Z written as
   14:00 on a UTC+2 machine — and read back without its milliseconds (directory layout: local time, `Kind = Unspecified`,

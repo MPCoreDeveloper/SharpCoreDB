@@ -194,6 +194,159 @@ internal static class PgWireSql
         return result.Append(sql, copied, sql.Length - copied).ToString();
     }
 
+    /// <summary>Whether a dropped locking clause asked to skip rows another session holds (<c>SKIP LOCKED</c>).</summary>
+    /// <param name="outcome">What the rewrite dropped.</param>
+    /// <returns><see langword="true"/> when one of the clauses is the <c>SKIP LOCKED</c> form.</returns>
+    public static bool IsSkipLocked(PgRewriteOutcome outcome) =>
+        outcome.LockingClauses.Any(static clause => clause.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Takes a statement's top-level <c>LIMIT</c> / <c>OFFSET</c> off it (issue #917, the reporter's finding 2): a
+    /// locking clause with <c>SKIP LOCKED</c> has to be applied while the rows are scanned, before the LIMIT cuts the
+    /// result — applying it afterwards answered no row where PostgreSQL answers the next unlocked ones. Only the plain
+    /// <c>LIMIT count|ALL</c> and <c>OFFSET count</c> tails are taken off; anything else in the tail leaves the
+    /// statement as it is.
+    /// </summary>
+    /// <param name="sql">The statement (the rewritten one, without its locking clause).</param>
+    /// <param name="withoutLimit">The statement without the LIMIT/OFFSET clause.</param>
+    /// <param name="limit">The row limit, or -1 when there is none.</param>
+    /// <param name="offset">The offset, or 0 when there is none.</param>
+    /// <returns><see langword="true"/> when a LIMIT/OFFSET tail was taken off.</returns>
+    public static bool TryDetachLimitOffset(string sql, out string withoutLimit, out int limit, out int offset)
+    {
+        withoutLimit = sql;
+        limit = -1;
+        offset = 0;
+        if (!sql.Contains("LIMIT", StringComparison.OrdinalIgnoreCase) && !sql.Contains("OFFSET", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var tokens = Tokenize(sql);
+        var meaning = tokens.Where(static t => t.Kind != PgTokenKind.Blank).ToList();
+        var depth = 0;
+        var clauseStart = -1;
+        for (var m = 0; m < meaning.Count; m++)
+        {
+            var token = meaning[m];
+            if (token.Kind == PgTokenKind.Symbol)
+            {
+                depth += Depth(sql, token);
+                continue;
+            }
+
+            if (depth != 0 || clauseStart >= 0)
+            {
+                continue;
+            }
+
+            if (token.Is(sql, "LIMIT") || token.Is(sql, "OFFSET"))
+            {
+                clauseStart = m;
+            }
+        }
+
+        if (clauseStart < 0)
+        {
+            return false;
+        }
+
+        // Read the tail: LIMIT {count | ALL} and OFFSET count, in either order, nothing else.
+        var sawLimit = false;
+        var sawOffset = false;
+        for (var m = clauseStart; m < meaning.Count; m++)
+        {
+            var token = meaning[m];
+            if (token.Is(sql, "LIMIT") && !sawLimit)
+            {
+                sawLimit = true;
+                if (!TryReadLimitTail(sql, meaning, ref m, allowAll: true, out var count))
+                {
+                    return false;
+                }
+
+                limit = count;
+            }
+            else if (token.Is(sql, "OFFSET") && !sawOffset)
+            {
+                sawOffset = true;
+                if (!TryReadLimitTail(sql, meaning, ref m, allowAll: false, out var start))
+                {
+                    return false;
+                }
+
+                offset = start;
+            }
+            else if (token.Kind == PgTokenKind.Symbol && sql[token.Start] == ';' && m == meaning.Count - 1)
+            {
+                break;
+            }
+            else
+            {
+                return false;   // something else in the tail: leave the statement alone
+            }
+        }
+
+        var first = meaning[clauseStart];
+        var cut = first.Start;
+        while (cut > 0 && char.IsWhiteSpace(sql[cut - 1]))
+        {
+            cut--;
+        }
+
+        var terminated = sql.TrimEnd().EndsWith(';');
+        withoutLimit = sql[..cut].TrimEnd() + (terminated ? ";" : string.Empty);
+        return true;
+    }
+
+    /// <summary>Reads the number after <c>LIMIT</c> / <c>OFFSET</c> (or <c>ALL</c> for LIMIT); -1 for <c>ALL</c>.</summary>
+    private static bool TryReadLimitTail(string sql, List<PgToken> meaning, ref int m, bool allowAll, out int value)
+    {
+        value = -1;
+        if (m + 1 >= meaning.Count)
+        {
+            return false;
+        }
+
+        var next = meaning[m + 1];
+        if (allowAll && next.Is(sql, "ALL"))
+        {
+            m++;
+            return true;
+        }
+
+        if (next.Kind == PgTokenKind.Number &&
+            int.TryParse(next.Text(sql), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number))
+        {
+            m++;
+            value = number;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Applies the <paramref name="limit"/> / <paramref name="offset"/> a statement carried to the rows, after the row
+    /// locks decided which rows the statement returns (issue #917).
+    /// </summary>
+    /// <param name="rows">The rows the statement produced, lock-filtered.</param>
+    /// <param name="limit">The row limit, or -1 for no limit.</param>
+    /// <param name="offset">The offset.</param>
+    /// <returns>The rows the LIMIT/OFFSET selects.</returns>
+    public static List<Dictionary<string, object>> Slice(
+        List<Dictionary<string, object>> rows, int limit, int offset)
+    {
+        if (offset <= 0 && (limit < 0 || limit >= rows.Count))
+        {
+            return rows;
+        }
+
+        var start = Math.Min(Math.Max(offset, 0), rows.Count);
+        var count = limit < 0 ? rows.Count - start : Math.Min(limit, rows.Count - start);
+        return rows.GetRange(start, count);
+    }
+
     /// <summary>
     /// The notice a client gets when a row-locking clause was dropped (issue #912): what happened, not what was asked
     /// for. It names the clauses the statement carried — upper-cased keywords, the table of an <c>OF</c> list as the

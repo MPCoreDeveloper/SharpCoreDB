@@ -254,6 +254,11 @@ public partial class SqlParser
         }
         else if (first.Equals(UpdateKeyword, StringComparison.OrdinalIgnoreCase))
         {
+            // issue #917 (the reporter's real-server run): `WITH … UPDATE … FROM cte` runs the UPDATE with the CTEs in
+            // scope, but it skipped the single-source FROM rewrite the plain statement gets in ExecuteInternal — so
+            // the FROM was still in the UPDATE and `cte.id` came back as "no such column". The rewrite turns it into
+            // the correlated EXISTS form, whose subqueries read the CTE through this executor.
+            RewriteSqliteUpdateFrom(ref dmlSql, ref parts);
             ExecuteUpdate(dmlSql, wal, executor);
         }
         else if (first.Equals(DeleteKeyword, StringComparison.OrdinalIgnoreCase))

@@ -169,6 +169,71 @@ public sealed class MvccStoreTests : IDisposable
     }
 
     [Fact]
+    public void R4_ACommittedWrite_IsNotOverwrittenByATransactionWithAnOlderSnapshot()
+    {
+        // Issue #917, the reporter's real-server A/B table: A commits its claim while B is still open on the
+        // snapshot from before that commit. B's write of the same row must be refused — checking only the open
+        // holders let B commit over A, and A's committed claim was gone (two workers, one job).
+        using var store = new MvccStore(_logPath);
+        var seed = store.Begin();
+        seed.Write("jobs", "1", Utf8("pending"));
+        seed.Write("jobs", "2", Utf8("pending"));
+        seed.Commit();
+
+        var a = store.Begin();
+        var b = store.Begin();                          // B's snapshot predates A's commit
+        var aId = a.Id;
+
+        a.Write("jobs", "1", Utf8("claimed-by-a"));
+        a.Commit();
+
+        var conflict = Assert.Throws<MvccWriteConflictException>(() => b.Write("jobs", "1", Utf8("claimed-by-b")));
+        Assert.Equal("jobs", conflict.Table);
+        Assert.Equal("1", conflict.Key);
+        Assert.True(conflict.OwnerCommitted);
+        Assert.Equal(aId, conflict.OwnerTransactionId);
+
+        // The refusal is the row only: B keeps the other row it wrote and commits.
+        b.Write("jobs", "2", Utf8("claimed-by-b"));
+        b.Commit();
+
+        // A's committed claim survived, and a transaction begun after the conflict sees it and may take the row.
+        Assert.Equal("claimed-by-a", ReadAtLatest(store, "jobs", "1"));
+        Assert.Equal("claimed-by-b", ReadAtLatest(store, "jobs", "2"));
+        var retry = store.Begin();
+        Assert.Equal("claimed-by-a", Text(retry.Read("jobs", "1")));
+        retry.Write("jobs", "1", Utf8("claimed-by-retry"));
+        retry.Commit();
+        Assert.Equal("claimed-by-retry", ReadAtLatest(store, "jobs", "1"));
+    }
+
+    [Fact]
+    public void R4_ACommittedDelete_IsNotResurrectedByATransactionWithAnOlderSnapshot()
+    {
+        // The tombstone is a version too: a writer whose snapshot predates the commit that deleted the row would
+        // bring it back, so the delete conflicts like any other committed change.
+        using var store = new MvccStore(_logPath);
+        var seed = store.Begin();
+        seed.Write("jobs", "1", Utf8("pending"));
+        seed.Commit();
+
+        var oldest = store.Begin();
+        var deleter = store.Begin();
+        deleter.Write("jobs", "1", null);
+        deleter.Commit();
+
+        var conflict = Assert.Throws<MvccWriteConflictException>(() => oldest.Write("jobs", "1", Utf8("resurrected")));
+        Assert.True(conflict.OwnerCommitted);
+        oldest.Rollback();
+
+        Assert.Null(ReadAtLatest(store, "jobs", "1"));
+        var after = store.Begin();
+        after.Write("jobs", "1", Utf8("re-inserted"));
+        after.Commit();
+        Assert.Equal("re-inserted", ReadAtLatest(store, "jobs", "1"));
+    }
+
+    [Fact]
     public void Rollback_DiscardsTheWrites_AndReleasesTheRow()
     {
         using var store = new MvccStore(_logPath);

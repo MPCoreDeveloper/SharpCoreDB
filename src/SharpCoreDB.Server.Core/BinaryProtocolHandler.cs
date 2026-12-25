@@ -814,12 +814,24 @@ public sealed class BinaryProtocolHandler(
     /// single-writer engine the clause was dropped with the issue #912 notice and the statement runs under the gate, so
     /// this is a no-op there.
     /// </summary>
+    /// <param name="session">The session claiming the rows.</param>
+    /// <param name="statement">The statement (for its table).</param>
+    /// <param name="rewrite">What the PostgreSQL rewrite dropped (the locking clauses).</param>
+    /// <param name="result">The rows the query returned.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="claimBudget">
+    /// How many rows the statement needs — <c>OFFSET + LIMIT</c> when its limit is applied after the locks (issue #917):
+    /// PostgreSQL locks the rows it scans up to that point and leaves the rest of the table to the other sessions, so a
+    /// worker asking for one row does not claim every row of the table. -1 claims every row the statement selected.
+    /// </param>
+    /// <returns>The rows the session locked, in the statement's order.</returns>
     private static async Task<List<Dictionary<string, object>>> ApplyRowLocksAsync(
         ClientSession session,
         string statement,
         PgWireSql.PgRewriteOutcome rewrite,
         List<Dictionary<string, object>> result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int claimBudget = -1)
     {
         if (!rewrite.LocksRows || !session.DatabaseInstance.IsMultiWriter || result.Count == 0)
         {
@@ -878,11 +890,55 @@ public sealed class BinaryProtocolHandler(
             if (claimed)
             {
                 locked.Add(row);
+                if (claimBudget >= 0 && locked.Count >= claimBudget)
+                {
+                    break;   // the statement has every row it will return: the rest of the table stays free
+                }
             }
         }
 
         return locked;
     }
+
+    /// <summary>
+    /// Whether a statement's top-level <c>LIMIT</c>/<c>OFFSET</c> has to wait until the row locks are applied (issue
+    /// #917, the reporter's finding 2): on a multi-writer database a <c>SKIP LOCKED</c> statement scans its rows and
+    /// skips the ones another session holds, and only then does the LIMIT cut the result. Applying the engine's LIMIT
+    /// first and the lock filter afterwards answered no row where PostgreSQL answered the next unlocked ones.
+    /// </summary>
+    /// <param name="session">The session running the statement.</param>
+    /// <param name="rewrite">What the PostgreSQL rewrite dropped (its locking clauses).</param>
+    /// <param name="sql">The rewritten statement.</param>
+    /// <param name="unlimitedSql">The statement without its LIMIT/OFFSET clause.</param>
+    /// <param name="limit">The limit to apply after the locks, or -1.</param>
+    /// <param name="offset">The offset to apply after the locks.</param>
+    /// <returns><see langword="true"/> when the LIMIT was taken off and must be re-applied afterwards.</returns>
+    private static bool SkipLockedLimitToApplyLater(
+        ClientSession session,
+        PgWireSql.PgRewriteOutcome rewrite,
+        string sql,
+        out string unlimitedSql,
+        out int limit,
+        out int offset)
+    {
+        unlimitedSql = sql;
+        limit = -1;
+        offset = 0;
+        return session.DatabaseInstance.IsMultiWriter
+            && PgWireSql.IsSkipLocked(rewrite)
+            && PgWireSql.TryDetachLimitOffset(sql, out unlimitedSql, out limit, out offset);
+    }
+
+    /// <summary>
+    /// How many rows a statement with a detached limit needs locked: <c>OFFSET + LIMIT</c> when the limit is applied
+    /// after the locks, or -1 (every row the query selected) when it is not.
+    /// </summary>
+    /// <param name="detachLimit">Whether the statement's limit is applied after the locks.</param>
+    /// <param name="limit">The limit, or -1 when the statement has none.</param>
+    /// <param name="offset">The offset.</param>
+    /// <returns>The claim budget for <see cref="ApplyRowLocksAsync"/>.</returns>
+    private static int ClaimBudget(bool detachLimit, int limit, int offset) =>
+        detachLimit && limit >= 0 ? limit + offset : -1;
 
     /// <summary>The locking mode a rewritten statement asked for: NOWAIT, SKIP LOCKED, or the plain (waiting) form.</summary>
     private static RowLockMode RowLockModeOf(PgWireSql.PgRewriteOutcome rewrite)
@@ -990,7 +1046,12 @@ public sealed class BinaryProtocolHandler(
                 // Execute query, under the database's transaction gate; a write that returns rows is still a write.
                 // On a multi-writer database a locking clause is a read that claims rows afterwards (R6), not a write.
                 var write = returning || (locksRows && session.HasActiveTransaction && !session.DatabaseInstance.IsMultiWriter);
-                var result = await transaction.RunAsync(connection, write, () => connection.Database.ExecuteQuery(statement, []), cancellationToken);
+
+                // SKIP LOCKED claims the rows as the statement scans them, so the LIMIT must not cut the result before
+                // the locks are applied (issue #917, the reporter's finding 2).
+                var detachLimit = SkipLockedLimitToApplyLater(session, rewrite, statement, out var unlimitedSql, out var limit, out var offset);
+                var result = await transaction.RunAsync(
+                    connection, write, () => connection.Database.ExecuteQuery(detachLimit ? unlimitedSql : statement, []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
                 if (_rowLevelPolicyEngine is not null && result.Count > 0)
@@ -1008,7 +1069,12 @@ public sealed class BinaryProtocolHandler(
 
                 // Requirement R-CW (R6): the rows the statement locked are claimed for the session — SKIP LOCKED drops
                 // the ones another session holds, NOWAIT answers 55P03, FOR UPDATE waits for the holder.
-                result = await ApplyRowLocksAsync(session, statement, rewrite, result, cancellationToken);
+                result = await ApplyRowLocksAsync(
+                    session, statement, rewrite, result, cancellationToken, ClaimBudget(detachLimit, limit, offset));
+                if (detachLimit)
+                {
+                    result = PgWireSql.Slice(result, limit, offset);
+                }
 
                 // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
                 await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
@@ -1316,11 +1382,25 @@ public sealed class BinaryProtocolHandler(
                 // A SELECT Describe already ran is not run again; a write that returns rows is still a write.
                 // On a multi-writer database a locking clause is a read that claims rows afterwards (R6), not a write.
                 var write = returning || (locksRows && session.HasActiveTransaction && !session.DatabaseInstance.IsMultiWriter);
+
+                // SKIP LOCKED claims the rows as the statement scans them, so the LIMIT must not cut the result before
+                // the locks are applied (issue #917, the reporter's finding 2). Rows Describe already read were cut the
+                // same way there; here the query is the one that runs.
+                var unlimitedSql = sql;
+                var limit = -1;
+                var offset = 0;
+                var detachLimit = describedRows is null
+                    && SkipLockedLimitToApplyLater(session, rewrite, sql, out unlimitedSql, out limit, out offset);
                 var result = describedRows
-                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, transaction, connection.Database, sql, parameters), cancellationToken);
+                    ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, transaction, connection.Database, detachLimit ? unlimitedSql : sql, parameters), cancellationToken);
 
                 // Requirement R-CW (R6): the rows the statement locked are claimed for the session.
-                result = await ApplyRowLocksAsync(session, sql, rewrite, result, cancellationToken);
+                result = await ApplyRowLocksAsync(
+                    session, sql, rewrite, result, cancellationToken, ClaimBudget(detachLimit, limit, offset));
+                if (detachLimit)
+                {
+                    result = PgWireSql.Slice(result, limit, offset);
+                }
 
                 // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
                 await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
@@ -1509,8 +1589,9 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        var describedLocks = false;
-        var describedSql = portal is null ? string.Empty : PgWireSql.Rewrite(portal.Sql.Trim(), out describedLocks);
+        PgWireSql.PgRewriteOutcome describedRewrite = default;
+        var describedSql = portal is null ? string.Empty : PgWireSql.RewriteWithOutcome(portal.Sql.Trim(), out describedRewrite);
+        var describedLocks = describedRewrite.LocksRows;
 
         // A write's RETURNING columns are described from its table, not by running it: Execute runs it, in its transaction.
         if (portal is not null && PgWireSql.ReturnsRows(describedSql))
@@ -1549,13 +1630,23 @@ public sealed class BinaryProtocolHandler(
                     // A portal is described by running its SELECT once and keeps the rows for its Execute (#683). The run
                     // goes through the connection's transaction, so it waits for (or sees) an open transaction like every
                     // other statement does (#706); a statement is not bound yet and is described from the schema (#704).
+                    // A SKIP LOCKED statement is scanned, locked and only then limited here, because that is where its
+                    // rows are decided (issue #917, the reporter's finding 2); Execute re-claims the same rows.
+                    var detachLimit = SkipLockedLimitToApplyLater(session, describedRewrite, describedSql, out var unlimitedSql, out var limit, out var offset);
                     result = transaction.Failed
                         ? []
                         : await transaction.RunAsync(
                             connection,
                             write: describedLocks && session.HasActiveTransaction, // a locking SELECT locks here, where it runs
-                            () => QueryPortal(session, transaction, connection.Database, describedSql, portal.Parameters ?? new Dictionary<string, object?>()),
+                            () => QueryPortal(session, transaction, connection.Database, detachLimit ? unlimitedSql : describedSql, portal.Parameters ?? new Dictionary<string, object?>()),
                             cancellationToken);
+                    if (detachLimit)
+                    {
+                        result = await ApplyRowLocksAsync(
+                            session, describedSql, describedRewrite, result, cancellationToken, ClaimBudget(detachLimit, limit, offset));
+                        result = PgWireSql.Slice(result, limit, offset);
+                    }
+
                     portal.DescribedRows = result;
                 }
 

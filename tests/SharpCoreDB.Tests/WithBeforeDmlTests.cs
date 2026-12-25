@@ -65,6 +65,13 @@ public sealed class WithBeforeDmlTests : IDisposable
         ("WITH c AS (SELECT id FROM a) UPDATE a SET name = 'u' WHERE id IN (SELECT id FROM c)", ["1|u", "2|u", "3|u"], BUnchanged),
         ("with c as (select id from a where id < 3) delete from a where id in (select id from c)", ["3|z"], BUnchanged),
         ("WITH c AS (SELECT id FROM a WHERE id > 99) INSERT INTO a (id, name) SELECT id, 'n' FROM c", ["1|x", "2|y", "3|z"], BUnchanged),
+        // Issue #917 (the reporter's real-server finding 3): a WITH before UPDATE … FROM cte rewrites the FROM the way
+        // the plain statement does — without it the FROM was still in the UPDATE and a.id = c.aid came back as an
+        // unknown column (or, on another layout, updated nothing).
+        ("WITH c AS (SELECT aid FROM b WHERE v = 'p') UPDATE a SET name = 'w' FROM c WHERE a.id = c.aid", ["1|w", "2|y", "3|z"], BUnchanged),
+        ("WITH c AS (SELECT 2 AS id, 'f' AS n) UPDATE a SET name = c.n FROM c WHERE a.id = c.id", ["1|x", "2|f", "3|z"], BUnchanged),
+        ("WITH c AS (SELECT aid FROM b WHERE v = 'p' ORDER BY aid LIMIT 1) UPDATE a SET name = 'lim' FROM c WHERE a.id = c.aid", ["1|lim", "2|y", "3|z"], BUnchanged),
+        ("WITH c AS (SELECT aid FROM b WHERE aid = 2) UPDATE a SET name = 's' FROM c WHERE a.id = c.aid RETURNING a.id", ["1|x", "2|s", "3|z"], BUnchanged),
     ];
 
     public static TheoryData<string, string[], string[], bool> StatementsOnBothStorages

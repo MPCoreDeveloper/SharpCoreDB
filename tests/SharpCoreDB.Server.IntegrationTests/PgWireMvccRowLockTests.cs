@@ -97,6 +97,35 @@ public sealed class PgWireMvccRowLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SkipLocked_AppliesTheLimitAfterTheLocks_NotBefore()
+    {
+        // Issue #917, the reporter's finding 2: with rows 1 and 2 open and LIMIT 1, the second worker must be handed
+        // row 2 — the scan skips the row the first worker holds and the limit is then satisfied, as PostgreSQL does.
+        // The engine's own LIMIT cut the result before the lock filter ran, so the second worker got no row at all.
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        Assert.Equal(new long[] { 1 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"));
+        Assert.Equal(new long[] { 2 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED"));
+
+        // A session's own claim is not a lock to itself: with LIMIT 2 each worker skips only the row the *other* one
+        // holds. And the claim was the row it asked for — the second worker never held row 1.
+        Assert.Equal(new long[] { 2 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED"));
+        Assert.Equal(new long[] { 1 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id LIMIT 2 FOR UPDATE SKIP LOCKED"));
+
+        // The offset is applied after the locks too: once the first worker commits, row 1 is skipped and the offset of
+        // one lands on row 2.
+        await ExecAsync(workerOne, "COMMIT");
+        await ExecAsync(workerTwo, "ROLLBACK");
+        await ExecAsync(workerTwo, "BEGIN");
+        Assert.Equal(new long[] { 2 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id OFFSET 1 LIMIT 1 FOR UPDATE SKIP LOCKED"));
+        await ExecAsync(workerTwo, "ROLLBACK");
+    }
+
+    [Fact]
     public async Task ForUpdateNowait_OnARowAnotherSessionHolds_Answers55P03()
     {
         await using var holder = await OpenAsync();

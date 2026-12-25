@@ -231,7 +231,9 @@ public sealed class MvccStore : IMvccStore
     /// <summary>
     /// Writes a row version in <paramref name="transaction"/>: a new version, never an in-place change. A
     /// <see langword="null"/> value deletes the row. Throws <see cref="MvccWriteConflictException"/> when another open
-    /// transaction already owns the row — the conflict is that row, not the store.
+    /// transaction already owns the row — the conflict is that row, not the store — and when the row was committed by
+    /// someone else after this transaction's snapshot (first-committer-wins against the committed history, see
+    /// <see cref="Set"/>).
     /// </summary>
     /// <param name="transaction">The writing transaction.</param>
     /// <param name="table">The table.</param>
@@ -250,6 +252,17 @@ public sealed class MvccStore : IMvccStore
             if (_rowOwners.TryGetValue((table, key), out var owner) && owner != transaction.TxId)
             {
                 throw new MvccWriteConflictException(table, key, owner);
+            }
+
+            // First-committer-wins against the committed history too (issue #917, the reporter's real-server run):
+            // a row whose newest committed version landed after this transaction's snapshot has been changed by
+            // someone else since the snapshot was taken, and writing it would silently overwrite that commit — two
+            // workers claimed the same job and the first one's committed write was gone. Only ownership of *open*
+            // transactions was checked, so the check ended the moment the other transaction committed. The refused
+            // transaction keeps every other row it wrote and retries, exactly as for an open holder.
+            if (NewestCommittedVersion(table, key) is { BeginLsn: { } newestLsn } newest && newestLsn > transaction.SnapshotLsn)
+            {
+                throw new MvccWriteConflictException(table, key, newest.BeginTx, committed: true);
             }
 
             _rowOwners[(table, key)] = transaction.TxId;
@@ -391,6 +404,32 @@ public sealed class MvccStore : IMvccStore
     /// <summary>The visibility rule at a snapshot: begin LSN at or below it, no end LSN at or below it; latest wins.</summary>
     private byte[]? ReadVisibleLocked(string table, string key, long snapshotLsn) =>
         _chains.TryGetValue((table, key), out var chain) ? VisibleValueLocked(chain, snapshotLsn) : null;
+
+    /// <summary>
+    /// The newest <b>committed</b> version of a row — the last entry of its chain that carries a begin LSN, which is
+    /// what a first-committer-wins check compares a writer's snapshot against. Uncommitted writes never reach a chain
+    /// (they live in their transaction until <see cref="Apply"/>), so every chain entry here is a commit.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="key">The row key.</param>
+    /// <returns>The newest committed version, or <see langword="null"/> for a row that was never committed.</returns>
+    private MvccVersion? NewestCommittedVersion(string table, string key)
+    {
+        if (!_chains.TryGetValue((table, key), out var chain))
+        {
+            return null;
+        }
+
+        for (int i = chain.Count - 1; i >= 0; i--)
+        {
+            if (chain[i].BeginLsn is not null)
+            {
+                return chain[i];
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The value a version chain shows at <paramref name="snapshotLsn"/>, or <see langword="null"/>.</summary>
     private static byte[]? VisibleValueLocked(List<MvccVersion> chain, long snapshotLsn)
