@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: shared advisory locks and `pg_advisory_unlock_all()` (issue #920, follow-up of #914).** The five
+  `*_shared` functions — `pg_advisory_lock_shared`, `pg_try_advisory_lock_shared`, `pg_advisory_xact_lock_shared`,
+  `pg_try_advisory_xact_lock_shared`, `pg_advisory_unlock_shared` — and `pg_advisory_unlock_all()` are recognised by
+  `PgAdvisoryLocks` and answered by the endpoint before the database's transaction gate, with the same key forms as
+  #914 (a literal bigint or int4 pair in their separate spaces, `$n`/`?` parameters, `hashtext`/`hashtextextended`).
+  `AdvisoryLockRegistry` keeps, per key, the exclusive holder and the shared holders by session: shared holds
+  coexist, an exclusive hold excludes every other session's holds of either kind, a shared hold excludes another
+  session's exclusive hold, a session's own holds never conflict (its shared hold does not block its own upgrade —
+  the other holders do), each unlock form releases its own kind only (`pg_advisory_unlock` never releases a shared
+  hold, `pg_advisory_unlock_shared` never an exclusive one), and `pg_advisory_unlock_all()` drops every session-scoped
+  hold of the session, exclusive and shared, leaving transaction-scoped holds until the transaction ends. Pinned by
+  the parser cases `TryParse_RecognisesTheSharedFunctions` (5) and `TryParse_RecognisesUnlockAll_AndRefusesItWithArguments`,
+  the registry tests `SharedHolds_Coexist_AndExcludeAnExclusiveHold`,
+  `AnExclusiveHold_ExcludesSharedHolds_AndEachUnlockFormReleasesItsOwnKindOnly` and
+  `UnlockAll_ReleasesTheSessionsSessionHolds_AndLeavesTheTransactionsHolds`, and three wire tests over Npgsql
+  (`SharedLocks_Coexist_AndExcludeAnExclusiveHolder`, `XactSharedLock_IsHeldUntilTheTransactionEnds`,
+  `UnlockAll_ReleasesTheSessionScopedHolds_AndKeepsTheTransactions`) — 117 tests, green. **Red on the previous
+  sources: without the handler's shared/unlock-all wiring all 3 wire tests fail.** Documented in
+  `docs/server/BINARY_PROTOCOL_SPEC.md`.
 - **PostgreSQL wire: row-level security through SQL — `CREATE POLICY` / `DROP POLICY` /
   `ALTER TABLE … ENABLE | DISABLE ROW LEVEL SECURITY` (issue #916).** Option A of the design: the statements are
   recognised by `PgPolicySql` and answered by the endpoint before the database's transaction gate, as a bridge onto

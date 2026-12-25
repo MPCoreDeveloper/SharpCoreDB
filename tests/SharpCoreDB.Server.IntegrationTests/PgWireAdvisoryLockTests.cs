@@ -257,6 +257,69 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SharedLocks_Coexist_AndExcludeAnExclusiveHolder()
+    {
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+        await using var third = await OpenAsync();
+
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_lock_shared(4260)"));
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_lock_shared(4260)")); // two readers at once
+        Assert.False(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4260)"));       // the exclusive hold waits for both
+
+        Assert.True(await UnlockAsync(first, "SELECT pg_advisory_unlock_shared(4260)"));
+        Assert.False(await UnlockAsync(second, "SELECT pg_advisory_unlock(4260)"));         // unlock (exclusive) never releases a shared hold
+        Assert.False(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4260)"));       // one reader left
+        Assert.True(await UnlockAsync(second, "SELECT pg_advisory_unlock_shared(4260)"));
+        Assert.True(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4260)"));        // the last reader is gone
+        Assert.False(await TryLockAsync(first, "SELECT pg_try_advisory_lock_shared(4260)")); // the exclusive holder excludes a reader
+        Assert.True(await UnlockAsync(third, "SELECT pg_advisory_unlock(4260)"));
+    }
+
+    [Fact]
+    public async Task XactSharedLock_IsHeldUntilTheTransactionEnds()
+    {
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+        await using var third = await OpenAsync();
+
+        await ExecAsync(first, "BEGIN");
+        await ExecAsync(second, "BEGIN");
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_xact_lock_shared(4261)"));
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock_shared(4261)")); // shared alongside
+
+        // A third session's exclusive try is excluded while the xact-scoped shared holds are alive; the first
+        // session's rollback leaves the second's hold standing, and the second's rollback frees the key.
+        Assert.False(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4261)"));
+        await ExecAsync(first, "ROLLBACK");
+        Assert.False(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4261)"));
+        await ExecAsync(second, "ROLLBACK");
+        Assert.True(await TryLockAsync(third, "SELECT pg_try_advisory_lock(4261)"));
+        Assert.True(await UnlockAsync(third, "SELECT pg_advisory_unlock(4261)"));
+    }
+
+    [Fact]
+    public async Task UnlockAll_ReleasesTheSessionScopedHolds_AndKeepsTheTransactions()
+    {
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_lock(4262)"));
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_lock_shared(4263)"));
+        await ExecAsync(first, "BEGIN");
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_xact_lock(4264)"));
+
+        await ExecAsync(first, "SELECT pg_advisory_unlock_all()");
+
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_lock(4262)"));  // the session-scoped exclusive hold is gone
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_lock(4263)"));  // and the shared one too
+        Assert.False(await TryLockAsync(second, "SELECT pg_try_advisory_lock(4264)")); // the transaction's hold stays
+
+        await ExecAsync(first, "ROLLBACK");
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_lock(4264)"));
+    }
+
+    [Fact]
     public async Task BigintKeys_BeyondIntRange_AreTheirOwnLocks()
     {
         await using var first = await OpenAsync();

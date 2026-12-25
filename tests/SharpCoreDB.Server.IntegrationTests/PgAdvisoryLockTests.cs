@@ -93,8 +93,43 @@ public sealed class PgAdvisoryLockParsingTests
     }
 
     [Theory]
-    [InlineData("SELECT pg_advisory_lock_shared(42)")]
-    [InlineData("SELECT pg_advisory_unlock_all()")]
+    [InlineData("SELECT pg_advisory_lock_shared(42)", nameof(AdvisoryLockFunction.SessionLockShared), "pg_advisory_lock_shared", false, false)]
+    [InlineData("SELECT pg_try_advisory_lock_shared(42)", nameof(AdvisoryLockFunction.TrySessionLockShared), "pg_try_advisory_lock_shared", true, false)]
+    [InlineData("SELECT pg_advisory_xact_lock_shared(42)", nameof(AdvisoryLockFunction.XactLockShared), "pg_advisory_xact_lock_shared", false, true)]
+    [InlineData("SELECT pg_try_advisory_xact_lock_shared($1)", nameof(AdvisoryLockFunction.TryXactLockShared), "pg_try_advisory_xact_lock_shared", true, true)]
+    [InlineData("SELECT pg_advisory_unlock_shared(42)", nameof(AdvisoryLockFunction.SessionUnlockShared), "pg_advisory_unlock_shared", true, false)]
+    public void TryParse_RecognisesTheSharedFunctions(
+        string sql,
+        string function,
+        string column,
+        bool returnsBoolean,
+        bool transactionScoped)
+    {
+        Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
+
+        Assert.Equal(Enum.Parse<AdvisoryLockFunction>(function), call.Function);
+        Assert.Equal(column, call.ColumnName);
+        Assert.Equal(returnsBoolean, call.ReturnsBoolean);
+        Assert.Equal(transactionScoped, call.TransactionScoped);
+        Assert.True(call.Shared);
+    }
+
+    [Fact]
+    public void TryParse_RecognisesUnlockAll_AndRefusesItWithArguments()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_unlock_all()", out var call));
+
+        Assert.Equal(AdvisoryLockFunction.UnlockAll, call.Function);
+        Assert.Equal("pg_advisory_unlock_all", call.ColumnName);
+        Assert.False(call.ReturnsBoolean); // PostgreSQL answers void
+        Assert.Null(call.Arguments);       // the call names no key
+        Assert.False(call.NeedsParameters);
+
+        Assert.False(PgAdvisoryLocks.TryParse("SELECT pg_advisory_unlock_all(42)", out _));
+    }
+
+    [Theory]
+    [InlineData("SELECT pg_advisory_unlock_all(42)")]
     [InlineData("SELECT pg_advisory_lock(42), pg_advisory_unlock(42)")]
     [InlineData("SELECT pg_advisory_lock(42) + 1")]
     [InlineData("SELECT pg_advisory_lock()")]
@@ -322,7 +357,7 @@ public sealed class AdvisoryLockRegistryTests
         var registry = new AdvisoryLockRegistry();
         Assert.True(registry.TryAcquire("a", Key(7), sessionScoped: true));
 
-        var waiting = registry.AcquireAsync("b", Key(7), sessionScoped: false, TimeSpan.FromSeconds(5), Token);
+        var waiting = registry.AcquireAsync("b", Key(7), sessionScoped: false, shared: false, TimeSpan.FromSeconds(5), Token);
         await Task.Delay(100, Token);
         Assert.False(waiting.IsCompleted);
 
@@ -341,7 +376,7 @@ public sealed class AdvisoryLockRegistryTests
         Assert.True(registry.TryAcquire("a", Key(8), sessionScoped: true));
 
         await Assert.ThrowsAsync<PgTransactionBusyException>(() =>
-            registry.AcquireAsync("b", Key(8), sessionScoped: false, TimeSpan.FromMilliseconds(150), Token));
+            registry.AcquireAsync("b", Key(8), sessionScoped: false, shared: false, TimeSpan.FromMilliseconds(150), Token));
     }
 
     [Fact]
@@ -352,16 +387,68 @@ public sealed class AdvisoryLockRegistryTests
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            registry.AcquireAsync("b", Key(9), sessionScoped: false, TimeSpan.FromSeconds(5), cancellation.Token));
+            registry.AcquireAsync("b", Key(9), sessionScoped: false, shared: false, TimeSpan.FromSeconds(5), cancellation.Token));
     }
 
     [Fact]
     public async Task AcquireAsync_SameSessionIsReentrant_AndAnswersAtOnce()
     {
         var registry = new AdvisoryLockRegistry();
-        await registry.AcquireAsync("a", Key(10), sessionScoped: false, TimeSpan.FromSeconds(1), Token);
-        await registry.AcquireAsync("a", Key(10), sessionScoped: false, TimeSpan.FromSeconds(1), Token); // its own key: no wait
+        await registry.AcquireAsync("a", Key(10), sessionScoped: false, shared: false, TimeSpan.FromSeconds(1), Token);
+        await registry.AcquireAsync("a", Key(10), sessionScoped: false, shared: false, TimeSpan.FromSeconds(1), Token); // its own key: no wait
 
         Assert.False(registry.TryAcquire("b", Key(10), sessionScoped: false));
+    }
+
+    [Fact]
+    public void SharedHolds_Coexist_AndExcludeAnExclusiveHold()
+    {
+        var registry = new AdvisoryLockRegistry();
+
+        Assert.True(registry.TryAcquire("a", Key(11), sessionScoped: true, shared: true));
+        Assert.True(registry.TryAcquire("b", Key(11), sessionScoped: true, shared: true)); // two readers at once
+        Assert.False(registry.TryAcquire("c", Key(11), sessionScoped: false));            // an exclusive hold waits for them
+
+        // Releasing one reader still blocks the exclusive holder; the last reader frees the key.
+        Assert.True(registry.UnlockShared("a", Key(11)));
+        Assert.False(registry.TryAcquire("c", Key(11), sessionScoped: false));
+        Assert.True(registry.UnlockShared("b", Key(11)));
+        Assert.True(registry.TryAcquire("c", Key(11), sessionScoped: false));
+    }
+
+    [Fact]
+    public void AnExclusiveHold_ExcludesSharedHolds_AndEachUnlockFormReleasesItsOwnKindOnly()
+    {
+        var registry = new AdvisoryLockRegistry();
+
+        Assert.True(registry.TryAcquire("a", Key(12), sessionScoped: true));
+        Assert.False(registry.TryAcquire("b", Key(12), sessionScoped: true, shared: true));
+
+        Assert.False(registry.UnlockShared("a", Key(12))); // an exclusive hold is not unlocked by unlock_shared
+        Assert.True(registry.Unlock("a", Key(12)));
+        Assert.True(registry.TryAcquire("b", Key(12), sessionScoped: true, shared: true));
+        Assert.False(registry.Unlock("b", Key(12)));       // a shared hold is not unlocked by unlock
+        Assert.True(registry.UnlockShared("b", Key(12)));
+    }
+
+    [Fact]
+    public void UnlockAll_ReleasesTheSessionsSessionHolds_AndLeavesTheTransactionsHolds()
+    {
+        var registry = new AdvisoryLockRegistry();
+        Assert.True(registry.TryAcquire("a", Key(13), sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(13), sessionScoped: false));
+        Assert.True(registry.TryAcquire("a", Key(14), sessionScoped: true, shared: true));
+        Assert.True(registry.TryAcquire("a", Key(15), sessionScoped: false, shared: true));
+
+        registry.UnlockAllSession("a");
+
+        Assert.False(registry.UnlockShared("a", Key(14)));                      // the session-scoped shared hold is gone
+        Assert.True(registry.TryAcquire("b", Key(14), sessionScoped: true));    // so a reader's key is free again
+        Assert.False(registry.TryAcquire("b", Key(13), sessionScoped: false));  // the transaction's exclusive hold stays
+        Assert.False(registry.TryAcquire("b", Key(15), sessionScoped: false));  // the transaction's shared hold too
+
+        registry.ReleaseTransaction("a");
+        Assert.True(registry.TryAcquire("b", Key(13), sessionScoped: false));
+        Assert.True(registry.TryAcquire("b", Key(15), sessionScoped: false));
     }
 }

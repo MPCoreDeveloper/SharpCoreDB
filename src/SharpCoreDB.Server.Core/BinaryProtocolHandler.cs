@@ -1760,33 +1760,47 @@ public sealed class BinaryProtocolHandler(
             return null;
         }
 
-        // The key: the statement's literals, the portal's bound parameters, or hashtext/hashtextextended over one of
-        // them (issue #914 follow-up). A parameter that was not bound, or a value that is not an integer, is refused
-        // before any lock is taken.
-        if (!PgAdvisoryLocks.TryResolveKey(call, parameters, out var key, out var keyErrorCode, out var keyErrorMessage))
-        {
-            await writer.WriteErrorResponseAsync(keyErrorCode!, keyErrorMessage!, cancellationToken);
-            return false;
-        }
-
         var registry = session.DatabaseInstance.AdvisoryLocks;
         bool result;
-        try
+        if (call.Function == AdvisoryLockFunction.UnlockAll)
         {
-            result = call.Function switch
-            {
-                AdvisoryLockFunction.TryXactLock => registry.TryAcquire(session.SessionId, key, sessionScoped: false),
-                AdvisoryLockFunction.XactLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: false, cancellationToken),
-                AdvisoryLockFunction.TrySessionLock => registry.TryAcquire(session.SessionId, key, sessionScoped: true),
-                AdvisoryLockFunction.SessionLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: true, cancellationToken),
-                _ => registry.Unlock(session.SessionId, key),
-            };
+            // pg_advisory_unlock_all(): every session-scoped hold of the session, exclusive or shared (issue #920).
+            registry.UnlockAllSession(session.SessionId);
+            result = true;
         }
-        catch (PgTransactionBusyException ex)
+        else
         {
-            // Another session held the key past the gate's timeout: the SQLSTATE a statement waiting for the gate gets.
-            await writer.WriteErrorResponseAsync("55P03", ex.Message, cancellationToken);
-            return false;
+            // The key: the statement's literals, the portal's bound parameters, or hashtext/hashtextextended over one
+            // of them (issue #914 follow-up). A parameter that was not bound, or a value that is not an integer, is
+            // refused before any lock is taken.
+            if (!PgAdvisoryLocks.TryResolveKey(call, parameters, out var key, out var keyErrorCode, out var keyErrorMessage))
+            {
+                await writer.WriteErrorResponseAsync(keyErrorCode!, keyErrorMessage!, cancellationToken);
+                return false;
+            }
+
+            try
+            {
+                result = call.Function switch
+                {
+                    AdvisoryLockFunction.TryXactLock => registry.TryAcquire(session.SessionId, key, sessionScoped: false),
+                    AdvisoryLockFunction.XactLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: false, shared: false, cancellationToken),
+                    AdvisoryLockFunction.TrySessionLock => registry.TryAcquire(session.SessionId, key, sessionScoped: true),
+                    AdvisoryLockFunction.SessionLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: true, shared: false, cancellationToken),
+                    AdvisoryLockFunction.TryXactLockShared => registry.TryAcquire(session.SessionId, key, sessionScoped: false, shared: true),
+                    AdvisoryLockFunction.XactLockShared => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: false, shared: true, cancellationToken),
+                    AdvisoryLockFunction.TrySessionLockShared => registry.TryAcquire(session.SessionId, key, sessionScoped: true, shared: true),
+                    AdvisoryLockFunction.SessionLockShared => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: true, shared: true, cancellationToken),
+                    AdvisoryLockFunction.SessionUnlockShared => registry.UnlockShared(session.SessionId, key),
+                    _ => registry.Unlock(session.SessionId, key),
+                };
+            }
+            catch (PgTransactionBusyException ex)
+            {
+                // Another session held the key past the gate's timeout: the SQLSTATE a statement waiting for the gate gets.
+                await writer.WriteErrorResponseAsync("55P03", ex.Message, cancellationToken);
+                return false;
+            }
         }
 
         var typeOid = call.ReturnsBoolean ? PgAdvisoryLocks.BoolOid : PgAdvisoryLocks.TextOid;
@@ -1808,9 +1822,10 @@ public sealed class BinaryProtocolHandler(
         ClientSession session,
         AdvisoryLockKey key,
         bool sessionScoped,
+        bool shared,
         CancellationToken cancellationToken)
     {
-        await registry.AcquireAsync(session.SessionId, key, sessionScoped, PgWireTransaction.GateTimeout, cancellationToken);
+        await registry.AcquireAsync(session.SessionId, key, sessionScoped, shared, PgWireTransaction.GateTimeout, cancellationToken);
         return true;
     }
 

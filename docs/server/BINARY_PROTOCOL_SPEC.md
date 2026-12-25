@@ -367,10 +367,14 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
   PostgreSQL names. The xact forms last until the transaction ends — `COMMIT`, `ROLLBACK`, or the statement's own
   implicit transaction — and the session forms until `pg_advisory_unlock` answers `true` or the connection closes;
   `pg_try_*` answers `true`/`false` at once, the blocking forms wait with the gate's timeout and answer SQLSTATE
-  55P03 when the holder does not let go in time, and their result is void (a text column with an empty value). Only
-  the one-call `SELECT` is recognised; a parameter that was not bound answers 42P02, a key that is not an integer
-  22P02, a NULL key 22004 and a pair value outside int4 22003. The `_shared` variants, `pg_advisory_unlock_all` and
-  other expressions go to the engine.
+  55P03 when the holder does not let go in time, and their result is void (a text column with an empty value). The
+  shared forms — `pg_advisory_lock_shared`, `pg_try_advisory_lock_shared`, `pg_advisory_xact_lock_shared`,
+  `pg_try_advisory_xact_lock_shared`, `pg_advisory_unlock_shared` — behave alike with shared holds (issue #920):
+  shared holds of several sessions coexist, an exclusive hold excludes every other session's holds of either kind,
+  each unlock form releases its own kind only, and `pg_advisory_unlock_all()` releases every session-scoped hold of
+  the session (exclusive and shared) while leaving transaction-scoped holds until the transaction ends. Only the
+  one-call `SELECT` is recognised; a parameter that was not bound answers 42P02, a key that is not an integer 22P02,
+  a NULL key 22004 and a pair value outside int4 22003. Other expressions go to the engine.
 - `LISTEN channel`, `UNLISTEN channel`, `UNLISTEN *`, `NOTIFY channel [, 'payload']` and
   `SELECT pg_notify('channel' [, 'payload'])` are answered by the endpoint, before the database's transaction gate,
   and the delivery reaches the listening session while it is idle (issue #915). A channel is an identifier — unquoted

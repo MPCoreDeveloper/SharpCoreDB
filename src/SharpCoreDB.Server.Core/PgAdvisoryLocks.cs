@@ -24,6 +24,24 @@ internal enum AdvisoryLockFunction
 
     /// <summary><c>pg_advisory_unlock(key)</c> — releases a session-scoped hold; answers whether this session had one.</summary>
     SessionUnlock,
+
+    /// <summary><c>pg_advisory_xact_lock_shared(key)</c> — waits for a shared hold; released when the transaction ends (#920).</summary>
+    XactLockShared,
+
+    /// <summary><c>pg_try_advisory_xact_lock_shared(key)</c> — a shared hold answered at once; released when the transaction ends (#920).</summary>
+    TryXactLockShared,
+
+    /// <summary><c>pg_advisory_lock_shared(key)</c> — waits for a shared hold; held until unlocked or the session ends (#920).</summary>
+    SessionLockShared,
+
+    /// <summary><c>pg_try_advisory_lock_shared(key)</c> — a shared hold answered at once; held until unlocked or the session ends (#920).</summary>
+    TrySessionLockShared,
+
+    /// <summary><c>pg_advisory_unlock_shared(key)</c> — releases a shared session-scoped hold; answers whether this session had one (#920).</summary>
+    SessionUnlockShared,
+
+    /// <summary><c>pg_advisory_unlock_all()</c> — releases every session-scoped hold of the session, exclusive and shared; answers void (#920).</summary>
+    UnlockAll,
 }
 
 /// <summary>
@@ -90,18 +108,24 @@ internal sealed record AdvisoryKeyArguments
 
 /// <summary>One parsed advisory-lock call: the function, how its key is named, and the column name PostgreSQL reports.</summary>
 /// <param name="Function">The function called.</param>
-/// <param name="Arguments">How the key is named: literals, bound parameters or a hash of a text.</param>
+/// <param name="Arguments">How the key is named: literals, bound parameters or a hash of a text; <see langword="null"/> for <see cref="AdvisoryLockFunction.UnlockAll"/>, which takes none.</param>
 /// <param name="ColumnName">The column name the function's one result row carries (the function's own name).</param>
-internal sealed record AdvisoryLockCall(AdvisoryLockFunction Function, AdvisoryKeyArguments Arguments, string ColumnName)
+internal sealed record AdvisoryLockCall(AdvisoryLockFunction Function, AdvisoryKeyArguments? Arguments, string ColumnName)
 {
     /// <summary>Gets a value indicating whether the lock lives on the session's transaction.</summary>
-    public bool TransactionScoped => Function is AdvisoryLockFunction.XactLock or AdvisoryLockFunction.TryXactLock;
+    public bool TransactionScoped => Function is AdvisoryLockFunction.XactLock or AdvisoryLockFunction.TryXactLock
+        or AdvisoryLockFunction.XactLockShared or AdvisoryLockFunction.TryXactLockShared;
 
-    /// <summary>Gets a value indicating whether the call answers <c>true</c>/<c>false</c>; the two blocking forms answer void.</summary>
-    public bool ReturnsBoolean => Function is not (AdvisoryLockFunction.XactLock or AdvisoryLockFunction.SessionLock);
+    /// <summary>Gets a value indicating whether the hold is a shared one (the <c>*_shared</c> forms).</summary>
+    public bool Shared => Function is AdvisoryLockFunction.XactLockShared or AdvisoryLockFunction.TryXactLockShared
+        or AdvisoryLockFunction.SessionLockShared or AdvisoryLockFunction.TrySessionLockShared or AdvisoryLockFunction.SessionUnlockShared;
+
+    /// <summary>Gets a value indicating whether the call answers <c>true</c>/<c>false</c>; the blocking forms and unlock-all answer void.</summary>
+    public bool ReturnsBoolean => Function is not (AdvisoryLockFunction.XactLock or AdvisoryLockFunction.SessionLock
+        or AdvisoryLockFunction.XactLockShared or AdvisoryLockFunction.SessionLockShared or AdvisoryLockFunction.UnlockAll);
 
     /// <summary>Gets a value indicating whether the key is only known once the portal's parameters are bound.</summary>
-    public bool NeedsParameters => Arguments.Kind != AdvisoryKeyKind.Literal;
+    public bool NeedsParameters => Arguments is { Kind: not AdvisoryKeyKind.Literal };
 }
 
 /// <summary>
@@ -122,6 +146,13 @@ internal static class PgAdvisoryLocks
 
     private static readonly (string Name, AdvisoryLockFunction Function)[] Functions =
     [
+        // The longer names first: a name whose head matches an earlier entry is not this one (…_shared, …_all).
+        ("pg_try_advisory_xact_lock_shared", AdvisoryLockFunction.TryXactLockShared),
+        ("pg_advisory_xact_lock_shared", AdvisoryLockFunction.XactLockShared),
+        ("pg_try_advisory_lock_shared", AdvisoryLockFunction.TrySessionLockShared),
+        ("pg_advisory_lock_shared", AdvisoryLockFunction.SessionLockShared),
+        ("pg_advisory_unlock_shared", AdvisoryLockFunction.SessionUnlockShared),
+        ("pg_advisory_unlock_all", AdvisoryLockFunction.UnlockAll),
         ("pg_try_advisory_xact_lock", AdvisoryLockFunction.TryXactLock),
         ("pg_try_advisory_lock", AdvisoryLockFunction.TrySessionLock),
         ("pg_advisory_xact_lock", AdvisoryLockFunction.XactLock),
@@ -191,6 +222,18 @@ internal static class PgAdvisoryLocks
             if (close < 0 || afterName[(close + 1)..].Trim().Length != 0)
             {
                 return false;
+            }
+
+            // pg_advisory_unlock_all() takes no key: it is the call only when its parentheses are empty.
+            if (function == AdvisoryLockFunction.UnlockAll)
+            {
+                if (afterName[1..close].Trim().Length != 0)
+                {
+                    return false;
+                }
+
+                call = new AdvisoryLockCall(function, null, name);
+                return true;
             }
 
             if (!TryParseArguments(afterName[1..close], out var arguments))
@@ -460,7 +503,12 @@ internal static class PgAdvisoryLocks
         key = default;
         errorCode = null;
         errorMessage = null;
-        var arguments = call.Arguments;
+        if (call.Arguments is not { } arguments)
+        {
+            // pg_advisory_unlock_all() names no key; the handler answers it without resolving one.
+            return true;
+        }
+
         switch (arguments.Kind)
         {
             case AdvisoryKeyKind.Literal:
