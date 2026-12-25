@@ -47,6 +47,7 @@ For complete production installation instructions, see `INSTALLATION.md`.
 
 - `SECURITY.md`
 - `SYSTEM_DATABASES_SECURITY.md`
+- `DURABILITY.md` — the crash contract per durability mode and the kill -9 suite that pins it
 
 ## Eventing and Stream Model
 

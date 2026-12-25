@@ -150,6 +150,7 @@ reduced to one database:
 | `ConnectionPoolSize` | int | `1000` | Pool size for this database |
 | `IsSystemDatabase` | bool | `false` | Marks a system database |
 | `IsReadOnly` | bool | `false` | Read-only instance |
+| `DurabilityMode` | string | `FullSync` | WAL durability (issue #913): `FullSync` flushes the WAL before a commit is acknowledged — a killed server loses no acknowledged commit; `Async` lets a crash lose the most recent commits. See `DURABILITY.md` |
 
 ### 3.2 `SystemDatabases`
 

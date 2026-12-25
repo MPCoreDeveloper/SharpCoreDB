@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Server durability under kill -9, published as a suite (issue #913).** `DurabilityKill9Tests` (server integration,
+  tagged `Category=Manual`; run by `tests/DurabilityKill9/run-kill9.ps1`) starts the real `SharpCoreDB.Server` Release
+  build with its own ports, certificate and data directory, drives four concurrent PostgreSQL-wire writers over
+  Npgsql until a kill point, kills the process (`Process.Kill(entireProcessTree: true)` — no graceful shutdown, no
+  flush), restarts it on the same data directory, waits for `/api/v1/health`, and asserts the contract: for
+  `FullSync` every acknowledged commit is present exactly once with its whole row, a plain read answers (the
+  database opened without recovery errors) and a further write works; for `Async` the database opens cleanly and any
+  row present is whole, with loss reported and allowed. Three kill points for `FullSync` (a fixed acknowledgement
+  count, a random instant under load, a commit in flight on every writer), two for `Async`. A lost acknowledged
+  commit fails the test. Recorded run on master (Windows, Release, net11.0): `FullSync` 1 395 acknowledged commits,
+  **0 lost**; `Async` 843 acknowledged, 0 lost (allowed, not required — a process kill leaves the OS page cache
+  intact, which the document explains). New per-database config `Server:Databases[i]:DurabilityMode`
+  (`FullSync` default | `Async`) maps onto `DatabaseConfig.WalDurabilityMode` in `DatabaseRegistry`. The contract per
+  mode is written down in `docs/server/DURABILITY.md`, the setting in `docs/server/CONFIGURATION_SCHEMA.md`, the
+  harness in `tests/DurabilityKill9/README.md`.
 - **PostgreSQL wire: advisory locks — `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock`, `pg_advisory_lock` /
   `pg_try_advisory_lock` and `pg_advisory_unlock` (issue #914).** Leader election and migration locks through the
   endpoint no longer need a lock table: the five functions are recognised by `PgAdvisoryLocks` and answered before

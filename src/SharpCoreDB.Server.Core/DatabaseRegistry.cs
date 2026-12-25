@@ -497,6 +497,7 @@ public sealed class DatabaseInstance(
         {
             SqlDialect = _config.Dialect,
             SqliteRowIdMode = _config.SqliteRowIdMode,
+            WalDurabilityMode = _config.DurabilityMode,
         };
         var masterPassword = string.IsNullOrWhiteSpace(_config.EncryptionMasterPassword)
             ? "default-password"

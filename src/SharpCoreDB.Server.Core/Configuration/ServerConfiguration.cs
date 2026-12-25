@@ -3,6 +3,8 @@
 // Licensed under the MIT License.
 // </copyright>
 
+using SharpCoreDB.Services;
+
 namespace SharpCoreDB.Server.Core;
 
 /// <summary>
@@ -134,6 +136,14 @@ public sealed class DatabaseInstanceConfiguration
     /// Default: <see cref="SqliteRowIdMode.NativeUlid"/>.
     /// </summary>
     public SqliteRowIdMode SqliteRowIdMode { get; init; } = SqliteRowIdMode.NativeUlid;
+
+    /// <summary>
+    /// WAL durability for this database (issue #913). <see cref="DurabilityMode.FullSync"/> — the default, and what
+    /// every hosted database has always run with — flushes the WAL to disk before a commit is acknowledged, so a
+    /// killed server loses no acknowledged commit; <see cref="DurabilityMode.Async"/> lets a crash lose the most
+    /// recent commits in exchange for speed. The kill -9 suite (<c>DurabilityKill9Tests</c>) pins both contracts.
+    /// </summary>
+    public DurabilityMode DurabilityMode { get; init; } = DurabilityMode.FullSync;
 }
 
 /// <summary>
