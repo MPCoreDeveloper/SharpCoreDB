@@ -66,6 +66,28 @@ internal static class PgWireSql
     /// <summary>The writes that can return rows.</summary>
     private static readonly string[] RowWriteWords = ["INSERT", UpdateWord, "DELETE"];
 
+    /// <summary>The words a row-locking clause is spelled with — the ones a notice quotes upper-cased.</summary>
+    private static readonly HashSet<string> LockingWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "FOR", "UPDATE", "NO", "KEY", "SHARE", "OF", "NOWAIT", "SKIP", "LOCKED",
+    };
+
+    /// <summary>The outcome of a statement the rewrite changed nothing in.</summary>
+    private static readonly PgRewriteOutcome EmptyOutcome = new(false, []);
+
+    /// <summary>
+    /// What <see cref="RewriteWithOutcome(string, out PgRewriteOutcome)"/> dropped from a statement: whether it locks rows (it then
+    /// runs as a write, on the database's single transaction gate) and the row-locking clauses it carried, one entry
+    /// per clause (issue #912).
+    /// </summary>
+    /// <param name="LocksRows">Whether a locking clause was dropped, so the statement must run as a write.</param>
+    /// <param name="LockingClauses">The dropped clauses as a notice quotes them, keywords upper-cased (<c>FOR UPDATE SKIP LOCKED</c>).</param>
+    public readonly record struct PgRewriteOutcome(bool LocksRows, IReadOnlyList<string> LockingClauses)
+    {
+        /// <summary>Gets a value indicating whether at least one row-locking clause was dropped.</summary>
+        public bool DroppedLockingClause => LockingClauses.Count > 0;
+    }
+
     /// <summary>Commands a read-only transaction allows: settings, transaction control and cursors.</summary>
     private static readonly HashSet<string> ReadOnlyCommands = new(StringComparer.Ordinal)
     {
@@ -104,12 +126,28 @@ internal static class PgWireSql
     /// <returns>The statement as the engine reads it; the same instance when nothing changed.</returns>
     public static string Rewrite(string sql, out bool locksRows)
     {
-        locksRows = false;
+        var rewritten = RewriteWithOutcome(sql, out PgRewriteOutcome outcome);
+        locksRows = outcome.LocksRows;
+        return rewritten;
+    }
+
+    /// <summary>
+    /// Rewrites a statement for the engine and reports what it dropped: whether a row-locking clause was removed, and
+    /// which ones — the material the notice of issue #912 is written from. Named apart from
+    /// <see cref="Rewrite(string, out bool)"/> so a caller reading <c>out var</c> says which report it wants.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <param name="outcome">What the rewrite dropped.</param>
+    /// <returns>The statement as the engine reads it; the same instance when nothing changed.</returns>
+    public static string RewriteWithOutcome(string sql, out PgRewriteOutcome outcome)
+    {
+        outcome = EmptyOutcome;
         if (!sql.Contains("public", StringComparison.OrdinalIgnoreCase) && !sql.Contains("FOR", StringComparison.OrdinalIgnoreCase))
         {
             return sql;
         }
 
+        var clauses = new List<string>();
         var tokens = Tokenize(sql);
         var drop = new List<(int Start, int End)>();
         var meaning = tokens.Select((t, i) => (Token: t, Index: i)).Where(static t => t.Token.Kind != PgTokenKind.Blank).ToList();
@@ -130,7 +168,7 @@ internal static class PgWireSql
                     : token.Start;
                 var last = meaning[end].Token;
                 drop.Add((from, last.Start + last.Length));
-                locksRows = true;
+                clauses.Add(LockingClauseText(sql, meaning, m, end));
                 m = end + 1;
             }
             else
@@ -139,6 +177,7 @@ internal static class PgWireSql
             }
         }
 
+        outcome = new PgRewriteOutcome(clauses.Count > 0, clauses);
         if (drop.Count == 0)
         {
             return sql;
@@ -153,6 +192,55 @@ internal static class PgWireSql
         }
 
         return result.Append(sql, copied, sql.Length - copied).ToString();
+    }
+
+    /// <summary>
+    /// The notice a client gets when a row-locking clause was dropped (issue #912): what happened, not what was asked
+    /// for. It names the clauses the statement carried — upper-cased keywords, the table of an <c>OF</c> list as the
+    /// client wrote it — and never says that rows were skipped, because none were.
+    /// </summary>
+    /// <param name="outcome">What the rewrite dropped.</param>
+    /// <returns>The notice text, or <see langword="null"/> when no locking clause was dropped.</returns>
+    public static string? LockingNoticeText(PgRewriteOutcome outcome)
+    {
+        if (!outcome.DroppedLockingClause)
+        {
+            return null;
+        }
+
+        // One message for the statement: a clause that appears twice (`FOR UPDATE` in a subquery and at the end) is
+        // named once.
+        var clauses = string.Join(", ", outcome.LockingClauses.Distinct(StringComparer.OrdinalIgnoreCase));
+        var text = $"{clauses} is not supported; the statement runs as a write and takes the database write lock, so statements serialize.";
+        if (outcome.LockingClauses.Any(static clause => clause.Contains("NOWAIT", StringComparison.OrdinalIgnoreCase)))
+        {
+            // A client that wrote NOWAIT asked for an error instead of a wait; the statement can wait on the gate.
+            text += " NOWAIT is dropped with it: the statement may wait for the lock instead of failing with SQLSTATE 55P03.";
+        }
+
+        return text;
+    }
+
+    /// <summary>
+    /// One row-locking clause as a notice quotes it: from its <c>FOR</c> to its last token, single-spaced, keywords
+    /// upper-cased and names left as written.
+    /// </summary>
+    private static string LockingClauseText(string sql, List<(PgToken Token, int Index)> meaning, int from, int to)
+    {
+        var text = new StringBuilder();
+        for (int i = from; i <= to; i++)
+        {
+            var token = meaning[i].Token;
+            if (text.Length > 0)
+            {
+                text.Append(' ');
+            }
+
+            var word = token.Text(sql);
+            text.Append(token.Kind == PgTokenKind.Word && LockingWords.Contains(word) ? word.ToUpperInvariant() : word);
+        }
+
+        return text.ToString();
     }
 
     /// <summary>

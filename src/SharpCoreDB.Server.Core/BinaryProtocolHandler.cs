@@ -697,6 +697,28 @@ public sealed class BinaryProtocolHandler(
         await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
     }
 
+    /// <summary>
+    /// Sends the notice a dropped row-locking clause earns (issue #912), when the session's <c>client_min_messages</c>
+    /// lets a NOTICE through: <c>notice</c> or below, the default included. One notice per statement, however many
+    /// clauses it carried; a statement without one sends nothing.
+    /// </summary>
+    private static async Task WriteLockingNoticeAsync(
+        PgWireSql.PgRewriteOutcome rewrite,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        if (!rewrite.DroppedLockingClause || !transaction.Settings.NoticesEnabled)
+        {
+            return;
+        }
+
+        if (PgWireSql.LockingNoticeText(rewrite) is { } notice)
+        {
+            await writer.WriteNoticeResponseAsync(notice, cancellationToken);
+        }
+    }
+
     /// <summary>How one statement of a simple query ended.</summary>
     private enum StatementOutcome
     {
@@ -754,7 +776,8 @@ public sealed class BinaryProtocolHandler(
 
         // The engine's names for what a PostgreSQL client writes: "public"."t" is t, and a locking clause is dropped,
         // the statement then run as a write in a transaction, which locks the database for it.
-        statement = PgWireSql.Rewrite(statement, out var locksRows);
+        statement = PgWireSql.RewriteWithOutcome(statement, out var rewrite);
+        var locksRows = rewrite.LocksRows;
 
         try
         {
@@ -783,6 +806,9 @@ public sealed class BinaryProtocolHandler(
                             result);
                     }
                 }
+
+                // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
+                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
 
                 // Send row description, an empty result's too; a simple query's results are always text
                 var fields = ResultFields(statement, connection.Database, result, []);
@@ -823,6 +849,7 @@ public sealed class BinaryProtocolHandler(
                     connection.Database.ExecuteSQL(statement);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
+                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, changed), cancellationToken);
             }
         }
@@ -1072,7 +1099,8 @@ public sealed class BinaryProtocolHandler(
 
         try
         {
-            var sql = PgWireSql.Rewrite(portal.Sql.Trim(), out var locksRows);
+            var sql = PgWireSql.RewriteWithOutcome(portal.Sql.Trim(), out var rewrite);
+            var locksRows = rewrite.LocksRows;
             var parameters = portal.Parameters ?? new Dictionary<string, object?>();
             var returning = PgWireSql.ReturnsRows(sql);
             if (IsRowReturningStatement(sql) || returning)
@@ -1086,6 +1114,9 @@ public sealed class BinaryProtocolHandler(
                 var write = returning || (locksRows && session.HasActiveTransaction);
                 var result = describedRows
                     ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, connection.Database, sql, parameters), cancellationToken);
+
+                // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
+                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
 
                 if (result.Count > 0)
                 {
@@ -1122,6 +1153,7 @@ public sealed class BinaryProtocolHandler(
                     connection.Database.ExecuteSQL(sql, parameters);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
+                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, changed), cancellationToken);
             }
         }
@@ -2190,6 +2222,27 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     /// reads it after each extended-protocol message.
     /// </summary>
     public bool ErrorSent { get; set; }
+
+    /// <summary>
+    /// Writes a notice response message: a NOTICE the server has to say about a statement that ran, besides its rows
+    /// and its command tag (issue #912). PostgreSQL 16 sends the localized (<c>S</c>) and non-localized (<c>V</c>)
+    /// severity, a SQLSTATE (<c>C</c>) and the message (<c>M</c>).
+    /// </summary>
+    public async Task WriteNoticeResponseAsync(string message, CancellationToken cancellationToken = default)
+    {
+        var payload = new[] { (byte)'S' }
+            .Concat(Encoding.UTF8.GetBytes("NOTICE\0"))
+            .Concat([(byte)'V'])
+            .Concat(Encoding.UTF8.GetBytes("NOTICE\0"))
+            .Concat([(byte)'C'])
+            .Concat(Encoding.UTF8.GetBytes("00000\0"))
+            .Concat([(byte)'M'])
+            .Concat(Encoding.UTF8.GetBytes(message + '\0'))
+            .Concat([(byte)'\0'])
+            .ToArray();
+
+        await WriteMessageAsync((byte)'N', payload, cancellationToken);
+    }
 
     /// <summary>
     /// Writes an error response message with ERROR severity.

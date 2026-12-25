@@ -58,6 +58,8 @@ internal sealed class PgWireSessionSettings
 {
     private const string ReadOnlySetting = "default_transaction_read_only";
     private const string IsolationSetting = "default_transaction_isolation";
+    private const string MinMessagesSetting = "client_min_messages";
+    private const string NoticeLevel = "notice";
     private const string ClientEncodingSetting = "client_encoding";
     private const string StringsSetting = "standard_conforming_strings";
     private const string TimeZoneSetting = "TimeZone";
@@ -140,6 +142,26 @@ internal sealed class PgWireSessionSettings
 
     /// <summary>Gets a value indicating whether the connection refuses writes now.</summary>
     public bool ReadOnly => TransactionReadOnly ?? IsOn(_values[ReadOnlySetting]);
+
+    /// <summary>The levels <c>client_min_messages</c> ranks, lowest first, as PostgreSQL ranks them.</summary>
+    private static readonly string[] MessageLevels =
+        ["debug5", "debug4", "debug3", "debug2", "debug1", "log", "notice", "warning", "error", "fatal", "panic"];
+
+    /// <summary>
+    /// Gets a value indicating whether a NOTICE reaches this client: <c>client_min_messages</c> at <c>notice</c> or
+    /// below (<c>debug*</c>, <c>log</c>, <c>notice</c>) lets it through, <c>warning</c> and above suppresses it. A value
+    /// the server does not rank leaves the default <c>notice</c> in force, so a client that never set the parameter —
+    /// or set something this server does not know — still receives notices (issue #912).
+    /// </summary>
+    public bool NoticesEnabled
+    {
+        get
+        {
+            var level = _values.TryGetValue(MinMessagesSetting, out var configured) ? configured : NoticeLevel;
+            var rank = Array.FindIndex(MessageLevels, candidate => candidate.Equals(level, StringComparison.OrdinalIgnoreCase));
+            return rank <= Array.IndexOf(MessageLevels, NoticeLevel);
+        }
+    }
 
     /// <summary>
     /// Applies the settings given at connect in the startup packet: its parameters (<c>application_name</c>,

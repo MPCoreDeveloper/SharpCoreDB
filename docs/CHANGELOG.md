@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **PostgreSQL wire: a dropped row-locking clause now says so with a `NoticeResponse` (issue #912).** The endpoint
+  removes `FOR UPDATE`, `NO KEY UPDATE`, `FOR SHARE`, `KEY SHARE`, `OF t`, `NOWAIT` and `SKIP LOCKED` from a statement
+  and runs a locking statement as a write, which takes the database's single transaction gate
+  (`PgWireSql.Rewrite`, 2.3.17). Safe and documented, but silent: a job-queue worker written around `SKIP LOCKED`
+  meaning "several workers claim different rows" was serialized with no signal on the wire. `RewriteWithOutcome`
+  now reports which clauses it dropped (`PgRewriteOutcome`), and the handler sends one `NoticeResponse` per statement —
+  never per clause — with the text the reporter asked for:
+  `FOR UPDATE SKIP LOCKED is not supported; the statement runs as a write and takes the database write lock, so
+  statements serialize.` It names the clause(s) as written (`FOR UPDATE, FOR SHARE` when a statement carries several)
+  and never says rows were skipped, because none were; a `NOWAIT` clause adds
+  `NOWAIT is dropped with it: the statement may wait for the lock instead of failing with SQLSTATE 55P03.` — the
+  reporter's point that `NOWAIT` asks for an error rather than a wait. The notice is gated on the session's
+  `client_min_messages` (`PgWireSessionSettings.NoticesEnabled`: `notice` or below sends it, `warning` and above
+  suppresses it; a value the server does not rank leaves the default in force), travels on both the simple and the
+  extended protocol, and arrives before the rows and before `CommandComplete`. gRPC, REST and embedded paths are
+  unchanged. Pinned by `PgLockingNoticeTextTests` (the rewrite report and the message text, including nested clauses
+  and the `OF`/`NOWAIT`/duplicate-clause cases) and `PgWireLockingNoticeTests` (ten wire tests: rows and notice on the
+  simple protocol, the notice's position, the gate, two clauses in one notice, `NOWAIT`, an empty result, the extended
+  protocol, and the same statement through Npgsql's `Notice` event). **Red on the previous sources: 7 of the 10 wire
+  tests fail** with the emission taken out (the three that pass are the "no notice expected" ones); the eleven unit
+  cases pin the new report and its text.
+
 ### Fixed
 
 - **A `DELETE` that gives the table a row alias ignored its `WHERE` and deleted every row (issue #908).**
