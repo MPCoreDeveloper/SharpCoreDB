@@ -1576,6 +1576,14 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        // An advisory-lock statement whose arguments are not supported: the function exists, so say that rather than
+        // letting the engine answer "no such function" (issue #914 follow-up).
+        if (portal is not null && PgAdvisoryLocks.UnsupportedCallMessage(portal.Sql) is { } unsupportedAdvisory)
+        {
+            await writer.WriteErrorResponseAsync("42883", unsupportedAdvisory, cancellationToken);
+            return;
+        }
+
         // The pg_notify function form (issue #915) answers one text column — the empty void — described from the
         // statement without notifying here.
         if (portal is not null && PgNotifySql.TryParse(portal.Sql, out var notifyCall) && notifyCall.ReturnsRows)
@@ -1993,6 +2001,14 @@ public sealed class BinaryProtocolHandler(
     {
         if (!PgAdvisoryLocks.TryParse(sql, out var call))
         {
+            // The function exists and only the argument form is unsupported: say so instead of letting the engine
+            // answer "no such function" (issue #914 follow-up).
+            if (PgAdvisoryLocks.UnsupportedCallMessage(sql) is { } unsupported)
+            {
+                await writer.WriteErrorResponseAsync("42883", unsupported, cancellationToken);
+                return false;
+            }
+
             return null;
         }
 

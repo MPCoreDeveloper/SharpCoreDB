@@ -68,42 +68,95 @@ internal readonly record struct AdvisoryLockKey(bool IsPair, long High, long Low
     public static AdvisoryLockKey Pair(long high, long low) => new(true, high, low);
 }
 
-/// <summary>Where an advisory-lock call's key comes from (issue #914 and its follow-up).</summary>
+/// <summary>Where one key — or one half of the int4 pair — of an advisory-lock call comes from (issue #914 and its follow-up).</summary>
 internal enum AdvisoryKeyKind
 {
-    /// <summary>The statement's own integer literals, resolved while parsing.</summary>
+    /// <summary>An integer literal, resolved while parsing.</summary>
     Literal,
 
-    /// <summary>Bound parameters: <c>$1</c> (one key) or <c>$1, $2</c> (the int4 pair).</summary>
-    Parameters,
+    /// <summary>A bound parameter (<c>$n</c> or the portal's <c>?</c>): its bound value is the key.</summary>
+    Parameter,
 
-    /// <summary><c>hashtext(text)</c> over a bound parameter or a string literal — a 32-bit key, the bigint form.</summary>
+    /// <summary><c>hashtext(text)</c> — a 32-bit key, usable alone or as either half of the int4 pair.</summary>
     Hashtext,
 
-    /// <summary><c>hashtextextended(text, seed)</c> over a bound parameter or a string literal — a 64-bit key.</summary>
+    /// <summary><c>hashtextextended(text, seed)</c> — a 64-bit key (the bigint form).</summary>
     HashtextExtended,
 }
 
-/// <summary>How an advisory-lock call names its key (issue #914 and its follow-up).</summary>
-internal sealed record AdvisoryKeyArguments
+/// <summary>
+/// One piece of the text a hash reads: literal characters, or a bound parameter. A <c>||</c> concatenation has several
+/// pieces — <c>hashtextextended('jobs|' || $1 || '|run', 0)</c> is how a tenant and a name build one key.
+/// </summary>
+/// <param name="Literal">The literal text, when the piece is text.</param>
+/// <param name="Parameter">The 1-based parameter number, when the piece is a parameter; 0 otherwise.</param>
+internal readonly record struct AdvisoryTextSegment(string? Literal, int Parameter)
 {
-    /// <summary>Gets where the key comes from.</summary>
+    /// <summary>A literal piece.</summary>
+    /// <param name="literal">The text.</param>
+    /// <returns>The segment.</returns>
+    public static AdvisoryTextSegment Text(string literal) => new(literal, 0);
+
+    /// <summary>A parameter piece.</summary>
+    /// <param name="number">The 1-based parameter number.</param>
+    /// <returns>The segment.</returns>
+    public static AdvisoryTextSegment OfParameter(int number) => new(null, number);
+}
+
+/// <summary>The text a hash reads: one literal, one parameter, or a <c>||</c> concatenation of them.</summary>
+/// <param name="Segments">The pieces, in the order they concatenate.</param>
+internal sealed record AdvisoryTextSource(IReadOnlyList<AdvisoryTextSegment> Segments)
+{
+    /// <summary>Gets a value indicating whether any piece is a bound parameter.</summary>
+    public bool NeedsParameters => Segments.Any(static segment => segment.Parameter != 0);
+
+    /// <summary>Gets the text of a source that is one literal, or <see langword="null"/> when it reads a parameter.</summary>
+    public string? LiteralText => Segments is [{ Parameter: 0 } single] ? single.Literal : null;
+}
+
+/// <summary>Where one key — or one half of the int4 pair — comes from: its form and the value it names.</summary>
+internal sealed record AdvisoryKeyPart
+{
+    /// <summary>Gets where the part comes from.</summary>
     public required AdvisoryKeyKind Kind { get; init; }
 
-    /// <summary>Gets the literal key, for <see cref="AdvisoryKeyKind.Literal"/>.</summary>
-    public AdvisoryLockKey Literal { get; init; }
+    /// <summary>Gets the literal value, for <see cref="AdvisoryKeyKind.Literal"/>.</summary>
+    public long Literal { get; init; }
 
-    /// <summary>Gets the 1-based index of the first bound parameter, for the parameter and hash forms.</summary>
-    public int FirstParameter { get; init; }
+    /// <summary>Gets the 1-based parameter number, for <see cref="AdvisoryKeyKind.Parameter"/>.</summary>
+    public int Parameter { get; init; }
 
-    /// <summary>Gets the 1-based index of the second bound parameter of the int4 pair; 0 when there is none.</summary>
-    public int SecondParameter { get; init; }
-
-    /// <summary>Gets the literal text a hash reads, when the hash's argument is not a parameter.</summary>
-    public string? Text { get; init; }
+    /// <summary>Gets the text a hash reads, for <see cref="AdvisoryKeyKind.Hashtext"/> and <see cref="AdvisoryKeyKind.HashtextExtended"/>.</summary>
+    public AdvisoryTextSource? Text { get; init; }
 
     /// <summary>Gets the seed of <c>hashtextextended</c>.</summary>
     public long Seed { get; init; }
+
+    /// <summary>Gets a value indicating whether this part is only known once the portal's parameters are bound.</summary>
+    public bool NeedsParameters => Kind switch
+    {
+        AdvisoryKeyKind.Literal => false,
+        AdvisoryKeyKind.Parameter => true,
+        _ => Text?.NeedsParameters ?? false,
+    };
+}
+
+/// <summary>
+/// How an advisory-lock call names its key (issue #914 and its follow-up): one <see cref="First"/> part, or — the
+/// int4 pair — a <see cref="Second"/> as well. Each half of the pair is any part: a literal, a bound parameter, or
+/// <c>hashtext(…)</c>, as PostgreSQL accepts them (<c>pg_try_advisory_lock(hashtext($1), hashtext($2))</c>,
+/// <c>pg_try_advisory_lock(7, $1)</c>).
+/// </summary>
+internal sealed record AdvisoryKeyArguments
+{
+    /// <summary>Gets the single key, or the pair's first int4.</summary>
+    public required AdvisoryKeyPart First { get; init; }
+
+    /// <summary>Gets the pair's second int4, or <see langword="null"/> for the single-key forms.</summary>
+    public AdvisoryKeyPart? Second { get; init; }
+
+    /// <summary>Gets a value indicating whether any part is only known once the portal's parameters are bound.</summary>
+    public bool NeedsParameters => First.NeedsParameters || (Second?.NeedsParameters ?? false);
 }
 
 /// <summary>One parsed advisory-lock call: the function, how its key is named, and the column name PostgreSQL reports.</summary>
@@ -125,7 +178,7 @@ internal sealed record AdvisoryLockCall(AdvisoryLockFunction Function, AdvisoryK
         or AdvisoryLockFunction.XactLockShared or AdvisoryLockFunction.SessionLockShared or AdvisoryLockFunction.UnlockAll);
 
     /// <summary>Gets a value indicating whether the key is only known once the portal's parameters are bound.</summary>
-    public bool NeedsParameters => Arguments is { Kind: not AdvisoryKeyKind.Literal };
+    public bool NeedsParameters => Arguments?.NeedsParameters ?? false;
 }
 
 /// <summary>
@@ -219,10 +272,19 @@ internal static class PgAdvisoryLocks
                 }
             }
 
-            if (close < 0 || afterName[(close + 1)..].Trim().Length != 0)
+            if (close < 0)
             {
                 return false;
             }
+
+            // A trailing column alias (`… AS "Value"`, the shape EF Core's SqlQueryRaw<bool> writes, or the bare
+            // `… locked` PostgreSQL also accepts): the alias is the column name the row description reports.
+            if (!TryReadAlias(afterName[(close + 1)..], out var columnName))
+            {
+                return false;
+            }
+
+            columnName ??= name;
 
             // pg_advisory_unlock_all() takes no key: it is the call only when its parentheses are empty.
             if (function == AdvisoryLockFunction.UnlockAll)
@@ -232,7 +294,7 @@ internal static class PgAdvisoryLocks
                     return false;
                 }
 
-                call = new AdvisoryLockCall(function, null, name);
+                call = new AdvisoryLockCall(function, null, columnName);
                 return true;
             }
 
@@ -241,7 +303,7 @@ internal static class PgAdvisoryLocks
                 return false;
             }
 
-            call = new AdvisoryLockCall(function, arguments, name);
+            call = new AdvisoryLockCall(function, arguments, columnName);
             return true;
         }
 
@@ -249,11 +311,72 @@ internal static class PgAdvisoryLocks
     }
 
     /// <summary>
-    /// Reads the call's argument list into <see cref="AdvisoryKeyArguments"/>: integer literals (one bigint key, or
-    /// the int4 pair — the two key spaces stay apart), <c>$n</c> bound parameters (one key, or the pair as
-    /// <c>$1, $2</c>), or <c>hashtext(text)</c> / <c>hashtextextended(text, seed)</c> over a parameter or a string
-    /// literal. Casts around a value are ignored: <c>42::bigint</c>, and the <c>CAST(42 AS bigint)</c> the endpoint's
-    /// own cast rewrite (<see cref="PgWireCasts"/>) makes of it before the statement arrives here.
+    /// Reads the optional column alias after the call's closing parenthesis: nothing, <c>AS name</c> or a bare
+    /// <c>name</c> (a word or a double-quoted identifier). Answers <see langword="false"/> for anything else, so a
+    /// statement that goes on with <c>+ 1</c> or another call is not mistaken for this one.
+    /// </summary>
+    /// <param name="text">The text after the closing parenthesis.</param>
+    /// <param name="alias">The alias as an identifier value (quotes removed), or <see langword="null"/> when there is none.</param>
+    private static bool TryReadAlias(string text, out string? alias)
+    {
+        alias = null;
+        var rest = text.Trim();
+        if (rest.Length == 0)
+        {
+            return true;
+        }
+
+        if (rest.Equals("AS", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;   // a bare `AS` is not an alias
+        }
+
+        if (rest.StartsWith("AS", StringComparison.OrdinalIgnoreCase) &&
+            rest.Length > 2 && char.IsWhiteSpace(rest[2]))
+        {
+            rest = rest[2..].TrimStart();
+        }
+
+        if (rest.Length == 0)
+        {
+            return false;   // a bare `AS` with nothing after it
+        }
+
+        if (rest[0] == '"')
+        {
+            if (rest.Length < 3 || rest[^1] != '"')
+            {
+                return false;
+            }
+
+            alias = rest[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+            return alias.Length > 0;
+        }
+
+        if (!char.IsLetter(rest[0]) && rest[0] != '_')
+        {
+            return false;
+        }
+
+        foreach (var c in rest)
+        {
+            if (!char.IsLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        alias = rest;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the call's argument list into <see cref="AdvisoryKeyArguments"/>: one key, or the int4 pair, where each
+    /// part is an integer literal, a bound parameter (<c>$n</c> / <c>?</c>) or <c>hashtext(text)</c> /
+    /// <c>hashtextextended(text, seed)</c>. The two key spaces stay apart, and the halves of a pair combine freely —
+    /// <c>hashtext($1), hashtext($2)</c>, <c>7, $1</c>, <c>hashtext('jobs'), $2</c>. Casts around a value are ignored:
+    /// <c>42::bigint</c>, and the <c>CAST(42 AS bigint)</c> the endpoint's own cast rewrite (<see cref="PgWireCasts"/>)
+    /// makes of it before the statement arrives here.
     /// </summary>
     private static bool TryParseArguments(string arguments, out AdvisoryKeyArguments parsed)
     {
@@ -267,62 +390,77 @@ internal static class PgAdvisoryLocks
         // The extended protocol hands the hook the statement with its '$n' markers already translated to '?' (the
         // engine's placeholder, and the portal's parameters keyed by their number): a '?' is the next parameter.
         var nextQuestion = 1;
-        var first = StripCasts(parts[0]);
-        if (parts.Count == 2)
+        if (!TryParseKeyPart(StripCasts(parts[0]), ref nextQuestion, out var first))
         {
-            var second = StripCasts(parts[1]);
-            if (TryParseInteger(first, out var high) && TryParseInteger(second, out var low))
-            {
-                if (high is < int.MinValue or > int.MaxValue || low is < int.MinValue or > int.MaxValue)
-                {
-                    return false;
-                }
-
-                parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.Literal, Literal = AdvisoryLockKey.Pair(high, low) };
-                return true;
-            }
-
-            if (TryParseParameter(first, ref nextQuestion, out var highParameter) && TryParseParameter(second, ref nextQuestion, out var lowParameter))
-            {
-                parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.Parameters, FirstParameter = highParameter, SecondParameter = lowParameter };
-                return true;
-            }
-
             return false;
         }
 
-        if (TryParseParameter(first, ref nextQuestion, out var parameter))
+        if (parts.Count == 1)
         {
-            parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.Parameters, FirstParameter = parameter };
+            parsed = new AdvisoryKeyArguments { First = first };
             return true;
         }
 
-        if (TryParseHash(first, ref nextQuestion, out parsed))
+        if (!TryParseKeyPart(StripCasts(parts[1]), ref nextQuestion, out var second))
+        {
+            return false;
+        }
+
+        // The two-key form takes two int4 values: a literal outside the int4 range, or a hashtextextended (a bigint),
+        // is not a function PostgreSQL has, so the statement is left to the engine like any other unknown signature.
+        if (!FitsPairPart(first) || !FitsPairPart(second))
+        {
+            return false;
+        }
+
+        parsed = new AdvisoryKeyArguments { First = first, Second = second };
+        return true;
+    }
+
+    /// <summary>Whether a part can be one half of the int4 pair: any form but an out-of-range literal or a bigint hash.</summary>
+    private static bool FitsPairPart(AdvisoryKeyPart part) => part.Kind switch
+    {
+        AdvisoryKeyKind.Literal => part.Literal is >= int.MinValue and <= int.MaxValue,
+        AdvisoryKeyKind.HashtextExtended => false,
+        _ => true,
+    };
+
+    /// <summary>One key — or one half of the pair: an integer literal, a bound parameter, or a hash of text.</summary>
+    private static bool TryParseKeyPart(string text, ref int nextQuestion, out AdvisoryKeyPart part)
+    {
+        part = null!;
+        if (TryParseHash(text, ref nextQuestion, out part))
         {
             return true;
         }
 
-        if (TryParseInteger(first, out var single))
+        if (TryParseParameter(text, ref nextQuestion, out var parameter))
         {
-            parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.Literal, Literal = AdvisoryLockKey.Single(single) };
+            part = new AdvisoryKeyPart { Kind = AdvisoryKeyKind.Parameter, Parameter = parameter };
+            return true;
+        }
+
+        if (TryParseInteger(text, out var literal))
+        {
+            part = new AdvisoryKeyPart { Kind = AdvisoryKeyKind.Literal, Literal = literal };
             return true;
         }
 
         return false;
     }
 
-    /// <summary>Reads <c>hashtext(text)</c> or <c>hashtextextended(text, seed)</c> over a parameter or a literal.</summary>
-    private static bool TryParseHash(string text, ref int nextQuestion, out AdvisoryKeyArguments parsed)
+    /// <summary>Reads <c>hashtext(text)</c> or <c>hashtextextended(text, seed)</c> over a text source.</summary>
+    private static bool TryParseHash(string text, ref int nextQuestion, out AdvisoryKeyPart part)
     {
-        parsed = null!;
+        part = null!;
         if (TryFunctionCall(text, "hashtext", out var inner))
         {
-            if (!TryParseTextSource(inner, ref nextQuestion, out var parameter, out var literal))
+            if (!TryParseTextSource(inner, ref nextQuestion, out var source))
             {
                 return false;
             }
 
-            parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.Hashtext, FirstParameter = parameter, Text = literal };
+            part = new AdvisoryKeyPart { Kind = AdvisoryKeyKind.Hashtext, Text = source };
             return true;
         }
 
@@ -332,34 +470,130 @@ internal static class PgAdvisoryLocks
         }
 
         var parts = SplitArguments(inner);
-        if (parts.Count != 2 || !TryParseTextSource(parts[0], ref nextQuestion, out var textParameter, out var textLiteral) ||
+        if (parts.Count != 2 || !TryParseTextSource(StripCasts(parts[0]), ref nextQuestion, out var textSource) ||
             !TryParseInteger(StripCasts(parts[1]), out var seed))
         {
             return false;
         }
 
-        parsed = new AdvisoryKeyArguments { Kind = AdvisoryKeyKind.HashtextExtended, FirstParameter = textParameter, Text = textLiteral, Seed = seed };
+        part = new AdvisoryKeyPart { Kind = AdvisoryKeyKind.HashtextExtended, Text = textSource, Seed = seed };
         return true;
     }
 
-    /// <summary>A text argument of a hash: a bound parameter or a single-quoted literal (<c>''</c> is a quote).</summary>
-    private static bool TryParseTextSource(string text, ref int nextQuestion, out int parameter, out string? literal)
+    /// <summary>
+    /// A text argument of a hash: one single-quoted literal (<c>''</c> is a quote inside it), one bound parameter, or a
+    /// <c>||</c> concatenation of them. The literal has to be one complete literal — the opening quote's closing quote
+    /// at the very end — or <c>'jobs|' || $1 || '|run'</c> would be read as one string and every value of <c>$1</c>
+    /// would hash to the same key without an error (issue #914 follow-up, the reporter's finding 1).
+    /// </summary>
+    private static bool TryParseTextSource(string text, ref int nextQuestion, out AdvisoryTextSource source)
     {
-        parameter = 0;
-        literal = null;
-        var part = StripCasts(text);
-        if (TryParseParameter(part, ref nextQuestion, out parameter))
+        source = null!;
+        List<AdvisoryTextSegment> segments = [];
+        foreach (var piece in SplitConcatenation(text))
         {
+            var operand = StripCasts(piece);
+            if (TryParseParameter(operand, ref nextQuestion, out var parameter))
+            {
+                segments.Add(AdvisoryTextSegment.OfParameter(parameter));
+            }
+            else if (TryParseStringLiteral(operand, out var literal))
+            {
+                segments.Add(AdvisoryTextSegment.Text(literal));
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (segments.Count == 0)
+        {
+            return false;
+        }
+
+        source = new AdvisoryTextSource(segments);
+        return true;
+    }
+
+    /// <summary>
+    /// One complete single-quoted string literal: <c>''</c> inside it is a quote, and the closing quote must be the
+    /// last character. <c>'a' || 'b'</c> and <c>'a' + 1</c> are not literals.
+    /// </summary>
+    private static bool TryParseStringLiteral(string text, out string literal)
+    {
+        literal = string.Empty;
+        if (text.Length < 2 || text[0] != '\'')
+        {
+            return false;
+        }
+
+        var value = new System.Text.StringBuilder(text.Length);
+        for (var i = 1; i < text.Length; i++)
+        {
+            if (text[i] != '\'')
+            {
+                value.Append(text[i]);
+                continue;
+            }
+
+            if (i + 1 < text.Length && text[i + 1] == '\'')
+            {
+                value.Append('\'');
+                i++;
+                continue;
+            }
+
+            if (i != text.Length - 1)
+            {
+                return false;   // the literal closes before the text ends: it is part of an expression
+            }
+
+            literal = value.ToString();
             return true;
         }
 
-        if (part.Length >= 2 && part[0] == '\'' && part[^1] == '\'')
+        return false;   // unterminated
+    }
+
+    /// <summary>Splits a text source on its top-level <c>||</c> concatenation operators, honouring quotes and parentheses.</summary>
+    private static List<string> SplitConcatenation(string text)
+    {
+        List<string> pieces = [];
+        var depth = 0;
+        var inString = false;
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
         {
-            literal = part[1..^1].Replace("''", "'", StringComparison.Ordinal);
-            return true;
+            var c = text[i];
+            if (c == '\'')
+            {
+                if (inString && i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                inString = !inString;
+            }
+            else if (!inString && c == '(')
+            {
+                depth++;
+            }
+            else if (!inString && c == ')')
+            {
+                depth--;
+            }
+            else if (!inString && depth == 0 && c == '|' && i + 1 < text.Length && text[i + 1] == '|')
+            {
+                pieces.Add(text[start..i].Trim());
+                i++;
+                start = i + 1;
+            }
         }
 
-        return false;
+        pieces.Add(text[start..].Trim());
+        return pieces;
     }
 
     /// <summary>Reads a positional parameter: <c>$n</c> (1-based), or a <c>?</c> marker — the next parameter in order.</summary>
@@ -432,6 +666,12 @@ internal static class PgAdvisoryLocks
             var c = arguments[i];
             if (c == '\'')
             {
+                if (inString && i + 1 < arguments.Length && arguments[i + 1] == '\'')
+                {
+                    i++;   // '' inside a literal is one quote of data, not the end of the literal
+                    continue;
+                }
+
                 inString = !inString;
             }
             else if (!inString && c == '(')
@@ -509,50 +749,99 @@ internal static class PgAdvisoryLocks
             return true;
         }
 
-        switch (arguments.Kind)
+        if (!TryResolvePart(arguments.First, parameters, out var first, out errorCode, out errorMessage))
+        {
+            return false;
+        }
+
+        if (arguments.Second is not { } secondPart)
+        {
+            key = AdvisoryLockKey.Single(first);
+            return true;
+        }
+
+        if (!TryResolvePart(secondPart, parameters, out var second, out errorCode, out errorMessage))
+        {
+            return false;
+        }
+
+        if (first is < int.MinValue or > int.MaxValue || second is < int.MinValue or > int.MaxValue)
+        {
+            errorCode = "22003";
+            errorMessage = "the two-key form of an advisory lock takes two int4 values";
+            return false;
+        }
+
+        key = AdvisoryLockKey.Pair(first, second);
+        return true;
+    }
+
+    /// <summary>Resolves one key — or one half of the pair — to the integer it names (issue #914 follow-up).</summary>
+    private static bool TryResolvePart(
+        AdvisoryKeyPart part,
+        IReadOnlyDictionary<string, object?>? parameters,
+        out long value,
+        out string? errorCode,
+        out string? errorMessage)
+    {
+        errorCode = null;
+        errorMessage = null;
+        switch (part.Kind)
         {
             case AdvisoryKeyKind.Literal:
-                key = arguments.Literal;
+                value = part.Literal;
                 return true;
 
-            case AdvisoryKeyKind.Parameters:
-                if (!TryParameterLong(arguments.FirstParameter, parameters, out var first, out errorCode, out errorMessage))
-                {
-                    return false;
-                }
-
-                if (arguments.SecondParameter == 0)
-                {
-                    key = AdvisoryLockKey.Single(first);
-                    return true;
-                }
-
-                if (!TryParameterLong(arguments.SecondParameter, parameters, out var second, out errorCode, out errorMessage))
-                {
-                    return false;
-                }
-
-                if (first is < int.MinValue or > int.MaxValue || second is < int.MinValue or > int.MaxValue)
-                {
-                    errorCode = "22003";
-                    errorMessage = "the two-key form of an advisory lock takes two int4 values";
-                    return false;
-                }
-
-                key = AdvisoryLockKey.Pair(first, second);
-                return true;
+            case AdvisoryKeyKind.Parameter:
+                return TryParameterLong(part.Parameter, parameters, out value, out errorCode, out errorMessage);
 
             default:
-                if (!TryText(arguments, parameters, out var text, out errorCode, out errorMessage))
+                if (!TryText(part.Text, parameters, out var text, out errorCode, out errorMessage))
                 {
+                    value = 0;
                     return false;
                 }
 
-                key = AdvisoryLockKey.Single(arguments.Kind == AdvisoryKeyKind.Hashtext
+                value = part.Kind == AdvisoryKeyKind.Hashtext
                     ? PgHash.Text(text)
-                    : PgHash.TextExtended(text, arguments.Seed));
+                    : PgHash.TextExtended(text, part.Seed);
                 return true;
         }
+    }
+
+    /// <summary>
+    /// The message a client gets for an advisory-lock statement whose arguments this parser does not accept, or
+    /// <see langword="null"/> when the statement is not such a call. The engine would answer "no such function", which
+    /// is misleading — the function exists and only its argument form is unsupported (issue #914 follow-up).
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns>The error message, or <see langword="null"/>.</returns>
+    public static string? UnsupportedCallMessage(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return null;
+        }
+
+        var text = sql.Trim().TrimEnd(';').TrimEnd();
+        if (!text.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var rest = text[6..].TrimStart();
+        foreach (var (name, _) in Functions)
+        {
+            if (rest.StartsWith(name, StringComparison.OrdinalIgnoreCase) &&
+                rest[name.Length..].TrimStart() is { Length: > 0 } after && after[0] == '(')
+            {
+                return $"{name}: unsupported argument form. Supported are one bigint key or an int4 pair, where each "
+                    + "part is an integer literal, a bound parameter ($n), hashtext(text) or hashtextextended(text, seed), "
+                    + "and the text of a hash may be a literal or a parameter concatenated with ||.";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -611,36 +900,60 @@ internal static class PgAdvisoryLocks
         }
     }
 
+    /// <summary>
+    /// The text a hash reads: the literal pieces and the bound parameters of the source, in order. A parameter that was
+    /// not bound is <c>42P02</c>, a NULL one <c>22004</c>.
+    /// </summary>
     private static bool TryText(
-        AdvisoryKeyArguments arguments,
+        AdvisoryTextSource? source,
         IReadOnlyDictionary<string, object?>? parameters,
         out string text,
         out string? errorCode,
         out string? errorMessage)
     {
-        text = arguments.Text ?? string.Empty;
+        text = string.Empty;
         errorCode = null;
         errorMessage = null;
-        if (arguments.FirstParameter == 0)
+        if (source is null)
         {
             return true;
         }
 
-        if (parameters is null || !parameters.TryGetValue(PortalKey(arguments.FirstParameter), out var bound))
+        if (!source.NeedsParameters)
         {
-            errorCode = "42P02";
-            errorMessage = $"there is no parameter ${arguments.FirstParameter}";
-            return false;
+            // A single literal, or several literals concatenated — no parameter to wait for.
+            text = source.LiteralText
+                ?? string.Concat(source.Segments.Select(static segment => segment.Literal));
+            return true;
         }
 
-        if (bound is null)
+        var builder = new System.Text.StringBuilder();
+        foreach (var segment in source.Segments)
         {
-            errorCode = "22004";
-            errorMessage = $"the text to hash in ${arguments.FirstParameter} must not be null";
-            return false;
+            if (segment.Parameter == 0)
+            {
+                builder.Append(segment.Literal);
+                continue;
+            }
+
+            if (parameters is null || !parameters.TryGetValue(PortalKey(segment.Parameter), out var bound))
+            {
+                errorCode = "42P02";
+                errorMessage = $"there is no parameter ${segment.Parameter}";
+                return false;
+            }
+
+            if (bound is null)
+            {
+                errorCode = "22004";
+                errorMessage = $"the text to hash in ${segment.Parameter} must not be null";
+                return false;
+            }
+
+            builder.Append(bound as string ?? Convert.ToString(bound, CultureInfo.InvariantCulture) ?? string.Empty);
         }
 
-        text = bound as string ?? Convert.ToString(bound, CultureInfo.InvariantCulture) ?? string.Empty;
+        text = builder.ToString();
         return true;
     }
 }

@@ -42,10 +42,16 @@ public sealed class PgAdvisoryLockParsingTests
         Assert.Equal(Enum.Parse<AdvisoryLockFunction>(function), call.Function);
         Assert.Equal(column, call.ColumnName);
         Assert.Equal(returnsBoolean, call.ReturnsBoolean);
-        Assert.Equal(AdvisoryKeyKind.Literal, call.Arguments.Kind);
-        Assert.Equal(new AdvisoryLockKey(isPair, high, low), call.Arguments.Literal);
+        Assert.Equal(AdvisoryKeyKind.Literal, call.Arguments.First.Kind);
+        Assert.Equal(new AdvisoryLockKey(isPair, high, low), LiteralKey(call.Arguments));
         Assert.False(call.NeedsParameters);
     }
+
+    /// <summary>The key a call made of two literal parts names, for the literal cases of the parsing tests.</summary>
+    private static AdvisoryLockKey LiteralKey(AdvisoryKeyArguments arguments) =>
+        arguments.Second is { } second
+            ? AdvisoryLockKey.Pair(arguments.First.Literal, second.Literal)
+            : AdvisoryLockKey.Single(arguments.First.Literal);
 
     [Fact]
     public void TryParse_TheTwoKeyForms_AreSeparateKeySpaces()
@@ -55,20 +61,20 @@ public sealed class PgAdvisoryLockParsingTests
         Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_lock(0, 42)", out var pair));
         Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_lock(42)", out var single));
 
-        Assert.NotEqual(single.Arguments.Literal, pair.Arguments.Literal);
-        Assert.Equal(AdvisoryLockKey.Single(42), single.Arguments.Literal);
-        Assert.Equal(AdvisoryLockKey.Pair(0, 42), pair.Arguments.Literal);
+        Assert.NotEqual(LiteralKey(single.Arguments), LiteralKey(pair.Arguments));
+        Assert.Equal(AdvisoryLockKey.Single(42), LiteralKey(single.Arguments));
+        Assert.Equal(AdvisoryLockKey.Pair(0, 42), LiteralKey(pair.Arguments));
     }
 
     [Theory]
-    [InlineData("SELECT pg_try_advisory_lock($1)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock($2)", nameof(AdvisoryKeyKind.Parameters), 2, 0, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock($1, $2)", nameof(AdvisoryKeyKind.Parameters), 1, 2, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock($1::bigint)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock(CAST($1 AS bigint))", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
-    [InlineData("SELECT pg_try_advisory_xact_lock(?)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock(?, ?)", nameof(AdvisoryKeyKind.Parameters), 1, 2, null, 0L)]
-    [InlineData("SELECT pg_advisory_xact_lock(CAST(? AS bigint))", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_try_advisory_lock($1)", nameof(AdvisoryKeyKind.Parameter), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($2)", nameof(AdvisoryKeyKind.Parameter), 2, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($1, $2)", nameof(AdvisoryKeyKind.Parameter), 1, 2, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($1::bigint)", nameof(AdvisoryKeyKind.Parameter), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(CAST($1 AS bigint))", nameof(AdvisoryKeyKind.Parameter), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_try_advisory_xact_lock(?)", nameof(AdvisoryKeyKind.Parameter), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(?, ?)", nameof(AdvisoryKeyKind.Parameter), 1, 2, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(CAST(? AS bigint))", nameof(AdvisoryKeyKind.Parameter), 1, 0, null, 0L)]
     [InlineData("SELECT pg_advisory_xact_lock(hashtext(?))", nameof(AdvisoryKeyKind.Hashtext), 1, 0, null, 0L)]
     [InlineData("SELECT pg_advisory_xact_lock(hashtext($1))", nameof(AdvisoryKeyKind.Hashtext), 1, 0, null, 0L)]
     [InlineData("SELECT pg_advisory_xact_lock(hashtext('job-42'))", nameof(AdvisoryKeyKind.Hashtext), 0, 0, "job-42", 0L)]
@@ -84,12 +90,62 @@ public sealed class PgAdvisoryLockParsingTests
     {
         Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
 
-        Assert.Equal(Enum.Parse<AdvisoryKeyKind>(kind), call.Arguments.Kind);
-        Assert.Equal(firstParameter, call.Arguments.FirstParameter);
-        Assert.Equal(secondParameter, call.Arguments.SecondParameter);
-        Assert.Equal(text, call.Arguments.Text);
-        Assert.Equal(seed, call.Arguments.Seed);
+        Assert.Equal(Enum.Parse<AdvisoryKeyKind>(kind), call.Arguments.First.Kind);
+        Assert.Equal(firstParameter, ParameterOf(call.Arguments.First));
+        Assert.Equal(secondParameter, call.Arguments.Second is { } second ? ParameterOf(second) : 0);
+        Assert.Equal(text, call.Arguments.First.Text?.LiteralText);
+        Assert.Equal(seed, call.Arguments.First.Seed);
+
+        // A hash over a literal names its key already; a parameter (or a text built from one) waits for the bind.
+        Assert.Equal(firstParameter != 0, call.NeedsParameters);
+    }
+
+    /// <summary>The first parameter a part reads: its own, or the first one inside the text of a hash.</summary>
+    private static int ParameterOf(AdvisoryKeyPart part) => part.Kind == AdvisoryKeyKind.Parameter
+        ? part.Parameter
+        : part.Text?.Segments.FirstOrDefault(static segment => segment.Parameter != 0).Parameter ?? 0;
+
+    [Theory]
+    [InlineData("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))", nameof(AdvisoryKeyKind.Hashtext), nameof(AdvisoryKeyKind.Hashtext))]
+    [InlineData("SELECT pg_try_advisory_lock(hashtext('jobs'), hashtext($1))", nameof(AdvisoryKeyKind.Hashtext), nameof(AdvisoryKeyKind.Hashtext))]
+    [InlineData("SELECT pg_try_advisory_lock($1, hashtext($2))", nameof(AdvisoryKeyKind.Parameter), nameof(AdvisoryKeyKind.Hashtext))]
+    [InlineData("SELECT pg_try_advisory_lock(7, $1)", nameof(AdvisoryKeyKind.Literal), nameof(AdvisoryKeyKind.Parameter))]
+    public void TryParse_Pairs_CombineEveryPartForm(string sql, string first, string second)
+    {
+        // The reporter's finding 2: PostgreSQL takes a literal, a parameter or hashtext(…) for each half of the pair.
+        Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
+
+        Assert.Equal(Enum.Parse<AdvisoryKeyKind>(first), call.Arguments.First.Kind);
+        Assert.NotNull(call.Arguments.Second);
+        Assert.Equal(Enum.Parse<AdvisoryKeyKind>(second), call.Arguments.Second!.Kind);
+    }
+
+    [Theory]
+    [InlineData("SELECT pg_try_advisory_lock(hashtextextended('jobs|' || $1 || '|run', 0))", 1)]
+    [InlineData("SELECT pg_try_advisory_lock(hashtextextended('jobs|' || $1 || '|' || $2, 0))", 2)]
+    [InlineData("SELECT pg_try_advisory_lock(hashtext('tenant:' || $1))", 1)]
+    [InlineData("SELECT pg_try_advisory_lock(hashtextextended(? || '-x', 0))", 1)]
+    public void TryParse_AHashOfAConcatenation_KeepsEveryParameter(string sql, int parameters)
+    {
+        // The reporter's finding 1: `'jobs|' || $1 || '|run'` read as one string hashed every value of $1 to the same
+        // key, silently. The concatenation is a text source with its parameters in it.
+        Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
         Assert.True(call.NeedsParameters);
+
+        var source = call.Arguments.First.Text;
+        Assert.NotNull(source);
+        Assert.Equal(parameters, source!.Segments.Count(static segment => segment.Parameter != 0));
+    }
+
+    [Theory]
+    [InlineData("SELECT pg_try_advisory_lock($1) AS locked", "locked")]
+    [InlineData("SELECT pg_try_advisory_lock($1) AS \"Value\"", "Value")]
+    [InlineData("SELECT pg_try_advisory_lock(42) locked", "locked")]
+    public void TryParse_AColumnAlias_IsTheColumnsName(string sql, string column)
+    {
+        // EF Core's SqlQueryRaw<bool> writes `AS "Value"`; PostgreSQL also takes the bare form.
+        Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
+        Assert.Equal(column, call.ColumnName);
     }
 
     [Theory]
@@ -138,12 +194,12 @@ public sealed class PgAdvisoryLockParsingTests
     [InlineData("SELECT pg_advisory_xact_lock(1, 2147483648)")]
     [InlineData("SELECT pg_advisory_xact_lock(2147483648, 1)")]
     [InlineData("SELECT pg_advisory_xact_lock(1, 2, 3)")]
-    [InlineData("SELECT pg_advisory_lock($1, 42)")]
     [InlineData("SELECT pg_advisory_lock($0)")]
     [InlineData("SELECT pg_advisory_lock(hashtext(42))")]
     [InlineData("SELECT pg_advisory_lock(hashtextextended($1))")]
     [InlineData("SELECT pg_advisory_lock(hashtextextended($1, $2))")]
-    [InlineData("SELECT pg_advisory_lock(hashtext($1), 1)")]
+    [InlineData("SELECT pg_advisory_lock(hashtext(upper($1)))")]
+    [InlineData("SELECT pg_advisory_lock(42) AS")]
     [InlineData("SELECT 1")]
     [InlineData("SELECT count(*) FROM jobs")]
     [InlineData("SELECTX pg_advisory_lock(42)")]
@@ -152,6 +208,19 @@ public sealed class PgAdvisoryLockParsingTests
     public void TryParse_LeavesEverythingElseToTheEngine(string sql)
     {
         Assert.False(PgAdvisoryLocks.TryParse(sql, out _));
+    }
+
+    [Fact]
+    public void UnsupportedCallMessage_NamesTheFunctionAndSaysTheArgumentsAreTheProblem()
+    {
+        // The reporter's note: "no such function" is misleading — the function exists and only its arguments differ.
+        var message = PgAdvisoryLocks.UnsupportedCallMessage("SELECT pg_try_advisory_lock(hashtext(upper($1)))");
+
+        Assert.NotNull(message);
+        Assert.Contains("pg_try_advisory_lock", message);
+        Assert.Contains("unsupported argument form", message);
+        Assert.Null(PgAdvisoryLocks.UnsupportedCallMessage("SELECT count(*) FROM jobs"));
+        Assert.Null(PgAdvisoryLocks.UnsupportedCallMessage("BEGIN"));
     }
 }
 
@@ -257,6 +326,63 @@ public sealed class AdvisoryLockResolutionTests
         Assert.True(PgAdvisoryLocks.TryResolveKey(call, null, out var key, out _, out _));
 
         Assert.Equal(AdvisoryLockKey.Single(-785388649L), key); // PostgreSQL 18.7: hashtext('abc')
+    }
+
+    [Fact]
+    public void AHashOfAConcatenation_ResolvesPerBoundValue()
+    {
+        // The reporter's finding 1, fixed: `hashtextextended('jobs|' || $1 || '|run', 0)` over two different values of
+        // $1 names two different keys (before, both resolved to the hash of the expression text).
+        Assert.True(PgAdvisoryLocks.TryParse(
+            "SELECT pg_try_advisory_lock(hashtextextended('jobs|' || $1 || '|run', 0))", out var call));
+        Assert.True(call.NeedsParameters);
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters("t1"), out var first, out _, out _));
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters("t2"), out var second, out _, out _));
+
+        Assert.Equal(AdvisoryLockKey.Single(PgHash.TextExtended("jobs|t1|run", 0)), first);
+        Assert.Equal(AdvisoryLockKey.Single(PgHash.TextExtended("jobs|t2|run", 0)), second);
+        Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void AConcatenationOfLiteralsOnly_NeedsNoParameters()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_xact_lock(hashtext('jobs' || ':' || 'run'))", out var call));
+        Assert.False(call.NeedsParameters);
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, null, out var key, out _, out _));
+        Assert.Equal(AdvisoryLockKey.Single(PgHash.Text("jobs:run")), key);
+    }
+
+    [Fact]
+    public void APairOfHashes_ResolvesBothHalves()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters("jobs", "t1"), out var key, out _, out _));
+
+        Assert.Equal(AdvisoryLockKey.Pair(PgHash.Text("jobs"), PgHash.Text("t1")), key);
+    }
+
+    [Fact]
+    public void AMixedPair_ResolvesTheLiteralAndTheParameter()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock(7, $1)", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters(42), out var key, out _, out _));
+        Assert.Equal(AdvisoryLockKey.Pair(7, 42), key);
+    }
+
+    [Fact]
+    public void AConcatenatedParameter_ThatIsNotBound_IsRefusedWith42P02()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse(
+            "SELECT pg_try_advisory_lock(hashtextextended('jobs|' || $1, 0))", out var call));
+
+        Assert.False(PgAdvisoryLocks.TryResolveKey(call, null, out _, out var code, out var message));
+        Assert.Equal("42P02", code);
+        Assert.Contains("$1", message);
     }
 }
 

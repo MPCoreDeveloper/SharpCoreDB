@@ -257,6 +257,64 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Hashtextextended_OfAConcatenation_NamesAKeyPerValue()
+    {
+        // Issue #914 follow-up, the reporter's finding 1: `hashtextextended('jobs|' || $1 || '|run', 0)` read as one
+        // string hashed the expression text, so every value of $1 named the same lock without an error.
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+
+        await ExecAsync(first, "BEGIN");
+        const string sql = "SELECT pg_try_advisory_lock(hashtextextended('jobs|' || @key || '|run', 0))";
+        Assert.True(await TryLockParameterAsync(first, sql, "t1"));
+        Assert.False(await TryLockParameterAsync(second, sql, "t1"));   // the same tenant: held by the first session
+        Assert.True(await TryLockParameterAsync(second, sql, "t2"));    // another tenant: its own key, free
+        await ExecAsync(first, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task HashPairs_AndAColumnAlias_AreAnswered()
+    {
+        // Issue #914 follow-up, the reporter's finding 2: each half of the int4 pair takes hashtext/hashtextextended
+        // over a parameter, and `AS "Value"` (what EF Core's SqlQueryRaw<bool> writes) names the answer column.
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+
+        async Task<(string Column, bool Value)> TryPairAsync(NpgsqlConnection connection, string a, string b)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT pg_try_advisory_xact_lock(hashtext(@a), hashtext(@b)) AS \"Value\"", connection);
+            command.Parameters.Add(new NpgsqlParameter("a", a));
+            command.Parameters.Add(new NpgsqlParameter("b", b));
+            await using var reader = await command.ExecuteReaderAsync(Token);
+            Assert.True(await reader.ReadAsync(Token));
+            return (reader.GetName(0), reader.GetBoolean(0));
+        }
+
+        await ExecAsync(first, "BEGIN");
+        var held = await TryPairAsync(first, "jobs", "t1");
+        Assert.Equal("Value", held.Column);
+        Assert.True(held.Value);
+        Assert.False((await TryPairAsync(second, "jobs", "t1")).Value);
+        Assert.True((await TryPairAsync(second, "jobs", "t2")).Value);
+        await ExecAsync(first, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task UnsupportedArgumentForm_AnswersAnErrorThatNamesTheFunction()
+    {
+        // The reporter's note: "no such function" is misleading — the function exists and only its arguments differ.
+        await using var connection = await OpenAsync();
+
+        var error = await Assert.ThrowsAsync<PostgresException>(
+            () => TryLockAsync(connection, "SELECT pg_try_advisory_lock(hashtext(upper('x')))"));
+
+        Assert.Equal("42883", error.SqlState);
+        Assert.Contains("pg_try_advisory_lock", error.MessageText);
+        Assert.Contains("unsupported argument form", error.MessageText);
+    }
+
+    [Fact]
     public async Task SharedLocks_Coexist_AndExcludeAnExclusiveHolder()
     {
         await using var first = await OpenAsync();

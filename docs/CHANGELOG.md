@@ -338,6 +338,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Advisory locks: a hash over a concatenated key is a different lock per value, the int4 pair takes `hashtext(…)` and
+  parameters in both halves, a column alias names the answer, and an unsupported argument form says so (issue #914
+  follow-up).** `hashtextextended('jobs|' || $1 || '|run', 0)` took the same lock for every value of `$1` — the text was
+  read as one literal, hashed, and the parameter ignored, with no error; a text source is now a concatenation of
+  complete literals and bound parameters, resolved per bound value. Each half of the pair takes a literal, a parameter
+  or `hashtext(…)` (`pg_try_advisory_lock(hashtext($1), hashtext($2))`, `pg_try_advisory_lock(7, $1)`), a trailing
+  column alias (`AS "Value"`, what EF Core's `SqlQueryRaw<bool>` writes, or the bare form) is the reported column name,
+  and a call whose arguments are still unsupported answers SQLSTATE `42883` with a message naming the function and the
+  supported forms instead of "no such function". Pinned by `PgWireAdvisoryLockTests`
+  (`Hashtextextended_OfAConcatenation_NamesAKeyPerValue` — the reporter's finding 1 —
+  `HashPairs_AndAColumnAlias_AreAnswered`, `UnsupportedArgumentForm_AnswersAnErrorThatNamesTheFunction`) and the
+  parser/resolution tests — 112 advisory-lock tests green.
 - **A committed write is no longer overwritten by a transaction with an older snapshot (issue #917, the reporter's
   real-server run on `ConcurrencyMode: MultiWriter`).** First-committer-wins only looked at the *open* transactions
   (`_rowOwners`), so the commit that ended the winner's transaction freed the row again and a second transaction that
