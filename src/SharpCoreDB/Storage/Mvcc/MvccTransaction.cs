@@ -3,32 +3,72 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
 
+using System.Threading;
+
 namespace SharpCoreDB.Storage.Mvcc;
 
 /// <summary>
-/// A transaction handle of <see cref="MvccStore"/>: identity, the snapshot it reads at and the versions it has written
-/// but not committed (requirement R-CW, <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>). Different transactions are used
+/// The transaction handle <see cref="MvccStore"/> hands out (the <see cref="IMvccTransaction"/> callers see):
+/// identity, the snapshot it reads at and the versions it has written but not committed (requirement R-CW,
+/// <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>). Every operation is delegated to the store that owns the log and the
+/// version chains; the handle adds nothing but the caller's place in the LSN order. Different transactions are used
 /// from different threads freely; one handle is used by one thread at a time.
 /// </summary>
-internal sealed class MvccTransaction
+internal sealed class MvccTransaction : IMvccTransaction
 {
-    internal MvccTransaction(long txId, long snapshotLsn)
+    private readonly MvccStore _store;
+    private int _disposed;
+
+    internal MvccTransaction(MvccStore store, long txId, long snapshotLsn)
     {
-        this.TxId = txId;
-        this.SnapshotLsn = snapshotLsn;
+        _store = store;
+        TxId = txId;
+        SnapshotLsn = snapshotLsn;
     }
 
-    /// <summary>Gets the transaction id.</summary>
-    public long TxId { get; }
+    /// <inheritdoc />
+    public long Id => TxId;
 
-    /// <summary>Gets the snapshot: the committed watermark the transaction reads at.</summary>
+    /// <summary>Gets the transaction id — the store's own name for <see cref="Id"/>.</summary>
+    internal long TxId { get; }
+
+    /// <inheritdoc />
     public long SnapshotLsn { get; }
+
+    /// <inheritdoc />
+    public bool IsFinished => Finished;
 
     /// <summary>Gets the versions this transaction has written but not committed.</summary>
     internal List<MvccVersion> Writes { get; } = [];
 
     /// <summary>Gets or sets a value indicating whether the transaction has committed or rolled back.</summary>
     internal bool Finished { get; set; }
+
+    /// <inheritdoc />
+    public byte[]? Read(string table, string key) => _store.Read(this, table, key);
+
+    /// <inheritdoc />
+    public void Write(string table, string key, byte[]? value) => _store.Set(this, table, key, value);
+
+    /// <inheritdoc />
+    public IReadOnlyList<MvccRow> Scan(string table) => _store.Scan(this, table);
+
+    /// <inheritdoc />
+    public long Commit() => _store.Commit(this);
+
+    /// <inheritdoc />
+    public void Rollback() => _store.Rollback(this);
+
+    /// <summary>Rolls an unfinished transaction back — the safe exit when its owner disposes it without committing.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0 || Finished)
+        {
+            return;
+        }
+
+        _store.Rollback(this);
+    }
 }
 
 /// <summary>One version of a row: the value, the transaction that wrote it and its place in the LSN order.</summary>
@@ -53,16 +93,3 @@ internal sealed class MvccVersion
     public long? EndLsn { get; set; }
 }
 
-/// <summary>
-/// The row is owned by another open transaction: first-committer-wins, confined to that row (decision D1 in
-/// <c>docs/storage/MVCC_ENGINE_DESIGN.md</c> §5). The caller retries the transaction; the database is never involved.
-/// </summary>
-internal sealed class MvccWriteConflictException(string table, string key, long ownerTxId)
-    : Exception($"Row {table}.{key} is being written by open transaction {ownerTxId}; the conflict is that row.")
-{
-    /// <summary>Gets the table of the contested row.</summary>
-    public string Table { get; } = table;
-
-    /// <summary>Gets the key of the contested row.</summary>
-    public string Key { get; } = key;
-}

@@ -20,9 +20,10 @@ namespace SharpCoreDB.Storage.Mvcc;
 /// visibility by commit LSN; row-level first-committer-wins conflicts; a checkpoint that compacts the log to the live
 /// rows.
 /// <para>
-/// Not wired into <c>Database</c>/<c>Table</c> yet (that is phase 3): nothing in the SQL or server path uses this
-/// type, so the existing single-writer engine is untouched. It is <c>internal</c> and its contract is pinned by
-/// <c>MvccStoreTests</c>.
+/// This is the <see cref="IMvccStore"/> implementation; callers hold the interface, and the store itself is not
+/// wired into <c>Database</c>/<c>Table</c> yet (phase 2b-2/3): nothing in the SQL or server path creates one, so the
+/// existing single-writer engine is untouched. Its contract is pinned by <c>MvccStoreTests</c>; transactions and
+/// snapshots are handed out as <see cref="IMvccTransaction"/> and <see cref="IMvccSnapshot"/>.
 /// </para>
 /// <para><b>Log format</b> (little-endian, one record after another):</para>
 /// <code>
@@ -37,7 +38,7 @@ namespace SharpCoreDB.Storage.Mvcc;
 /// record. A committed transaction is applied at its commit LSN — the same visibility rule as a live commit.
 /// </para>
 /// </summary>
-internal sealed class MvccStore : IDisposable
+public sealed class MvccStore : IMvccStore
 {
     private const byte WriteRecord = 1;
     private const byte CommitRecord = 2;
@@ -62,6 +63,7 @@ internal sealed class MvccStore : IDisposable
     private long _lastCommitLsn;
     private long _nextSnapshotId = 1;
     private int _versionCount;
+    private int _disposed;
 
     /// <summary>Opens (or creates) the store on a log file and recovers its committed state.</summary>
     /// <param name="logPath">The log file.</param>
@@ -107,7 +109,7 @@ internal sealed class MvccStore : IDisposable
     /// the lease is disposed. Takes no write lock and never waits for a writer.
     /// </summary>
     /// <returns>The lease.</returns>
-    public MvccSnapshotLease AcquireSnapshot()
+    public IMvccSnapshot AcquireSnapshot()
     {
         _stateLock.EnterWriteLock();
         try
@@ -145,7 +147,7 @@ internal sealed class MvccStore : IDisposable
     /// <param name="table">The table.</param>
     /// <param name="key">The row key.</param>
     /// <returns>The visible value, or <see langword="null"/> when the row does not exist for this snapshot.</returns>
-    public byte[]? ReadAt(long snapshotLsn, string table, string key)
+    internal byte[]? ReadAt(long snapshotLsn, string table, string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -207,12 +209,12 @@ internal sealed class MvccStore : IDisposable
 
     /// <summary>Begins a transaction: its snapshot is the committed watermark now. Never waits for a writer.</summary>
     /// <returns>The transaction handle.</returns>
-    public MvccTransaction Begin()
+    public IMvccTransaction Begin()
     {
         _stateLock.EnterWriteLock();
         try
         {
-            var transaction = new MvccTransaction(_nextTxId++, _lastCommitLsn);
+            var transaction = new MvccTransaction(this, _nextTxId++, _lastCommitLsn);
             _open[transaction.TxId] = transaction;
             return transaction;
         }
@@ -231,7 +233,7 @@ internal sealed class MvccStore : IDisposable
     /// <param name="table">The table.</param>
     /// <param name="key">The row key.</param>
     /// <param name="value">The value, or <see langword="null"/> to delete the row.</param>
-    public void Set(MvccTransaction transaction, string table, string key, byte[]? value)
+    internal void Set(MvccTransaction transaction, string table, string key, byte[]? value)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
@@ -270,7 +272,7 @@ internal sealed class MvccStore : IDisposable
     /// <param name="table">The table.</param>
     /// <param name="key">The row key.</param>
     /// <returns>The visible value, or <see langword="null"/> when the row does not exist for this snapshot.</returns>
-    public byte[]? Read(MvccTransaction transaction, string table, string key)
+    internal byte[]? Read(MvccTransaction transaction, string table, string key)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
@@ -306,7 +308,7 @@ internal sealed class MvccStore : IDisposable
     /// <param name="transaction">The reading transaction.</param>
     /// <param name="table">The table to scan.</param>
     /// <returns>The visible rows — key and value bytes.</returns>
-    public List<(string Key, byte[] Value)> Scan(MvccTransaction transaction, string table)
+    internal List<MvccRow> Scan(MvccTransaction transaction, string table)
     {
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
@@ -344,7 +346,7 @@ internal sealed class MvccStore : IDisposable
     /// <param name="snapshotLsn">The snapshot (a lease's commit LSN).</param>
     /// <param name="table">The table to scan.</param>
     /// <returns>The visible rows — key and value bytes.</returns>
-    public List<(string Key, byte[] Value)> ScanAt(long snapshotLsn, string table)
+    internal List<MvccRow> ScanAt(long snapshotLsn, string table)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(table);
 
@@ -368,14 +370,14 @@ internal sealed class MvccStore : IDisposable
         }
     }
 
-    private static List<(string Key, byte[] Value)> Collect(Dictionary<string, byte[]?> rows)
+    private static List<MvccRow> Collect(Dictionary<string, byte[]?> rows)
     {
-        List<(string Key, byte[] Value)> visible = [];
+        List<MvccRow> visible = [];
         foreach (var (key, value) in rows)
         {
             if (value is not null)
             {
-                visible.Add((key, value));
+                visible.Add(new MvccRow(key, value));
             }
         }
 
@@ -441,7 +443,7 @@ internal sealed class MvccStore : IDisposable
     /// </summary>
     /// <param name="transaction">The transaction to commit.</param>
     /// <returns>The commit LSN.</returns>
-    public long Commit(MvccTransaction transaction)
+    internal long Commit(MvccTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
 
@@ -492,7 +494,7 @@ internal sealed class MvccStore : IDisposable
 
     /// <summary>Rolls <paramref name="transaction"/> back: its versions are dropped and its row claims released.</summary>
     /// <param name="transaction">The transaction to roll back.</param>
-    public void Rollback(MvccTransaction transaction)
+    internal void Rollback(MvccTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
 
@@ -650,6 +652,11 @@ internal sealed class MvccStore : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _log.Dispose();
         _stateLock.Dispose();
     }

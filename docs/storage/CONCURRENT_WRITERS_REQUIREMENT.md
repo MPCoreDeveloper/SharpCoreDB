@@ -77,14 +77,17 @@ Why, in the code:
 
 **The model chosen is MVCC with commit-LSN snapshots**, written down in
 [`MVCC_ENGINE_DESIGN.md`](MVCC_ENGINE_DESIGN.md) together with the disk-backed `MvccStore` that implements its rules
-(`src/SharpCoreDB/Storage/Mvcc/`; proof in `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — 21 green tests: R1–R4,
-rollback, delete versions, torn-tail/checksum recovery, reopen, checkpoint, and the phase 2b-1 snapshot leases, horizon,
-`Purge()` and checkpoint-with-snapshots-open). Phase 2b-2 slice 1 adds `MvccTable` — the `ITable` the SQL layer already
-speaks, on the store — with an ambient transaction scope (`MvccSession`) and table scans (`MvccStore.Scan`/`ScanAt`);
-`tests/SharpCoreDB.Tests/Mvcc/MvccTableTests.cs` — 12 green tests, including the R1/R2/R4 shapes at the table level (an
-open writer does not block a reader; two transactions on different rows both commit; the conflict is the contested row).
-The store and the table are `internal` and not wired into `Database`/SQL/the server yet (the rest of phase 2b-2, then
-phase 3); R1–R3 of the acceptance tests stay red until phase 3.
+(`src/SharpCoreDB/Storage/Mvcc/`; proof in `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` — 23 green tests: R1–R4,
+rollback, delete versions, torn-tail/checksum recovery, reopen, checkpoint, the phase 2b-1 snapshot leases, horizon,
+`Purge()` and checkpoint-with-snapshots-open, and the dispose-rolls-back and DI-resolution cases). Phase 2b-2 slice 1
+adds `MvccTable` — the `ITable` the SQL layer already speaks, on the store — with an ambient transaction scope
+(`MvccContext`) and table scans (`Scan`/`ScanAt`); `tests/SharpCoreDB.Tests/Mvcc/MvccTableTests.cs` — 13 green tests,
+including the R1/R2/R4 shapes at the table level (an open writer does not block a reader; two transactions on different
+rows both commit; the conflict is the contested row). Phase 2b-2 slice 2 turns the engine's surface into contracts —
+`IMvccStore`, `IMvccTransaction`, `IMvccSnapshot`, `MvccRow`, `MvccWriteConflictException`, `MvccContext` and the DI
+registration `AddMvccStore` — so a host depends on interfaces and the composition root decides the implementation.
+The store and the table are not wired into `Database`/SQL/the server yet (the rest of phase 2b-2, then phase 3);
+R1–R3 of the acceptance tests stay red until phase 3.
 
 The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
 implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a

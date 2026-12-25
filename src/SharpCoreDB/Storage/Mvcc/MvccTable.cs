@@ -15,7 +15,7 @@ namespace SharpCoreDB.Storage.Mvcc;
 /// A table on the MVCC row store (phase 2b-2 of requirement R-CW): the <see cref="ITable"/> the SQL layer already
 /// speaks, backed by <see cref="MvccStore"/> instead of the single-writer record files. A row is
 /// <see cref="BinaryRowSerializer"/> bytes under its primary key as text, one version chain per key, and every read
-/// and write goes through the ambient <see cref="MvccSession"/> transaction — with no scope a write is an autocommit
+/// and write goes through the ambient <see cref="MvccContext"/> transaction — with no scope a write is an autocommit
 /// transaction of its own and a read looks through a snapshot lease (R2: a reader never waits for a writer). The
 /// <c>WHERE</c> evaluator is the engine's own, injected by whoever builds the table; with none, a non-empty
 /// <c>WHERE</c> is refused. Not in this slice (refused loudly): secondary indexes, other constraints, DDL.
@@ -27,7 +27,7 @@ internal sealed class MvccTable : ITable
 
     private const string NoDdlMessage = "MvccTable: ALTER TABLE on a multi-writer table arrives with the next phase.";
 
-    private readonly MvccStore _store;
+    private readonly IMvccStore _store;
     private readonly Func<Dictionary<string, object>, string?, bool>? _matches;
     private readonly Dictionary<string, long> _columnUsage = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, object> _metadata = new(StringComparer.Ordinal);
@@ -50,7 +50,7 @@ internal sealed class MvccTable : ITable
     /// <param name="primaryKeyIndex">The primary key column's index — a multi-writer table needs an explicit key.</param>
     /// <param name="matches">The engine's WHERE evaluator.</param>
     public MvccTable(
-        MvccStore store,
+        IMvccStore store,
         string name,
         IReadOnlyList<string> columns,
         IReadOnlyList<DataType> columnTypes,
@@ -145,7 +145,7 @@ internal sealed class MvccTable : ITable
         ArgumentNullException.ThrowIfNull(row);
         var key = RowKey(row);
         var encoded = BinaryRowSerializer.Serialize(row);
-        RunWrite(transaction => _store.Set(transaction, Name, key, encoded));
+        RunWrite(transaction => transaction.Write(Name, key, encoded));
         _cachedRowCount = -1;
     }
 
@@ -157,7 +157,7 @@ internal sealed class MvccTable : ITable
         {
             foreach (var row in rows)
             {
-                _store.Set(transaction, Name, RowKey(row), BinaryRowSerializer.Serialize(row));
+                transaction.Write(Name, RowKey(row), BinaryRowSerializer.Serialize(row));
             }
         });
         _cachedRowCount = -1;
@@ -195,7 +195,7 @@ internal sealed class MvccTable : ITable
         ArgumentNullException.ThrowIfNull(updates);
         RunWrite(transaction =>
         {
-            foreach (var row in ReadRowsIn(transaction))
+            foreach (var row in Decode(transaction.Scan(Name)))
             {
                 if (!MatchesPredicate(row, where))
                 {
@@ -210,10 +210,10 @@ internal sealed class MvccTable : ITable
 
                 var oldKey = RowKey(row);
                 var newKey = RowKey(updated);
-                _store.Set(transaction, Name, newKey, BinaryRowSerializer.Serialize(updated));
+                transaction.Write(Name, newKey, BinaryRowSerializer.Serialize(updated));
                 if (!string.Equals(newKey, oldKey, StringComparison.Ordinal))
                 {
-                    _store.Set(transaction, Name, oldKey, null);
+                    transaction.Write(Name, oldKey, null);
                 }
             }
         });
@@ -225,11 +225,11 @@ internal sealed class MvccTable : ITable
     {
         RunWrite(transaction =>
         {
-            foreach (var row in ReadRowsIn(transaction))
+            foreach (var row in Decode(transaction.Scan(Name)))
             {
                 if (MatchesPredicate(row, where))
                 {
-                    _store.Set(transaction, Name, RowKey(row), null);
+                    transaction.Write(Name, RowKey(row), null);
                 }
             }
         });
@@ -240,14 +240,20 @@ internal sealed class MvccTable : ITable
     public Dictionary<string, object>? FindByPrimaryKey(object key)
     {
         var keyText = KeyText(key);
-        if (MvccSession.CurrentTransaction is { } transaction)
+        if (MvccContext.CurrentTransaction is { } transaction)
         {
-            var bytes = _store.Read(transaction, Name, keyText);
+            var bytes = transaction.Read(Name, keyText);
             return bytes is null ? null : BinaryRowSerializer.Deserialize(bytes);
         }
 
+        if (MvccContext.CurrentSnapshot is { } pinned)
+        {
+            var pinnedBytes = pinned.Read(Name, keyText);
+            return pinnedBytes is null ? null : BinaryRowSerializer.Deserialize(pinnedBytes);
+        }
+
         using var snapshot = _store.AcquireSnapshot();
-        var visible = _store.ReadAt(snapshot.CommitLsn, Name, keyText);
+        var visible = snapshot.Read(Name, keyText);
         return visible is null ? null : BinaryRowSerializer.Deserialize(visible);
     }
 
@@ -264,7 +270,7 @@ internal sealed class MvccTable : ITable
         var found = false;
         RunWrite(transaction =>
         {
-            if (_store.Read(transaction, Name, keyText) is not { } bytes)
+            if (transaction.Read(Name, keyText) is not { } bytes)
             {
                 return;
             }
@@ -277,10 +283,10 @@ internal sealed class MvccTable : ITable
             }
 
             var newKey = RowKey(row);
-            _store.Set(transaction, Name, newKey, BinaryRowSerializer.Serialize(row));
+            transaction.Write(Name, newKey, BinaryRowSerializer.Serialize(row));
             if (!string.Equals(newKey, keyText, StringComparison.Ordinal))
             {
-                _store.Set(transaction, Name, keyText, null);
+                transaction.Write(Name, keyText, null);
             }
         });
         return found;
@@ -293,13 +299,13 @@ internal sealed class MvccTable : ITable
         var found = false;
         RunWrite(transaction =>
         {
-            if (_store.Read(transaction, Name, keyText) is null)
+            if (transaction.Read(Name, keyText) is null)
             {
                 return;
             }
 
             found = true;
-            _store.Set(transaction, Name, keyText, null);
+            transaction.Write(Name, keyText, null);
         });
         return found;
     }
@@ -406,52 +412,41 @@ internal sealed class MvccTable : ITable
         _ => key.ToString() ?? string.Empty,
     };
 
-    /// <summary>The rows the current flow sees: the ambient transaction's, the pinned snapshot's, or a fresh lease's.</summary>
+    /// <summary>The rows the current flow sees: the ambient transaction's, the pinned snapshot's, or a fresh snapshot's.</summary>
     private List<Dictionary<string, object>> ReadRows()
     {
-        if (MvccSession.CurrentTransaction is { } transaction)
+        if (MvccContext.CurrentTransaction is { } transaction)
         {
-            return ReadRowsIn(transaction);
+            return Decode(transaction.Scan(Name));
         }
 
-        if (MvccSession.CurrentSnapshot is { } lease)
+        if (MvccContext.CurrentSnapshot is { } pinned)
         {
-            return ReadAt(lease.CommitLsn);
+            return Decode(pinned.Scan(Name));
         }
 
         using var snapshot = _store.AcquireSnapshot();
-        return ReadAt(snapshot.CommitLsn);
+        return Decode(snapshot.Scan(Name));
     }
 
-    private List<Dictionary<string, object>> ReadAt(long snapshotLsn) =>
-        [.. _store.ScanAt(snapshotLsn, Name).Select(static row => BinaryRowSerializer.Deserialize(row.Value))];
-
-    private List<Dictionary<string, object>> ReadRowsIn(MvccTransaction transaction) =>
-        [.. _store.Scan(transaction, Name).Select(static row => BinaryRowSerializer.Deserialize(row.Value))];
+    private static List<Dictionary<string, object>> Decode(IReadOnlyList<MvccRow> rows) =>
+        [.. rows.Select(static row => BinaryRowSerializer.Deserialize(row.Value))];
 
     /// <summary>
     /// Runs <paramref name="work"/> in the ambient transaction, or — with none — in a transaction of its own that
-    /// commits at once (autocommit) or rolls back on failure.
+    /// commits at once (autocommit); disposing that transaction rolls it back when the work throws.
     /// </summary>
-    private void RunWrite(Action<MvccTransaction> work)
+    private void RunWrite(Action<IMvccTransaction> work)
     {
-        if (MvccSession.CurrentTransaction is { } transaction)
+        if (MvccContext.CurrentTransaction is { } transaction)
         {
             work(transaction);
             return;
         }
 
-        var own = _store.Begin();
-        try
-        {
-            work(own);
-            _store.Commit(own);
-        }
-        catch
-        {
-            _store.Rollback(own);
-            throw;
-        }
+        using var own = _store.Begin();
+        work(own);
+        own.Commit();
     }
 
     private long CountRows() => ReadRows().Count;

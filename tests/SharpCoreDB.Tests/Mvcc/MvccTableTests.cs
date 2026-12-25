@@ -81,7 +81,7 @@ public sealed class MvccTableTests : IDisposable
         var table = CreateTable(store);
         var transaction = store.Begin();
 
-        using (MvccSession.Use(transaction))
+        using (MvccContext.Use(transaction))
         {
             table.Insert(Row(1, "a"));
             Assert.Single(table.Select());
@@ -94,13 +94,13 @@ public sealed class MvccTableTests : IDisposable
 
         // And another transaction that began before the commit does not see it either.
         var other = store.Begin();
-        using (MvccSession.Use(other))
+        using (MvccContext.Use(other))
         {
             Assert.Empty(table.Select());
         }
 
-        store.Commit(transaction);
-        store.Rollback(other);
+        transaction.Commit();
+        other.Rollback();
 
         Assert.Single(table.Select());
         Assert.NotNull(table.FindByPrimaryKey(1L));
@@ -116,7 +116,7 @@ public sealed class MvccTableTests : IDisposable
         var reader = store.Begin();
         table.Update("id = 1", new Dictionary<string, object> { ["v"] = "b" });
 
-        using (MvccSession.Use(reader))
+        using (MvccContext.Use(reader))
         {
             var row = Assert.Single(table.Select());
             Assert.Equal("a", row["v"]);
@@ -124,7 +124,7 @@ public sealed class MvccTableTests : IDisposable
 
         // A new read (its own lease) sees the commit.
         Assert.Equal("b", Assert.Single(table.Select())["v"]);
-        store.Rollback(reader);
+        reader.Rollback();
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class MvccTableTests : IDisposable
         table.Insert(Row(1, "a"));
 
         var writer = store.Begin();
-        using (MvccSession.Use(writer))
+        using (MvccContext.Use(writer))
         {
             table.Update("id = 1", new Dictionary<string, object> { ["v"] = "uncommitted" });
             Assert.Equal("uncommitted", Assert.Single(table.Select())["v"]);
@@ -144,7 +144,7 @@ public sealed class MvccTableTests : IDisposable
         // The reader runs while the writer is still open: no lock, and no uncommitted value.
         Assert.Equal("a", Assert.Single(table.Select())["v"]);
 
-        store.Commit(writer);
+        writer.Commit();
         Assert.Equal("uncommitted", Assert.Single(table.Select())["v"]);
     }
 
@@ -159,18 +159,18 @@ public sealed class MvccTableTests : IDisposable
         var first = store.Begin();
         var second = store.Begin();
 
-        using (MvccSession.Use(first))
+        using (MvccContext.Use(first))
         {
             table.Update("id = 1", new Dictionary<string, object> { ["v"] = "first" });
         }
 
-        using (MvccSession.Use(second))
+        using (MvccContext.Use(second))
         {
             table.Update("id = 2", new Dictionary<string, object> { ["v"] = "second" });
         }
 
-        store.Commit(first);
-        store.Commit(second);
+        first.Commit();
+        second.Commit();
 
         var rows = table.Select(orderBy: "id");
         Assert.Equal(new[] { "first", "second" }, rows.Select(row => (string)row["v"]));
@@ -185,12 +185,12 @@ public sealed class MvccTableTests : IDisposable
 
         var first = store.Begin();
         var second = store.Begin();
-        using (MvccSession.Use(first))
+        using (MvccContext.Use(first))
         {
             table.Update("id = 1", new Dictionary<string, object> { ["v"] = "first" });
         }
 
-        using (MvccSession.Use(second))
+        using (MvccContext.Use(second))
         {
             var conflict = Assert.Throws<MvccWriteConflictException>(
                 () => table.Update("id = 1", new Dictionary<string, object> { ["v"] = "second" }));
@@ -198,9 +198,30 @@ public sealed class MvccTableTests : IDisposable
             Assert.Equal("1", conflict.Key);
         }
 
-        store.Rollback(second);
-        store.Commit(first);
+        second.Rollback();
+        first.Commit();
         Assert.Equal("first", Assert.Single(table.Select())["v"]);
+    }
+
+    [Fact]
+    public void APinnedSnapshotScope_KeepsTheReaderOnItsMoment_WhileWritersCommit()
+    {
+        using var store = new MvccStore(_logPath);
+        var table = CreateTable(store);
+        table.Insert(Row(1, "a"));
+
+        using (var snapshot = store.AcquireSnapshot())
+        {
+            table.Update("id = 1", new Dictionary<string, object> { ["v"] = "b" });
+
+            using (MvccContext.Use(snapshot))
+            {
+                Assert.Equal("a", Assert.Single(table.Select())["v"]);
+                Assert.Equal("a", table.FindByPrimaryKey(1L)!["v"]);
+            }
+        }
+
+        Assert.Equal("b", Assert.Single(table.Select())["v"]);
     }
 
     [Fact]
@@ -238,14 +259,14 @@ public sealed class MvccTableTests : IDisposable
         table.Insert(Row(1, "a"));
 
         var transaction = store.Begin();
-        using (MvccSession.Use(transaction))
+        using (MvccContext.Use(transaction))
         {
             table.Insert(Row(2, "b"));
             table.Delete("id = 1");
             Assert.Single(table.Select());
         }
 
-        store.Rollback(transaction);
+        transaction.Rollback();
 
         var row = Assert.Single(table.Select());
         Assert.Equal("a", row["v"]);

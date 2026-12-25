@@ -127,7 +127,7 @@ parser change:
 | Piece | What it does |
 |---|---|
 | `MvccTable : ITable` | rows are `BinaryRowSerializer` bytes under the primary key as invariant text — the store's chain key; a row is a new version, never an in-place change; `Insert`/`Update`/`Delete`/`FindByPrimaryKey`/`UpdateByPrimaryKey`/`DeleteByPrimaryKey`/`InsertBatch`, `Select` with the table's `WHERE` evaluator and `ORDER BY` sort, `GetCachedRowCount`/`RefreshRowCount` |
-| `MvccSession` (ambient context) | `ITable` carries no transaction parameter, so the transaction a statement belongs to is an `AsyncLocal` scope: `MvccSession.Use(tx)` / `Use(lease)`; with no scope a write is an autocommit transaction of its own and a read looks through a fresh snapshot lease (R2) |
+| `MvccContext` (ambient context) | `ITable` carries no transaction parameter, so the transaction a statement belongs to is an `AsyncLocal` scope: `MvccContext.Use(tx)` / `Use(snapshot)`; with no scope a write is an autocommit transaction of its own and a read looks through a fresh snapshot (R2) |
 | `MvccStore.Scan(tx, table)` / `ScanAt(lsn, table)` | the visible rows of one table — own uncommitted writes first (latest wins), then the snapshot's version per chain; a deleted row is absent |
 | the `WHERE` evaluator | injected (`matches`), so a predicate means the engine's own; with none a non-empty `WHERE` is **refused** rather than matching every row |
 
@@ -145,6 +145,30 @@ these tables for a multi-writer database (catalog metadata + a factory at `Datab
 construction), the engine's predicate evaluator handed to the table instead of a shadow `Table`, WAL txid/LSN through
 `GroupCommitWAL`, versioned secondary indexes, the reopen round-trip matrix and the `#913` kill-9 harness on the new
 mode.
+
+### Phase 2b-2, slice 2 — the public engine contracts (done)
+
+The engine's MVCC surface is interfaces, so a host — embedded or the server — depends on contracts and the composition
+root decides the implementation:
+
+| Contract | What it is |
+|---|---|
+| `IMvccStore` | the store: `LastCommitLsn`, `OldestActiveSnapshot`, `VersionCount`, `OpenTransactions`, `Begin()` → `IMvccTransaction`, `AcquireSnapshot()` → `IMvccSnapshot`, `Purge()`, `Checkpoint()`, `Dispose()` |
+| `IMvccTransaction` | a unit of work: `Id`, `SnapshotLsn`, `IsFinished`, `Read`, `Write` (throws `MvccWriteConflictException` naming the row), `Scan`, `Commit` → commit LSN, `Rollback`; **disposing an unfinished transaction rolls it back** |
+| `IMvccSnapshot` | a pinned reader snapshot (R2): `SnapshotLsn`, `Read`, `Scan` |
+| `MvccRow` | `readonly record struct (Key, Value)` — one visible row of a scan |
+| `MvccWriteConflictException` | the contested row: `Table`, `Key`, `OwnerTransactionId` |
+| `MvccContext` | the ambient scope of a statement: `Use(IMvccTransaction)` / `Use(IMvccSnapshot)`, `CurrentTransaction`, `CurrentSnapshot` — flows with the async context, so it never leaks to another session's statements |
+| `MvccServiceCollectionExtensions.AddMvccStore(...)` | the DI registration: a log path, a factory, or a custom `IMvccStore` implementation |
+
+`MvccStore` is the public implementation (the disk-backed store the registration news up); `MvccTransaction` and
+`MvccSnapshotLease` stay `internal` behind their interfaces. The transaction is now the object that acts —
+`transaction.Write(...)`, `snapshot.Read(...)`, `transaction.Scan(...)` — instead of the store being called with a
+handle, and `MvccTable` depends on `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` only.
+
+Pinned by `MvccStoreTests` (23 tests; new: `DisposingAnUnfinishedTransaction_RollsItBack_AndReleasesItsRow`,
+`TheStore_IsResolvedThroughDependencyInjection_AsTheInterface`) and `MvccTableTests` (13 tests; new:
+`APinnedSnapshotScope_KeepsTheReaderOnItsMoment_WhileWritersCommit`).
 
 What is **not** in the store yet (phase 2b-2, then phase 3):
 
@@ -205,8 +229,7 @@ engine offers the store and the table it needs through its **public** API. The b
 
 | Piece | Package | Why |
 |---|---|---|
-| `MvccStore`, `MvccTransaction`, `MvccSnapshotLease`, `MvccWriteConflictException` | `SharpCoreDB` (`Storage/Mvcc/`) | the version store: log, LSNs, visibility, per-row first-committer-wins — the same for an embedded database and a server |
-| `MvccTable : ITable`, `MvccSession` | `SharpCoreDB` (`Storage/Mvcc/`) | the table the SQL layer speaks and the transaction scope a statement runs in |
+| `IMvccStore`, `IMvccTransaction`, `IMvccSnapshot`, `MvccRow`, `MvccWriteConflictException` (contracts); `MvccStore` (implementation), `MvccContext`, `AddMvccStore` (DI), `MvccTable : ITable` | `SharpCoreDB` (`Storage/Mvcc/`) | the public engine contracts and their implementation: log, LSNs, visibility, per-row first-committer-wins, the ambient statement scope and the table the SQL layer speaks — the same for an embedded database and a server |
 | the `Database` seam: `ConcurrencyMode`, catalog metadata, the table factory at `LoadMetadata` | `SharpCoreDB` | the database format and catalog are the engine's |
 | the session registry, the snapshot/lock manager that replaces `DatabaseTransactionGate`, `session.HasActiveTransaction`, the retry policy that maps a conflict to SQLSTATE `40001`, advisory locks, pg-wire `FOR UPDATE` row locks, pg catalogs, RLS/tenant settings | `SharpCoreDB.Server.Core` | server mode: sessions and wire — nothing of it is needed by an embedded `Database` |
 | `ConcurrentWriterRequirementTests`, `#913` harness | `tests/` | the acceptance side |
@@ -224,17 +247,18 @@ public.
 | 1 — **done** (spike) | model + rules + crash recovery, proven in the test tree | 9 green spike tests; nothing in `src/` |
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
-| 2b-2 — in progress (slice 1 **done**) | slice 1: `MvccTable : ITable` on the store, `MvccSession` ambient transaction, `MvccStore.Scan`/`ScanAt` — the table is the version record's home, the PK index is the store's chain. Remaining: the `Database` seam for a multi-writer database (catalog + factory), the engine's predicate evaluator shared with the table, WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 green `MvccTableTests`; remaining: reopen round-trip matrix + the #913 harness on the new mode |
+| 2b-2 — in progress (slices 1–2 **done**) | slice 1: `MvccTable : ITable` on the store, ambient transaction scope, `Scan`/`ScanAt` — the table is the version record's home, the PK index is the store's chain. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI) — callers depend on interfaces, the transaction object acts. Remaining: the `Database` seam for a multi-writer database (catalog + factory), the engine's predicate evaluator shared with the table, WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; remaining: reopen round-trip matrix + the #913 harness on the new mode |
 | 3 — server | `DatabaseTransactionGate` → snapshot/lock manager; `session.HasActiveTransaction` reworked; pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`) on top | `ConcurrentWriterRequirementTests` R1–R3 turn green, trait off |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References
 
-- `src/SharpCoreDB/Storage/Mvcc/MvccStore.cs`, `MvccTransaction.cs` (transaction, version, conflict exception),
-  `MvccSnapshotLease.cs` (a pinned reader snapshot, phase 2b-1), `MvccSession.cs` (the ambient transaction scope) and
-  `MvccTable.cs` (the row table on the store, phase 2b-2 slice 1) — the disk-backed store and its table;
-  `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` and `MvccTableTests.cs` — their proof. The phase-1 spike files were
-  promoted into the store and removed.
+- `src/SharpCoreDB/Storage/Mvcc/`: `IMvccStore.cs`, `IMvccTransaction.cs`, `IMvccSnapshot.cs`, `MvccRow.cs`,
+  `MvccWriteConflictException.cs` and `MvccServiceCollectionExtensions.cs` (the public contracts and the DI
+  registration); `MvccStore.cs` (the disk-backed implementation, with `MvccTransaction.cs` and `MvccSnapshotLease.cs`
+  behind their interfaces), `MvccContext.cs` (the ambient statement scope) and `MvccTable.cs` (the row table on the
+  store, phase 2b-2 slice 1) — the store and its table; `tests/SharpCoreDB.Tests/Mvcc/MvccStoreTests.cs` and
+  `MvccTableTests.cs` — their proof. The phase-1 spike files were promoted into the store and removed.
 - [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) — R-CW, the requirement and its red
   acceptance tests (`tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs`).
 - Engine pieces the production work builds on: `Table.IsCurrentRecordVersion`, `GroupCommitWAL.Batching`

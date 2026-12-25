@@ -4,6 +4,7 @@
 // </copyright>
 
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.Storage.Mvcc;
 
 namespace SharpCoreDB.Tests.Mvcc;
@@ -41,6 +42,13 @@ public sealed class MvccStoreTests : IDisposable
 
     private static string? Text(byte[]? value) => value is null ? null : Encoding.UTF8.GetString(value);
 
+    /// <summary>A reader's view of the newest committed state: one fresh snapshot, the shape a plain SELECT takes (R2).</summary>
+    private static string? ReadAtLatest(IMvccStore store, string table, string key)
+    {
+        using var snapshot = store.AcquireSnapshot();
+        return Text(snapshot.Read(table, key));
+    }
+
     [Fact]
     public void R1_TwoTransactionsWritingDifferentRows_BothMakeProgressAndCommit()
     {
@@ -49,16 +57,16 @@ public sealed class MvccStoreTests : IDisposable
         var second = store.Begin();
 
         // Neither write waits for the other transaction: the conflict is a row, not the store.
-        store.Set(first, "jobs", "1", Utf8("claimed-by-one"));
-        store.Set(second, "jobs", "2", Utf8("claimed-by-two"));
+        first.Write("jobs", "1", Utf8("claimed-by-one"));
+        second.Write("jobs", "2", Utf8("claimed-by-two"));
 
-        store.Commit(first);
-        store.Commit(second);
+        first.Commit();
+        second.Commit();
 
         var reader = store.Begin();
-        Assert.Equal("claimed-by-one", Text(store.Read(reader, "jobs", "1")));
-        Assert.Equal("claimed-by-two", Text(store.Read(reader, "jobs", "2")));
-        store.Rollback(reader);
+        Assert.Equal("claimed-by-one", Text(reader.Read("jobs", "1")));
+        Assert.Equal("claimed-by-two", Text(reader.Read("jobs", "2")));
+        reader.Rollback();
     }
 
     [Fact]
@@ -69,18 +77,18 @@ public sealed class MvccStoreTests : IDisposable
         Parallel.For(0, 20, i =>
         {
             var tx = store.Begin();
-            store.Set(tx, "u", i.ToString(System.Globalization.CultureInfo.InvariantCulture), Utf8("done"));
-            store.Commit(tx);
+            tx.Write("u", i.ToString(System.Globalization.CultureInfo.InvariantCulture), Utf8("done"));
+            tx.Commit();
         });
 
         var reader = store.Begin();
         for (int i = 0; i < 20; i++)
         {
-            Assert.Equal("done", Text(store.Read(reader, "u", i.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+            Assert.Equal("done", Text(reader.Read("u", i.ToString(System.Globalization.CultureInfo.InvariantCulture))));
         }
 
         Assert.Equal(20, store.LastCommitLsn);
-        store.Rollback(reader);
+        reader.Rollback();
     }
 
     [Fact]
@@ -88,27 +96,27 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("old"));
-        store.Commit(seed);
+        seed.Write("jobs", "1", Utf8("old"));
+        seed.Commit();
 
         var writer = store.Begin();
-        store.Set(writer, "jobs", "1", Utf8("new")); // open, not committed
+        writer.Write("jobs", "1", Utf8("new")); // open, not committed
 
         // The reader does not wait for the writer, and sees the committed value of its snapshot.
         var reader = store.Begin();
-        Assert.Equal("old", Text(store.Read(reader, "jobs", "1")));
+        Assert.Equal("old", Text(reader.Read("jobs", "1")));
 
-        store.Commit(writer);
+        writer.Commit();
 
         // The reader's snapshot was taken before that commit: it still sees the old version.
-        Assert.Equal("old", Text(store.Read(reader, "jobs", "1")));
+        Assert.Equal("old", Text(reader.Read("jobs", "1")));
 
         // A transaction begun after the commit sees the new one.
         var after = store.Begin();
-        Assert.Equal("new", Text(store.Read(after, "jobs", "1")));
+        Assert.Equal("new", Text(after.Read("jobs", "1")));
 
-        store.Rollback(after);
-        store.Rollback(reader);
+        after.Rollback();
+        reader.Rollback();
     }
 
     [Fact]
@@ -116,20 +124,20 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var open = store.Begin();
-        store.Set(open, "jobs", "1", Utf8("still-open")); // holds row 1, uncommitted
+        open.Write("jobs", "1", Utf8("still-open")); // holds row 1, uncommitted
 
         // A second transaction writes another row and commits while the first is still open.
         var second = store.Begin();
-        store.Set(second, "jobs", "2", Utf8("committed"));
-        var commitLsn = store.Commit(second);
+        second.Write("jobs", "2", Utf8("committed"));
+        var commitLsn = second.Commit();
 
         Assert.True(commitLsn > 0);
         var reader = store.Begin();
-        Assert.Equal("committed", Text(store.Read(reader, "jobs", "2")));
-        Assert.Null(store.Read(reader, "jobs", "1")); // the open transaction's write is not visible
+        Assert.Equal("committed", Text(reader.Read("jobs", "2")));
+        Assert.Null(reader.Read("jobs", "1")); // the open transaction's write is not visible
 
-        store.Rollback(reader);
-        store.Rollback(open);
+        reader.Rollback();
+        open.Rollback();
     }
 
     [Fact]
@@ -137,27 +145,27 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var first = store.Begin();
-        store.Set(first, "jobs", "1", Utf8("one"));
+        first.Write("jobs", "1", Utf8("one"));
 
         var second = store.Begin();
-        var conflict = Assert.Throws<MvccWriteConflictException>(() => store.Set(second, "jobs", "1", Utf8("two")));
+        var conflict = Assert.Throws<MvccWriteConflictException>(() => second.Write("jobs", "1", Utf8("two")));
         Assert.Equal("jobs", conflict.Table);
         Assert.Equal("1", conflict.Key);
 
         // The same transaction still writes any other row, and the store is not blocked.
-        store.Set(second, "jobs", "2", Utf8("two"));
-        store.Commit(second);
+        second.Write("jobs", "2", Utf8("two"));
+        second.Commit();
 
         // Once the first transaction ends, the row is free again — the refusal rolled nothing back.
-        store.Rollback(first);
+        first.Rollback();
         var third = store.Begin();
-        store.Set(third, "jobs", "1", Utf8("three"));
-        store.Commit(third);
+        third.Write("jobs", "1", Utf8("three"));
+        third.Commit();
 
         var reader = store.Begin();
-        Assert.Equal("three", Text(store.Read(reader, "jobs", "1")));
-        Assert.Equal("two", Text(store.Read(reader, "jobs", "2")));
-        store.Rollback(reader);
+        Assert.Equal("three", Text(reader.Read("jobs", "1")));
+        Assert.Equal("two", Text(reader.Read("jobs", "2")));
+        reader.Rollback();
     }
 
     [Fact]
@@ -165,20 +173,20 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("old"));
-        store.Commit(seed);
+        seed.Write("jobs", "1", Utf8("old"));
+        seed.Commit();
         var versionsAfterSeed = store.VersionCount;
 
         var writer = store.Begin();
-        store.Set(writer, "jobs", "1", Utf8("rolled-back"));
-        Assert.Equal("rolled-back", Text(store.Read(writer, "jobs", "1"))); // reads its own write
-        store.Rollback(writer);
+        writer.Write("jobs", "1", Utf8("rolled-back"));
+        Assert.Equal("rolled-back", Text(writer.Read("jobs", "1"))); // reads its own write
+        writer.Rollback();
 
         Assert.Equal(versionsAfterSeed, store.VersionCount);
         Assert.Equal(0, store.OpenTransactions);
         var reader = store.Begin();
-        Assert.Equal("old", Text(store.Read(reader, "jobs", "1")));
-        store.Rollback(reader);
+        Assert.Equal("old", Text(reader.Read("jobs", "1")));
+        reader.Rollback();
     }
 
     [Fact]
@@ -186,20 +194,20 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("row"));
-        store.Commit(seed);
+        seed.Write("jobs", "1", Utf8("row"));
+        seed.Commit();
 
         var beforeDelete = store.Begin();
         var deleter = store.Begin();
-        store.Set(deleter, "jobs", "1", null);
-        store.Commit(deleter);
+        deleter.Write("jobs", "1", null);
+        deleter.Commit();
 
         var afterDelete = store.Begin();
-        Assert.Null(store.Read(afterDelete, "jobs", "1"));
-        Assert.Equal("row", Text(store.Read(beforeDelete, "jobs", "1"))); // its snapshot is older than the delete
+        Assert.Null(afterDelete.Read("jobs", "1"));
+        Assert.Equal("row", Text(beforeDelete.Read("jobs", "1"))); // its snapshot is older than the delete
 
-        store.Rollback(beforeDelete);
-        store.Rollback(afterDelete);
+        beforeDelete.Rollback();
+        afterDelete.Rollback();
     }
 
     [Fact]
@@ -208,17 +216,17 @@ public sealed class MvccStoreTests : IDisposable
         using (var store = new MvccStore(_logPath))
         {
             var seed = store.Begin();
-            store.Set(seed, "jobs", "1", Utf8("row"));
-            store.Commit(seed);
+            seed.Write("jobs", "1", Utf8("row"));
+            seed.Commit();
             var deleter = store.Begin();
-            store.Set(deleter, "jobs", "1", null);
-            store.Commit(deleter);
+            deleter.Write("jobs", "1", null);
+            deleter.Commit();
         }
 
         using var reopened = new MvccStore(_logPath);
         var reader = reopened.Begin();
-        Assert.Null(reopened.Read(reader, "jobs", "1"));
-        reopened.Rollback(reader);
+        Assert.Null(reader.Read("jobs", "1"));
+        reader.Rollback();
     }
 
     [Fact]
@@ -229,12 +237,12 @@ public sealed class MvccStoreTests : IDisposable
             for (int i = 0; i < 3; i++)
             {
                 var tx = store.Begin();
-                store.Set(tx, "jobs", "1", Utf8($"v{i}"));
-                store.Commit(tx);
+                tx.Write("jobs", "1", Utf8($"v{i}"));
+                tx.Commit();
             }
 
             var open = store.Begin();
-            store.Set(open, "jobs", "1", Utf8("never-committed"));
+            open.Write("jobs", "1", Utf8("never-committed"));
             // Disposed with `open` still open: exactly what a kill leaves behind.
         }
 
@@ -242,13 +250,13 @@ public sealed class MvccStoreTests : IDisposable
         Assert.Equal(3, reopened.LastCommitLsn);
         Assert.Equal(3, reopened.VersionCount);
         var reader = reopened.Begin();
-        Assert.Equal("v2", Text(reopened.Read(reader, "jobs", "1")));
-        reopened.Rollback(reader);
+        Assert.Equal("v2", Text(reader.Read("jobs", "1")));
+        reader.Rollback();
 
         // The log stays usable after the recovery: a further commit survives the next reopen.
         var next = reopened.Begin();
-        reopened.Set(next, "jobs", "1", Utf8("v3"));
-        reopened.Commit(next);
+        next.Write("jobs", "1", Utf8("v3"));
+        next.Commit();
         Assert.Equal(4, reopened.LastCommitLsn);
     }
 
@@ -258,8 +266,8 @@ public sealed class MvccStoreTests : IDisposable
         using (var store = new MvccStore(_logPath))
         {
             var first = store.Begin();
-            store.Set(first, "jobs", "1", Utf8("kept"));
-            store.Commit(first);
+            first.Write("jobs", "1", Utf8("kept"));
+            first.Commit();
         }
 
         // A record header that promises 64 payload bytes with only 3 bytes behind it: the tail of a record cut by a kill.
@@ -276,13 +284,13 @@ public sealed class MvccStoreTests : IDisposable
         Assert.Equal(cleanLength, new FileInfo(_logPath).Length); // the torn tail is truncated
         Assert.Equal(1, reopened.LastCommitLsn);
         var reader = reopened.Begin();
-        Assert.Equal("kept", Text(reopened.Read(reader, "jobs", "1")));
-        reopened.Rollback(reader);
+        Assert.Equal("kept", Text(reader.Read("jobs", "1")));
+        reader.Rollback();
 
         // A commit after the truncation is a clean append and survives its own reopen.
         var next = reopened.Begin();
-        reopened.Set(next, "jobs", "2", Utf8("after-recovery"));
-        reopened.Commit(next);
+        next.Write("jobs", "2", Utf8("after-recovery"));
+        next.Commit();
     }
 
     [Fact]
@@ -291,8 +299,8 @@ public sealed class MvccStoreTests : IDisposable
         using (var first = new MvccStore(_logPath))
         {
             var committed = first.Begin();
-            first.Set(committed, "jobs", "1", Utf8("acknowledged"));
-            first.Commit(committed);
+            committed.Write("jobs", "1", Utf8("acknowledged"));
+            committed.Commit();
         }
 
         using (var stream = new FileStream(_logPath, FileMode.Open, FileAccess.Write))
@@ -304,16 +312,16 @@ public sealed class MvccStoreTests : IDisposable
         using (var recovered = new MvccStore(_logPath))
         {
             var next = recovered.Begin();
-            recovered.Set(next, "jobs", "2", Utf8("after-recovery"));
-            recovered.Commit(next);
+            next.Write("jobs", "2", Utf8("after-recovery"));
+            next.Commit();
         }
 
         using var third = new MvccStore(_logPath);
         Assert.Equal(2, third.LastCommitLsn);
         var reader = third.Begin();
-        Assert.Equal("acknowledged", Text(third.Read(reader, "jobs", "1")));
-        Assert.Equal("after-recovery", Text(third.Read(reader, "jobs", "2")));
-        third.Rollback(reader);
+        Assert.Equal("acknowledged", Text(reader.Read("jobs", "1")));
+        Assert.Equal("after-recovery", Text(reader.Read("jobs", "2")));
+        reader.Rollback();
     }
 
     [Fact]
@@ -324,19 +332,19 @@ public sealed class MvccStoreTests : IDisposable
         using (var first = new MvccStore(_logPath))
         {
             var committed = first.Begin();
-            first.Set(committed, "jobs", "1", Utf8("acknowledged"));
-            first.Commit(committed);
+            committed.Write("jobs", "1", Utf8("acknowledged"));
+            committed.Commit();
 
             var open = first.Begin();
-            first.Set(open, "jobs", "2", Utf8("never-committed"));
+            open.Write("jobs", "2", Utf8("never-committed"));
         }
 
         using var reopened = new MvccStore(_logPath);
         Assert.Equal(1, reopened.LastCommitLsn);
         var reader = reopened.Begin();
-        Assert.Equal("acknowledged", Text(reopened.Read(reader, "jobs", "1")));
-        Assert.Null(reopened.Read(reader, "jobs", "2"));
-        reopened.Rollback(reader);
+        Assert.Equal("acknowledged", Text(reader.Read("jobs", "1")));
+        Assert.Null(reader.Read("jobs", "2"));
+        reader.Rollback();
     }
 
     [Fact]
@@ -345,8 +353,8 @@ public sealed class MvccStoreTests : IDisposable
         using (var store = new MvccStore(_logPath))
         {
             var first = store.Begin();
-            store.Set(first, "jobs", "1", Utf8("aaaa"));
-            store.Commit(first);
+            first.Write("jobs", "1", Utf8("aaaa"));
+            first.Commit();
         }
 
         // Flip one payload byte in place: the length is intact, the checksum is not.
@@ -357,8 +365,8 @@ public sealed class MvccStoreTests : IDisposable
         using var reopened = new MvccStore(_logPath);
         Assert.Equal(0, reopened.LastCommitLsn);
         var reader = reopened.Begin();
-        Assert.Null(reopened.Read(reader, "jobs", "1"));
-        reopened.Rollback(reader);
+        Assert.Null(reader.Read("jobs", "1"));
+        reader.Rollback();
     }
 
     [Fact]
@@ -370,19 +378,19 @@ public sealed class MvccStoreTests : IDisposable
             var tx = store.Begin();
             for (int i = 0; i < RowCount; i++)
             {
-                store.Set(tx, "u", i.ToString(System.Globalization.CultureInfo.InvariantCulture), Utf8($"name-{i}"));
+                tx.Write("u", i.ToString(System.Globalization.CultureInfo.InvariantCulture), Utf8($"name-{i}"));
             }
 
-            store.Commit(tx);
+            tx.Commit();
         }
 
         using var reopened = new MvccStore(_logPath);
         Assert.Equal(RowCount, reopened.VersionCount);
         var reader = reopened.Begin();
-        Assert.Equal("name-0", Text(reopened.Read(reader, "u", "0")));
-        Assert.Equal("name-249", Text(reopened.Read(reader, "u", "249")));
-        Assert.Null(reopened.Read(reader, "u", "250"));
-        reopened.Rollback(reader);
+        Assert.Equal("name-0", Text(reader.Read("u", "0")));
+        Assert.Equal("name-249", Text(reader.Read("u", "249")));
+        Assert.Null(reader.Read("u", "250"));
+        reader.Rollback();
     }
 
     [Fact]
@@ -390,21 +398,21 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("v0"));
-        store.Set(seed, "jobs", "2", Utf8("gone"));
-        store.Set(seed, "jobs", "3", Utf8("stay"));
-        store.Commit(seed);
+        seed.Write("jobs", "1", Utf8("v0"));
+        seed.Write("jobs", "2", Utf8("gone"));
+        seed.Write("jobs", "3", Utf8("stay"));
+        seed.Commit();
 
         for (int i = 1; i <= 2; i++)
         {
             var update = store.Begin();
-            store.Set(update, "jobs", "1", Utf8($"v{i}"));
-            store.Commit(update);
+            update.Write("jobs", "1", Utf8($"v{i}"));
+            update.Commit();
         }
 
         var delete = store.Begin();
-        store.Set(delete, "jobs", "2", null);
-        store.Commit(delete);
+        delete.Write("jobs", "2", null);
+        delete.Commit();
 
         Assert.Equal(6, store.VersionCount); // 3 + 2 superseding versions + 1 tombstone
         long lengthBefore = new FileInfo(_logPath).Length;
@@ -418,15 +426,15 @@ public sealed class MvccStoreTests : IDisposable
         Assert.False(File.Exists(_logPath + ".compact"));
 
         var reader = store.Begin();
-        Assert.Equal("v2", Text(store.Read(reader, "jobs", "1")));
-        Assert.Null(store.Read(reader, "jobs", "2"));
-        Assert.Equal("stay", Text(store.Read(reader, "jobs", "3")));
-        store.Rollback(reader);
+        Assert.Equal("v2", Text(reader.Read("jobs", "1")));
+        Assert.Null(reader.Read("jobs", "2"));
+        Assert.Equal("stay", Text(reader.Read("jobs", "3")));
+        reader.Rollback();
 
         // The store keeps working on the compacted log.
         var next = store.Begin();
-        store.Set(next, "jobs", "1", Utf8("v3"));
-        store.Commit(next);
+        next.Write("jobs", "1", Utf8("v3"));
+        next.Commit();
         Assert.Equal(6, store.LastCommitLsn);
     }
 
@@ -436,9 +444,9 @@ public sealed class MvccStoreTests : IDisposable
         using (var store = new MvccStore(_logPath))
         {
             var tx = store.Begin();
-            store.Set(tx, "jobs", "1", Utf8("a"));
-            store.Set(tx, "jobs", "2", Utf8("b"));
-            store.Commit(tx);
+            tx.Write("jobs", "1", Utf8("a"));
+            tx.Write("jobs", "2", Utf8("b"));
+            tx.Commit();
             store.Checkpoint();
         }
 
@@ -446,13 +454,13 @@ public sealed class MvccStoreTests : IDisposable
         Assert.Equal(2, reopened.LastCommitLsn);
         Assert.Equal(2, reopened.VersionCount);
         var reader = reopened.Begin();
-        Assert.Equal("a", Text(reopened.Read(reader, "jobs", "1")));
-        Assert.Equal("b", Text(reopened.Read(reader, "jobs", "2")));
-        reopened.Rollback(reader);
+        Assert.Equal("a", Text(reader.Read("jobs", "1")));
+        Assert.Equal("b", Text(reader.Read("jobs", "2")));
+        reader.Rollback();
 
         var next = reopened.Begin();
-        reopened.Set(next, "jobs", "3", Utf8("c"));
-        reopened.Commit(next);
+        next.Write("jobs", "3", Utf8("c"));
+        next.Commit();
         Assert.Equal(3, reopened.LastCommitLsn);
     }
 
@@ -461,26 +469,26 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("v1"));
-        store.Commit(seed);
+        seed.Write("jobs", "1", Utf8("v1"));
+        seed.Commit();
 
         var open = store.Begin(); // snapshot 1: reads v1
         var update = store.Begin();
-        store.Set(update, "jobs", "1", Utf8("v2"));
-        store.Commit(update);
-        store.Set(open, "jobs", "2", Utf8("x")); // the open transaction's own write
+        update.Write("jobs", "1", Utf8("v2"));
+        update.Commit();
+        open.Write("jobs", "2", Utf8("x")); // the open transaction's own write
 
         var checkpointLsn = store.Checkpoint(); // a checkpoint with a transaction open: phase 2b-1
 
         Assert.Equal(3, checkpointLsn);
-        Assert.Equal("v1", Text(store.Read(open, "jobs", "1"))); // repeatable read across the checkpoint
-        Assert.Equal("x", Text(store.Read(open, "jobs", "2")));
-        store.Commit(open);
+        Assert.Equal("v1", Text(open.Read("jobs", "1"))); // repeatable read across the checkpoint
+        Assert.Equal("x", Text(open.Read("jobs", "2")));
+        open.Commit();
 
         var after = store.Begin();
-        Assert.Equal("v2", Text(store.Read(after, "jobs", "1")));
-        Assert.Equal("x", Text(store.Read(after, "jobs", "2")));
-        store.Rollback(after);
+        Assert.Equal("v2", Text(after.Read("jobs", "1")));
+        Assert.Equal("x", Text(after.Read("jobs", "2")));
+        after.Rollback();
     }
 
     [Fact]
@@ -489,14 +497,14 @@ public sealed class MvccStoreTests : IDisposable
         using (var store = new MvccStore(_logPath))
         {
             var seed = store.Begin();
-            store.Set(seed, "jobs", "1", Utf8("a"));
-            store.Commit(seed); // lsn 1
+            seed.Write("jobs", "1", Utf8("a"));
+            seed.Commit(); // lsn 1
 
             using (var lease = store.AcquireSnapshot())
             {
                 var update = store.Begin();
-                store.Set(update, "jobs", "1", Utf8("b"));
-                store.Commit(update); // lsn 2
+                update.Write("jobs", "1", Utf8("b"));
+                update.Commit(); // lsn 2
 
                 var checkpointLsn = store.Checkpoint();
 
@@ -504,16 +512,16 @@ public sealed class MvccStoreTests : IDisposable
                 Assert.Equal(2, store.VersionCount); // the lease's version and the live one
                 Assert.Equal("a", Text(lease.Read("jobs", "1"))); // the lease still reads its snapshot
                 var reader = store.Begin();
-                Assert.Equal("b", Text(store.Read(reader, "jobs", "1")));
-                store.Rollback(reader);
+                Assert.Equal("b", Text(reader.Read("jobs", "1")));
+                reader.Rollback();
             }
         }
 
         using var reopened = new MvccStore(_logPath);
         Assert.Equal(3, reopened.LastCommitLsn);
         var after = reopened.Begin();
-        Assert.Equal("b", Text(reopened.Read(after, "jobs", "1")));
-        reopened.Rollback(after);
+        Assert.Equal("b", Text(after.Read("jobs", "1")));
+        after.Rollback();
     }
 
     [Fact]
@@ -532,7 +540,7 @@ public sealed class MvccStoreTests : IDisposable
 
             // A commit with no writes still advances the watermark.
             var empty = reopened.Begin();
-            Assert.Equal(2, reopened.Commit(empty));
+            Assert.Equal(2, empty.Commit());
         }
 
         using var third = new MvccStore(_logPath);
@@ -545,21 +553,21 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var first = store.Begin();
-        store.Set(first, "jobs", "1", Utf8("a"));
-        store.Commit(first);
+        first.Write("jobs", "1", Utf8("a"));
+        first.Commit();
 
         var lease = store.AcquireSnapshot();
         var writer = store.Begin();
-        store.Set(writer, "jobs", "1", Utf8("b"));
+        writer.Write("jobs", "1", Utf8("b"));
         Assert.Equal("a", Text(lease.Read("jobs", "1"))); // a writer's uncommitted version is never visible
-        store.Commit(writer);
+        writer.Commit();
 
         Assert.Equal("a", Text(lease.Read("jobs", "1"))); // committed after the lease: the lease keeps its snapshot
         Assert.Equal(1, store.OldestActiveSnapshot);      // the lease pins the horizon at its commit LSN
 
         lease.Dispose();
         Assert.Equal(2, store.OldestActiveSnapshot);
-        Assert.Equal("b", Text(store.ReadAt(store.LastCommitLsn, "jobs", "1")));
+        Assert.Equal("b", ReadAtLatest(store, "jobs", "1"));
     }
 
     [Fact]
@@ -567,19 +575,19 @@ public sealed class MvccStoreTests : IDisposable
     {
         using var store = new MvccStore(_logPath);
         var seed = store.Begin();
-        store.Set(seed, "jobs", "1", Utf8("v1"));
-        store.Set(seed, "jobs", "2", Utf8("x"));
-        store.Commit(seed); // lsn 1
+        seed.Write("jobs", "1", Utf8("v1"));
+        seed.Write("jobs", "2", Utf8("x"));
+        seed.Commit(); // lsn 1
 
         var second = store.Begin();
-        store.Set(second, "jobs", "1", Utf8("v2"));
-        store.Commit(second); // lsn 2
+        second.Write("jobs", "1", Utf8("v2"));
+        second.Commit(); // lsn 2
 
         var lease = store.AcquireSnapshot(); // pins snapshot 2
         var third = store.Begin();
-        store.Set(third, "jobs", "1", Utf8("v3"));
-        store.Set(third, "jobs", "2", null); // a tombstone
-        store.Commit(third); // lsn 3
+        third.Write("jobs", "1", Utf8("v3"));
+        third.Write("jobs", "2", null); // a tombstone
+        third.Commit(); // lsn 3
 
         Assert.Equal(5, store.VersionCount);
 
@@ -595,8 +603,41 @@ public sealed class MvccStoreTests : IDisposable
         Assert.Equal(3, store.Purge());
         Assert.Equal(1, store.VersionCount);
         var reader = store.Begin();
-        Assert.Equal("v3", Text(store.Read(reader, "jobs", "1")));
-        Assert.Null(store.Read(reader, "jobs", "2"));
-        store.Rollback(reader);
+        Assert.Equal("v3", Text(reader.Read("jobs", "1")));
+        Assert.Null(reader.Read("jobs", "2"));
+        reader.Rollback();
+    }
+
+    [Fact]
+    public void DisposingAnUnfinishedTransaction_RollsItBack_AndReleasesItsRow()
+    {
+        using var store = new MvccStore(_logPath);
+        using (var abandoned = store.Begin())
+        {
+            abandoned.Write("jobs", "1", Utf8("never-committed"));
+        }
+
+        Assert.Equal(0, store.OpenTransactions);
+        using var next = store.Begin();
+        Assert.Null(next.Read("jobs", "1"));
+        next.Write("jobs", "1", Utf8("taken-over")); // no conflict: the abandoned claim is gone too
+        next.Commit();
+        Assert.Equal("taken-over", ReadAtLatest(store, "jobs", "1"));
+    }
+
+    [Fact]
+    public void TheStore_IsResolvedThroughDependencyInjection_AsTheInterface()
+    {
+        using var provider = new ServiceCollection()
+            .AddMvccStore(_logPath)
+            .BuildServiceProvider();
+
+        var store = provider.GetRequiredService<IMvccStore>();
+        using var transaction = store.Begin();
+        transaction.Write("jobs", "1", Utf8("through-di"));
+        transaction.Commit();
+
+        Assert.Equal("through-di", ReadAtLatest(store, "jobs", "1"));
+        Assert.Same(store, provider.GetRequiredService<IMvccStore>()); // one store per container
     }
 }

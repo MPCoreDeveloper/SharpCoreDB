@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 2b-2 slice 2: the engine's MVCC surface is public interfaces, registered through DI (requirement R-CW, issue
+  #917).** The engine now publishes contracts instead of handles: `IMvccStore` (`Begin` → `IMvccTransaction`,
+  `AcquireSnapshot` → `IMvccSnapshot`, `Purge`, `Checkpoint`, the LSN/version counters), `IMvccTransaction` (`Read`,
+  `Write` — which throws `MvccWriteConflictException` naming the contested row and its owning transaction — `Scan`,
+  `Commit` → commit LSN, `Rollback`, and disposing an unfinished transaction rolls it back), `IMvccSnapshot` (`SnapshotLsn`,
+  `Read`, `Scan`), the `MvccRow(Key, Value)` record, the public `MvccWriteConflictException` (`Table`, `Key`,
+  `OwnerTransactionId`), the ambient statement scope `MvccContext` (`Use(IMvccTransaction)` / `Use(IMvccSnapshot)`,
+  `CurrentTransaction`, `CurrentSnapshot` — renamed from `MvccSession` so the name no longer collides with a server
+  session) and `MvccServiceCollectionExtensions.AddMvccStore(...)` (a log path, a factory, or a custom `IMvccStore`
+  implementation). `MvccStore` is the public implementation; `MvccTransaction` and `MvccSnapshotLease` stay `internal`
+  behind their interfaces. The transaction is now the object that acts — `transaction.Write(...)`, `snapshot.Read(...)` —
+  and `MvccTable` depends on `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` only. Pinned by `MvccStoreTests` (23, new:
+  `DisposingAnUnfinishedTransaction_RollsItBack_AndReleasesItsRow`,
+  `TheStore_IsResolvedThroughDependencyInjection_AsTheInterface`) and `MvccTableTests` (13, new:
+  `APinnedSnapshotScope_KeepsTheReaderOnItsMoment_WhileWritersCommit`).
 - **MVCC phase 2b-2 slice 1: the row table on the store — `MvccTable : ITable`, the ambient transaction, and scanning
   a table's visible rows (requirement R-CW, issue #917).** `MvccTable` (`internal`, not yet created by `Database` or
   called by the server) is the `ITable` the SQL layer already speaks — `SqlParser` calls `Insert`/`Update`/`Delete`/
@@ -17,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   invariant text (the store's chain key), a write is a new version and never an in-place change, and `Select` filters
   with the injected `WHERE` evaluator (with none, a non-empty `WHERE` is refused rather than matching every row) and
   sorts `ORDER BY`. Because `ITable` carries no transaction parameter, the transaction a statement belongs to is an
-  `AsyncLocal` scope, `MvccSession.Use(tx)` / `Use(lease)`: with no scope a write is an autocommit transaction of its
+  `AsyncLocal` scope, `MvccContext.Use(tx)` / `Use(lease)`: with no scope a write is an autocommit transaction of its
   own and a read looks through a fresh snapshot lease, so a reader never waits for a writer (R2). `MvccStore` gains
   `Scan(tx, table)` (own uncommitted writes first, latest wins, then the snapshot's version per chain; a deleted row
   is absent) and `ScanAt(lsn, table)`. Secondary hash/B-tree indexes, constraints beyond the primary key, generated
@@ -195,7 +210,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes identically instead of carrying a second copy) and `SqlParser.InformationSchemaViewColumns` — and nothing else
   the server calls needed internals. `SharpCoreDB.Server.Core` builds against the public surface; the
   `InternalsVisibleTo` grants that remain are the test and provider assemblies. Where each piece of the concurrent-
-  writer work lives (engine: `MvccStore`/`MvccSession`/`MvccTable` + the `Database` seam; server: sessions, the
+  writer work lives (engine: `MvccStore`/`MvccContext`/`MvccTable` + the `Database` seam; server: sessions, the
   snapshot/lock manager, retry policy, row locks, catalogs) is recorded in `docs/storage/MVCC_ENGINE_DESIGN.md` §5
   "Layering — which package owns what".
 
