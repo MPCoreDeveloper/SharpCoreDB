@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.19` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.20` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,7 +23,7 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.19]` (a patch on the concurrent-writers release:
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.20]` (a patch on the concurrent-writers release:
 `ConcurrencyMode` as an ADO.NET connection-string option, with both connection pools keyed by the mode and a `.scdb`
 path refusing `MultiWriter` (#917); the `mvcc.layout` marker that makes a single-writer open of a multi-writer
 directory a refusal naming the mode instead of an empty database; and the single-file flush race fix (#921), pinned in

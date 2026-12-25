@@ -1,11 +1,11 @@
 # SharpCoreDB NuGet Package
 
-This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.19 line).
+This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.20 line).
 
-## What's New in v2.3.19
+## What's New in v2.3.20
 
-- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.19).
-- Inherits the 2.3.19 engine improvements (ConcurrencyMode over the ADO.NET connection string, the multi-writer layout marker and the single-file flush race fix).
+- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.20).
+- Inherits the 2.3.20 engine improvements (ConcurrencyMode over the ADO.NET connection string, the multi-writer layout marker and the single-file flush race fix).
 - Zero breaking changes.
 
 ## Documentation
@@ -16,15 +16,15 @@ For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob
 
 See the main repository for usage examples.
 
-# SharpCoreDB.Extensions 2.3.19
+# SharpCoreDB.Extensions 2.3.20
 **Dapper Integration and ASP.NET Core Extensions**
 
 Dapper ORM integration and ASP.NET Core health check extensions for SharpCoreDB.
 
-##  What's New in v2.3.19
+##  What's New in v2.3.20
 
--  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.19)
--  Inherits the 2.3.19 engine improvements (ConcurrencyMode over the ADO.NET connection string, the multi-writer layout marker and the single-file flush race fix).
+-  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.20)
+-  Inherits the 2.3.20 engine improvements (ConcurrencyMode over the ADO.NET connection string, the multi-writer layout marker and the single-file flush race fix).
 -  `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
 -  Zero breaking changes
 
@@ -80,12 +80,12 @@ var userId = connection.QuerySingle<int>(
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.19
+dotnet add package SharpCoreDB.Extensions --version 2.3.20
 ```
 
-**Requires:** SharpCoreDB v2.3.19+
+**Requires:** SharpCoreDB v2.3.20+
 
 ---
 
-**Version:** 2.3.19 | **Status:**  Production Ready
+**Version:** 2.3.20 | **Status:**  Production Ready
 

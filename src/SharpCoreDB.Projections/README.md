@@ -2,13 +2,13 @@
 
 Projection primitives for `SharpCoreDB.EventSourcing`.
 
-**Version:** `v2.3.19`
+**Version:** `v2.3.20`
 **Package:** `SharpCoreDB.Projections`
 
-## Patch updates in v2.3.19
+## Patch updates in v2.3.20
 
--  **Aligned package metadata and version references to the synchronized 2.3.19 release line.**
--  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
+-  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,16 +18,16 @@ Projection primitives for `SharpCoreDB.EventSourcing`.
 - Hosted background worker support
 - OpenTelemetry-ready projection metrics
 
-## Changes in v2.3.19
+## Changes in v2.3.20
 
-- Package/docs synchronized to `v2.3.19`
+- Package/docs synchronized to `v2.3.20`
 - Durable checkpoint and worker guidance clarified
 - Projection metrics guidance aligned with current implementation
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Projections --version 2.3.19
+dotnet add package SharpCoreDB.Projections --version 2.3.20
 ```
 
 ## Related packages

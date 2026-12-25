@@ -1,6 +1,6 @@
-# SharpCoreDB Feature Matrix (2.3.19)
+# SharpCoreDB Feature Matrix (2.3.20)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.19** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.20** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-25 on `master` (Release build, CI filter): core suite **10 000 / 0 failed / 1 skipped**,
 > server integration **999 / 0 / 0**, VectorSearch **372 / 0**, EF Core **180 / 0**, linq2db **99 / 0**, plus nine
@@ -8,13 +8,13 @@
 > Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Provider.Sync 137, Search 272 — **1 159 / 0**):
 > **12 809 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> **2.3.19** is a patch on the concurrent-writers release: `ConcurrencyMode` as an ADO.NET connection-string option
+> **2.3.20** is a patch on the concurrent-writers release: `ConcurrencyMode` as an ADO.NET connection-string option
 > (`SingleWriter` default, `MultiWriter`), carried into `DatabaseConfig` with both connection pools keyed by the mode and
 > a `.scdb` path refusing `MultiWriter` (#917); the `mvcc.layout` marker that makes a single-writer open of a
 > multi-writer directory a refusal naming the mode instead of an empty database (R-CW phase 4 readiness); and the
 > single-file flush race fix (#921) — the pending flag raised after the enqueue, a flush clearing it only on an empty
 > queue and a clean registry, and a fixed-order test that is red on the pre-fix logic — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.19]`.
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.20]`.
 > **2.3.18** was the concurrent-writers release (requirement R-CW, issue #917) plus a PostgreSQL-wire feature pass:
 > `ConcurrencyMode.MultiWriter` on an MVCC store (commit-LSN snapshots, first-committer-wins row conflicts, a
 > crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes, one shared `WHERE` evaluator, the

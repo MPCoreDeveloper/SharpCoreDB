@@ -2,10 +2,10 @@
 
 Lightweight identity services for SharpCoreDB encrypted single-file databases.
 
-## Patch updates in v2.3.19
+## Patch updates in v2.3.20
 
--  **Aligned package metadata and version references to the synchronized 2.3.19 release line.**
--  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
+-  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Backwards Compatibility (Identity package)

@@ -5,13 +5,13 @@
 
   **Dapper Integration · Health Checks · Repository Pattern · Bulk Operations · Performance Monitoring · FluentMigrator**
 
-  **Version:** 2.3.19
+  **Version:** 2.3.20
   **Status:** Production Ready
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
   [![.NET](https://img.shields.io/badge/.NET-10.0-blue.svg)](https://dotnet.microsoft.com/download)
   [![C#](https://img.shields.io/badge/C%23-14-blueviolet.svg)](https://learn.microsoft.com/dotnet/csharp/)
-  [![NuGet](https://img.shields.io/badge/NuGet-2.3.19-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
+  [![NuGet](https://img.shields.io/badge/NuGet-2.3.20-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
 
 </div>
 
@@ -19,10 +19,10 @@
 
 Convenience extensions package for `SharpCoreDB`.
 
-## Patch updates in v2.3.19
+## Patch updates in v2.3.20
 
--  **Aligned package metadata and version references to the synchronized 2.3.19 release line.**
--  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
+-  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -67,17 +67,17 @@ services.Configure<ProcessorOptions>(options =>
 
 Explicit configuration is preserved and is not overwritten by the extension.
 
-## Changes in v2.3.19
+## Changes in v2.3.20
 
-- Package/docs synchronized to `v2.3.19`
+- Package/docs synchronized to `v2.3.20`
 - Guidance updated for optional migration/health scenarios
 - FluentMigrator now defaults to SQLite syntax compatibility when using `AddSharpCoreDBFluentMigrator()`
-- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.19
+- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.20
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.19
+dotnet add package SharpCoreDB.Extensions --version 2.3.20
 ```
 
 ## Documentation

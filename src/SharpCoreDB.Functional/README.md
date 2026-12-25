@@ -2,13 +2,13 @@
 
 Functional facade for `SharpCoreDB`.
 
-**Version:** `v2.3.19`
+**Version:** `v2.3.20`
 **Package:** `SharpCoreDB.Functional`
 
-## Patch updates in v2.3.19
+## Patch updates in v2.3.20
 
--  **Aligned package metadata and version references to the synchronized 2.3.19 release line.**
--  Inherits the core 2.3.19 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
+-  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -17,7 +17,7 @@ Functional facade for `SharpCoreDB`.
 - Functional query/command style extensions over `Database` and `IDatabase`
 - Works as base module for Dapper and EF Core functional adapters
 
-## Changes in v2.3.19
+## Changes in v2.3.20
 
 - Functional package introduced and aligned to `v2.3.17`
 - Documentation aligned with modular adapter ecosystem
@@ -26,7 +26,7 @@ Functional facade for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Functional --version 2.3.19
+dotnet add package SharpCoreDB.Functional --version 2.3.20
 ```
 
 ## Related packages
@@ -49,7 +49,7 @@ dotnet add package SharpCoreDB.Functional --version 2.3.19
 - `DeleteAsync(...) -> Task<Fin<Unit>>`
 - `CountAsync(...) -> Task<long>`
 
-## Functional SQL Syntax (v2.3.19)
+## Functional SQL Syntax (v2.3.20)
 
 The functional facade supports SQL extensions that map directly to `Option<T>` behavior.
 

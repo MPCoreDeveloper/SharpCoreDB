@@ -206,7 +206,7 @@ public class SharpCoreDBConnection : DbConnection
         SqlDialect = _connectionStringBuilder.Dialect,
         SqliteRowIdMode = _connectionStringBuilder.SqliteRowIdMode,
         // Issue #929: the connection string's ConcurrencyMode reaches DatabaseConfig.ConcurrencyMode the way the
-        // ADO.NET provider has carried it since 2.3.19. Without it a multi-writer request was parsed and dropped:
+        // ADO.NET provider has carried it since 2.3.20. Without it a multi-writer request was parsed and dropped:
         // a new database opened as SingleWriter, and the shared pool keyed it as SingleWriter too.
         ConcurrencyMode = _connectionStringBuilder.ConcurrencyMode,
     };

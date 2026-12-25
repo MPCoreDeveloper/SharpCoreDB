@@ -26,7 +26,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.19
+dotnet add package SharpCoreDB --version 2.3.20
 ```
 
 ```csharp
@@ -103,7 +103,7 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.19 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.20 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
 
 A patch on top of the concurrent-writers release:
 

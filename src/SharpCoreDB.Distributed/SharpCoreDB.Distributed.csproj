@@ -15,7 +15,7 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>SharpCoreDB.Distributed</PackageId>
-    <Version>2.3.19</Version>
+    <Version>2.3.20</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB.Distributed</Product>
@@ -28,7 +28,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageIcon>SharpCoreDB.jpg</PackageIcon>
     <PackageReadmeFile>NuGet.README.md</PackageReadmeFile>
-    <PackageReleaseNotes>v2.3.19 (2026-12-25): encrypted single-file SQL database for .NET 11 / C# 15. A patch on top of the concurrent-writers release: ConcurrencyMode is an ADO.NET connection-string option (SingleWriter default, MultiWriter) and the connection pools key it so one path never shares a single-writer and a multi-writer handle, a multi-writer database records its layout in mvcc.layout so a single-writer open of one is refused instead of reporting an empty database, and a single-file flush that races a queued write no longer leaves that write behind (#921). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.20 (2026-12-25): transactions on a multi-writer database run on the MVCC store for every embedded entry point (ADO.NET BeginTransaction, SQL BEGIN, the engine API and EF Core; #927, #929) with per-connection handles and isolation; a single-writer directory is refused as MultiWriter and can be converted with DatabaseFactory.ConvertToMultiWriter (#926); an uncommitted transaction no longer survives a killed process (batch.undo journal and a single-file pre-transaction image, with a real process-kill test in CI; #928); the single-file flush tail persists a registry that turned dirty again (#921 follow-up). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

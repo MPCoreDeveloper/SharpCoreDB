@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.20] - 2026-12-25
+
+### Added
+
+- **Multi-writer transactions run on the MVCC store for every embedded entry point (issue #927).** `BeginBatchUpdate` / `EndBatchUpdate` / `CancelBatchUpdate` route to `IMvccStore.Begin/Commit/Rollback` when `ConcurrencyMode == MultiWriter`, and the `Database` wraps every executed statement in `MvccContext.Use(transaction)`. The ADO.NET connection owns its own MVCC handle (`BeginTransaction()` and SQL `BEGIN/COMMIT/ROLLBACK` both run on it), so a second connection never joins it and closing a connection with an open transaction rolls it back. Pinned by `MultiWriterTransactionTests`.
+- **The EF Core provider carries `ConcurrencyMode` and real transactions on a multi-writer database (issue #929).** `BuildDatabaseConfig()` maps the connection string's `ConcurrencyMode` (it was parsed and dropped before), the EF connection owns its MVCC transaction, and `SaveChanges` runs in the connection's MVCC scope. Pinned by `MultiWriterEfCoreTests`.
+- **SingleWriter to MultiWriter conversion (issue #926 follow-up).** `DatabaseFactory.ConvertToMultiWriter(dbPath, masterPassword)` copies schema and rows through the logical copy into a fresh multi-writer directory and swaps it in for the original; a failed conversion leaves the original untouched. Pinned by `MultiWriterConversionTests`.
+- **Crash atomicity for uncommitted transactions (issue #928).** Directory layout: a `batch.undo` journal names every inserted row (data file | storage position), flushed to the OS as it is inserted, tombstoned before `Load()` on open, deleted on commit or a completed rollback. Single-file: `BeginTransaction` writes the pre-transaction image `<db>.scdb.txn.bak`, `OpenLocked` restores it before reading the header, registry or free-space map, and commit (after the flush) or a completed rollback discards it. Pinned by `UncommittedTransactionKillTests`, including a real child process killed inside a transaction on both layouts in the default CI filter.
+
+### Fixed
+
+- **A single-writer directory opened as MultiWriter is refused instead of wiping the database (issue #926).** The refusal comes before `mvcc.layout` is written and before `Load`/`SaveMetadata` rewrite the descriptors; the original still opens as SingleWriter with its rows.
+- **The single-file flush tail persists a registry that turned dirty again (issue #921 follow-up).** The re-drain loop of `FlushInternalAsync` now flushes the registry too, closing the window the pin test caught under parallel load.
 ## [2.3.19] - 2026-12-25
 
 ### Added

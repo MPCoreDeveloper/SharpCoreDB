@@ -12,7 +12,7 @@ distinguishable.
 
 ## Target
 
-`net11.0` only, with C# 15 — the 2.3.19 line.
+`net11.0` only, with C# 15 — the 2.3.20 line.
 
 ## License
 

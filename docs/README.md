@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation
 
-This folder contains the maintained documentation set for SharpCoreDB (`v2.3.19`).
+This folder contains the maintained documentation set for SharpCoreDB (`v2.3.20`).
 
 ## Start Here
 

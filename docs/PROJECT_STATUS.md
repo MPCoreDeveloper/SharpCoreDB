@@ -1,7 +1,7 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.19 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.19 release on the main branch · ✅ 0 open issues · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Version:** 2.3.20 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.20 release on the main branch · ✅ 0 open issues · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
 **Last Updated:** December 25, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
@@ -24,7 +24,7 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.19` (2026-12-25)** — **a patch on the concurrent-writers release**. `ConcurrencyMode` is
+The **current release is `2.3.20` (2026-12-25)** — **a patch on the concurrent-writers release**. `ConcurrencyMode` is
 an ADO.NET connection-string option (`SingleWriter` default, `MultiWriter`; an unknown value throws), carried into
 `DatabaseConfig` and keyed by both connection pools, so a single-writer and a multi-writer handle of one path never
 share an instance; a `.scdb` path opened as `MultiWriter` is refused by the factory with `NotSupportedException`
@@ -34,7 +34,7 @@ reporting an empty database (requirement R-CW, phase 4 readiness). A single-file
 longer leaves that write behind: the pending flag is raised after the enqueue, and a flush clears it only when the
 queue is empty and the registry holds nothing dirty, re-draining what arrived meanwhile — pinned in a fixed order by
 `SingleFileWriteQueueFlushTests.AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush` (#921). Suites on the release
-tree: 15 projects, 12 809 tests, 0 failed; **0 open issues**. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.19]`.
+tree: 15 projects, 12 809 tests, 0 failed; **0 open issues**. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.20]`.
 
 The **previous release was `2.3.18` (2026-12-25)** — **the concurrent-writers release (requirement R-CW, issue #917) plus
 a PostgreSQL-wire feature pass**. `ConcurrencyMode.MultiWriter` puts a database's tables on an MVCC store:
