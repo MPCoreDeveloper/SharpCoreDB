@@ -6,12 +6,13 @@
 namespace SharpCoreDB.Server.Core;
 
 /// <summary>
-/// The PostgreSQL advisory locks of one hosted database (issue #914). A key — one 64-bit value, the whole of
-/// <c>pg_advisory_lock(key)</c> or the two 32-bit halves of <c>pg_advisory_lock(high, low)</c> — is held by one
-/// session at a time. Locks come in two scopes: transaction-scoped (released by <see cref="ReleaseTransaction"/>, which
-/// the transaction's end calls) and session-scoped (held until <see cref="Unlock"/> or the session ends). A session
-/// that asks again for a key it already holds just counts up, as in PostgreSQL; another session's try answers
-/// <see langword="false"/> at once, and its blocking form waits in <see cref="AcquireAsync"/>.
+/// The PostgreSQL advisory locks of one hosted database (issue #914). A key — a single 64-bit value
+/// (<c>pg_advisory_lock(key)</c>) or a pair of 32-bit values (<c>pg_advisory_lock(high, low)</c>), two key spaces that
+/// never overlap (<see cref="AdvisoryLockKey"/>) — is held by one session at a time. Locks come in two scopes:
+/// transaction-scoped (released by <see cref="ReleaseTransaction"/>, which the transaction's end calls) and
+/// session-scoped (held until <see cref="Unlock"/> or the session ends). A session that asks again for a key it
+/// already holds just counts up, as in PostgreSQL; another session's try answers <see langword="false"/> at once, and
+/// its blocking form waits in <see cref="AcquireAsync"/>.
 /// <para>
 /// The registry lives on the <see cref="DatabaseInstance"/> beside its transaction gate, so two hosted databases never
 /// contend for the same key — PostgreSQL's per-database scope falls out of the object graph.
@@ -20,8 +21,8 @@ namespace SharpCoreDB.Server.Core;
 internal sealed class AdvisoryLockRegistry
 {
     private readonly Lock _sync = new();
-    private readonly Dictionary<long, Holder> _holders = [];
-    private readonly Dictionary<long, List<TaskCompletionSource<bool>>> _waiters = [];
+    private readonly Dictionary<AdvisoryLockKey, Holder> _holders = [];
+    private readonly Dictionary<AdvisoryLockKey, List<TaskCompletionSource<bool>>> _waiters = [];
 
     /// <summary>Gets how many keys are held, by any session and in either scope.</summary>
     public int HeldKeys
@@ -40,10 +41,10 @@ internal sealed class AdvisoryLockRegistry
     /// (<c>pg_try_advisory_*</c>): answers at once, never waits.
     /// </summary>
     /// <param name="sessionId">The asking session.</param>
-    /// <param name="key">The 64-bit advisory key.</param>
+    /// <param name="key">The advisory key, in its own key space.</param>
     /// <param name="sessionScoped">Session-scoped (<c>true</c>) or transaction-scoped (<c>false</c>).</param>
     /// <returns>Whether the session now holds the key.</returns>
-    public bool TryAcquire(string sessionId, long key, bool sessionScoped)
+    public bool TryAcquire(string sessionId, AdvisoryLockKey key, bool sessionScoped)
     {
         lock (_sync)
         {
@@ -58,14 +59,14 @@ internal sealed class AdvisoryLockRegistry
     /// <paramref name="cancellationToken"/> when the client is gone.
     /// </summary>
     /// <param name="sessionId">The asking session.</param>
-    /// <param name="key">The 64-bit advisory key.</param>
+    /// <param name="key">The advisory key, in its own key space.</param>
     /// <param name="sessionScoped">Session-scoped (<c>true</c>) or transaction-scoped (<c>false</c>).</param>
     /// <param name="timeout">How long to wait for the holder.</param>
     /// <param name="cancellationToken">The connection's cancellation.</param>
     /// <returns>A task that completes when the key is held.</returns>
     public async Task AcquireAsync(
         string sessionId,
-        long key,
+        AdvisoryLockKey key,
         bool sessionScoped,
         TimeSpan timeout,
         CancellationToken cancellationToken)
@@ -122,9 +123,9 @@ internal sealed class AdvisoryLockRegistry
     /// not unlocked by this, as in PostgreSQL.
     /// </summary>
     /// <param name="sessionId">The session unlocking.</param>
-    /// <param name="key">The 64-bit advisory key.</param>
+    /// <param name="key">The advisory key, in its own key space — unlocking the other form of the same numbers answers <see langword="false"/>.</param>
     /// <returns>Whether a session-scoped hold was released.</returns>
-    public bool Unlock(string sessionId, long key)
+    public bool Unlock(string sessionId, AdvisoryLockKey key)
     {
         lock (_sync)
         {
@@ -159,7 +160,7 @@ internal sealed class AdvisoryLockRegistry
     {
         lock (_sync)
         {
-            List<long>? freed = null;
+            List<AdvisoryLockKey>? freed = null;
             foreach (var (key, holder) in _holders)
             {
                 if (holder.SessionId != sessionId)
@@ -192,7 +193,7 @@ internal sealed class AdvisoryLockRegistry
         }
     }
 
-    private bool TryTakeLocked(string sessionId, long key, bool sessionScoped)
+    private bool TryTakeLocked(string sessionId, AdvisoryLockKey key, bool sessionScoped)
     {
         if (_holders.TryGetValue(key, out var holder))
         {
@@ -220,7 +221,7 @@ internal sealed class AdvisoryLockRegistry
     }
 
     /// <summary>Wakes every waiter of the key: each re-checks and takes the key or queues again — no wakeup is lost.</summary>
-    private void WakeLocked(long key)
+    private void WakeLocked(AdvisoryLockKey key)
     {
         if (_waiters.Remove(key, out var waiting))
         {

@@ -816,7 +816,7 @@ public sealed class BinaryProtocolHandler(
         }
 
         // SET, SHOW, RESET, DISCARD and EXPLAIN are answered here, and a write is refused in a read-only transaction.
-        if (await TryRunSessionStatementAsync(statement, session, transaction, writer, [], withDescription: true, cancellationToken) is { } ran)
+        if (await TryRunSessionStatementAsync(statement, session, transaction, writer, [], withDescription: true, parameters: null, cancellationToken) is { } ran)
         {
             return ran ? StatementOutcome.Completed : StatementOutcome.Failed;
         }
@@ -1136,7 +1136,7 @@ public sealed class BinaryProtocolHandler(
             }
         }
 
-        if (await TryRunSessionStatementAsync(portal.Sql, session, transaction, writer, portal.ResultFormats, withDescription: false, cancellationToken) is not null)
+        if (await TryRunSessionStatementAsync(portal.Sql, session, transaction, writer, portal.ResultFormats, withDescription: false, portal.Parameters, cancellationToken) is not null)
         {
             return;
         }
@@ -1654,10 +1654,11 @@ public sealed class BinaryProtocolHandler(
         BinaryProtocolWriter writer,
         IReadOnlyList<short> formats,
         bool withDescription,
+        IReadOnlyDictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
         var settings = transaction.Settings;
-        if (await TryRunAdvisoryLockAsync(sql, session, writer, formats, withDescription, cancellationToken) is { } advisory)
+        if (await TryRunAdvisoryLockAsync(sql, session, writer, formats, withDescription, parameters, cancellationToken) is { } advisory)
         {
             return advisory;
         }
@@ -1751,11 +1752,21 @@ public sealed class BinaryProtocolHandler(
         BinaryProtocolWriter writer,
         IReadOnlyList<short> formats,
         bool withDescription,
+        IReadOnlyDictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
         if (!PgAdvisoryLocks.TryParse(sql, out var call))
         {
             return null;
+        }
+
+        // The key: the statement's literals, the portal's bound parameters, or hashtext/hashtextextended over one of
+        // them (issue #914 follow-up). A parameter that was not bound, or a value that is not an integer, is refused
+        // before any lock is taken.
+        if (!PgAdvisoryLocks.TryResolveKey(call, parameters, out var key, out var keyErrorCode, out var keyErrorMessage))
+        {
+            await writer.WriteErrorResponseAsync(keyErrorCode!, keyErrorMessage!, cancellationToken);
+            return false;
         }
 
         var registry = session.DatabaseInstance.AdvisoryLocks;
@@ -1764,11 +1775,11 @@ public sealed class BinaryProtocolHandler(
         {
             result = call.Function switch
             {
-                AdvisoryLockFunction.TryXactLock => registry.TryAcquire(session.SessionId, call.Key, sessionScoped: false),
-                AdvisoryLockFunction.XactLock => await AcquireAdvisoryLockAsync(registry, session, call, sessionScoped: false, cancellationToken),
-                AdvisoryLockFunction.TrySessionLock => registry.TryAcquire(session.SessionId, call.Key, sessionScoped: true),
-                AdvisoryLockFunction.SessionLock => await AcquireAdvisoryLockAsync(registry, session, call, sessionScoped: true, cancellationToken),
-                _ => registry.Unlock(session.SessionId, call.Key),
+                AdvisoryLockFunction.TryXactLock => registry.TryAcquire(session.SessionId, key, sessionScoped: false),
+                AdvisoryLockFunction.XactLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: false, cancellationToken),
+                AdvisoryLockFunction.TrySessionLock => registry.TryAcquire(session.SessionId, key, sessionScoped: true),
+                AdvisoryLockFunction.SessionLock => await AcquireAdvisoryLockAsync(registry, session, key, sessionScoped: true, cancellationToken),
+                _ => registry.Unlock(session.SessionId, key),
             };
         }
         catch (PgTransactionBusyException ex)
@@ -1795,11 +1806,11 @@ public sealed class BinaryProtocolHandler(
     private static async Task<bool> AcquireAdvisoryLockAsync(
         AdvisoryLockRegistry registry,
         ClientSession session,
-        AdvisoryLockCall call,
+        AdvisoryLockKey key,
         bool sessionScoped,
         CancellationToken cancellationToken)
     {
-        await registry.AcquireAsync(session.SessionId, call.Key, sessionScoped, PgWireTransaction.GateTimeout, cancellationToken);
+        await registry.AcquireAsync(session.SessionId, key, sessionScoped, PgWireTransaction.GateTimeout, cancellationToken);
         return true;
     }
 

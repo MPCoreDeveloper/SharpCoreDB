@@ -8,54 +8,93 @@ using SharpCoreDB.Server.Core;
 namespace SharpCoreDB.Server.IntegrationTests;
 
 /// <summary>
-/// Issue #914, the SQL surface: which statements are advisory-lock calls, how the argument packs into the 64-bit key
-/// (one bigint, the int4 pair, PostgreSQL's shared key space) and what is left to the engine.
+/// Issue #914, the SQL surface and its follow-up: which statements are advisory-lock calls, how the arguments name the
+/// key (one bigint in its own key space, the int4 pair in theirs — the two never overlap, as the reporter checked on
+/// PostgreSQL 18.7 — bound parameters <c>$n</c>, and <c>hashtext</c> / <c>hashtextextended</c> over a parameter or a
+/// string literal), and what is left to the engine.
 /// </summary>
 public sealed class PgAdvisoryLockParsingTests
 {
     [Theory]
-    [InlineData("SELECT pg_try_advisory_xact_lock(42)", nameof(AdvisoryLockFunction.TryXactLock), 42L, "pg_try_advisory_xact_lock", true)]
-    [InlineData("SELECT pg_advisory_xact_lock(42)", nameof(AdvisoryLockFunction.XactLock), 42L, "pg_advisory_xact_lock", false)]
-    [InlineData("SELECT pg_try_advisory_lock(7)", nameof(AdvisoryLockFunction.TrySessionLock), 7L, "pg_try_advisory_lock", true)]
-    [InlineData("SELECT pg_advisory_lock(-7)", nameof(AdvisoryLockFunction.SessionLock), -7L, "pg_advisory_lock", false)]
-    [InlineData("SELECT pg_advisory_unlock(7)", nameof(AdvisoryLockFunction.SessionUnlock), 7L, "pg_advisory_unlock", true)]
-    [InlineData("SELECT pg_advisory_xact_lock(1, 2)", nameof(AdvisoryLockFunction.XactLock), 4294967298L, "pg_advisory_xact_lock", false)]
-    [InlineData("SELECT pg_advisory_xact_lock(0, 42)", nameof(AdvisoryLockFunction.XactLock), 42L, "pg_advisory_xact_lock", false)]
-    [InlineData("SELECT pg_advisory_xact_lock(1, -2)", nameof(AdvisoryLockFunction.XactLock), 8589934590L, "pg_advisory_xact_lock", false)]
-    [InlineData("SELECT pg_advisory_lock(9000000000000000001)", nameof(AdvisoryLockFunction.SessionLock), 9000000000000000001L, "pg_advisory_lock", false)]
-    [InlineData("SELECT pg_try_advisory_xact_lock(42::bigint)", nameof(AdvisoryLockFunction.TryXactLock), 42L, "pg_try_advisory_xact_lock", true)]
-    [InlineData("SELECT pg_try_advisory_xact_lock(CAST(42 AS bigint))", nameof(AdvisoryLockFunction.TryXactLock), 42L, "pg_try_advisory_xact_lock", true)]
-    [InlineData("  select  PG_TRY_ADVISORY_XACT_LOCK ( 42 ) ; ", nameof(AdvisoryLockFunction.TryXactLock), 42L, "pg_try_advisory_xact_lock", true)]
-    public void TryParse_RecognisesTheCalls(
+    [InlineData("SELECT pg_try_advisory_xact_lock(42)", nameof(AdvisoryLockFunction.TryXactLock), "pg_try_advisory_xact_lock", true, false, 42L, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(42)", nameof(AdvisoryLockFunction.XactLock), "pg_advisory_xact_lock", false, false, 42L, 0L)]
+    [InlineData("SELECT pg_try_advisory_lock(7)", nameof(AdvisoryLockFunction.TrySessionLock), "pg_try_advisory_lock", true, false, 7L, 0L)]
+    [InlineData("SELECT pg_advisory_lock(-7)", nameof(AdvisoryLockFunction.SessionLock), "pg_advisory_lock", false, false, -7L, 0L)]
+    [InlineData("SELECT pg_advisory_unlock(7)", nameof(AdvisoryLockFunction.SessionUnlock), "pg_advisory_unlock", true, false, 7L, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(1, 2)", nameof(AdvisoryLockFunction.XactLock), "pg_advisory_xact_lock", false, true, 1L, 2L)]
+    [InlineData("SELECT pg_advisory_xact_lock(0, 42)", nameof(AdvisoryLockFunction.XactLock), "pg_advisory_xact_lock", false, true, 0L, 42L)]
+    [InlineData("SELECT pg_advisory_xact_lock(1, -2)", nameof(AdvisoryLockFunction.XactLock), "pg_advisory_xact_lock", false, true, 1L, -2L)]
+    [InlineData("SELECT pg_advisory_lock(9000000000000000001)", nameof(AdvisoryLockFunction.SessionLock), "pg_advisory_lock", false, false, 9000000000000000001L, 0L)]
+    [InlineData("SELECT pg_try_advisory_xact_lock(42::bigint)", nameof(AdvisoryLockFunction.TryXactLock), "pg_try_advisory_xact_lock", true, false, 42L, 0L)]
+    [InlineData("SELECT pg_try_advisory_xact_lock(CAST(42 AS bigint))", nameof(AdvisoryLockFunction.TryXactLock), "pg_try_advisory_xact_lock", true, false, 42L, 0L)]
+    [InlineData("  select  PG_TRY_ADVISORY_XACT_LOCK ( 42 ) ; ", nameof(AdvisoryLockFunction.TryXactLock), "pg_try_advisory_xact_lock", true, false, 42L, 0L)]
+    public void TryParse_RecognisesTheLiteralCalls(
         string sql,
         string function,
-        long key,
         string column,
-        bool returnsBoolean)
+        bool returnsBoolean,
+        bool isPair,
+        long high,
+        long low)
     {
         Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
 
         Assert.Equal(Enum.Parse<AdvisoryLockFunction>(function), call.Function);
-        Assert.Equal(key, call.Key);
         Assert.Equal(column, call.ColumnName);
         Assert.Equal(returnsBoolean, call.ReturnsBoolean);
+        Assert.Equal(AdvisoryKeyKind.Literal, call.Arguments.Kind);
+        Assert.Equal(new AdvisoryLockKey(isPair, high, low), call.Arguments.Literal);
+        Assert.False(call.NeedsParameters);
     }
 
     [Fact]
-    public void TryParse_TheTwoKeyPair_IsTheSameLockAsTheBigintForm()
+    public void TryParse_TheTwoKeyForms_AreSeparateKeySpaces()
     {
-        // (0 << 32) | 42 == 42: PostgreSQL packs the int4 pair into the same 64-bit key space the bigint form uses.
+        // PostgreSQL keeps the spaces apart: with pg_advisory_lock(42) held, pg_try_advisory_lock(0, 42) is free and
+        // pg_advisory_unlock(42) answers false for the holder of (0, 42) (PostgreSQL 18.7, the reporter's check).
         Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_lock(0, 42)", out var pair));
         Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_lock(42)", out var single));
 
-        Assert.Equal(single.Key, pair.Key);
-        Assert.Equal(single.TransactionScoped, pair.TransactionScoped);
+        Assert.NotEqual(single.Arguments.Literal, pair.Arguments.Literal);
+        Assert.Equal(AdvisoryLockKey.Single(42), single.Arguments.Literal);
+        Assert.Equal(AdvisoryLockKey.Pair(0, 42), pair.Arguments.Literal);
+    }
+
+    [Theory]
+    [InlineData("SELECT pg_try_advisory_lock($1)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($2)", nameof(AdvisoryKeyKind.Parameters), 2, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($1, $2)", nameof(AdvisoryKeyKind.Parameters), 1, 2, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock($1::bigint)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(CAST($1 AS bigint))", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_try_advisory_xact_lock(?)", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(?, ?)", nameof(AdvisoryKeyKind.Parameters), 1, 2, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(CAST(? AS bigint))", nameof(AdvisoryKeyKind.Parameters), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(hashtext(?))", nameof(AdvisoryKeyKind.Hashtext), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(hashtext($1))", nameof(AdvisoryKeyKind.Hashtext), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(hashtext('job-42'))", nameof(AdvisoryKeyKind.Hashtext), 0, 0, "job-42", 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", nameof(AdvisoryKeyKind.HashtextExtended), 1, 0, null, 0L)]
+    [InlineData("SELECT pg_advisory_xact_lock(hashtextextended('job-42', 42))", nameof(AdvisoryKeyKind.HashtextExtended), 0, 0, "job-42", 42L)]
+    public void TryParse_RecognisesParametersAndHashes(
+        string sql,
+        string kind,
+        int firstParameter,
+        int secondParameter,
+        string? text,
+        long seed)
+    {
+        Assert.True(PgAdvisoryLocks.TryParse(sql, out var call));
+
+        Assert.Equal(Enum.Parse<AdvisoryKeyKind>(kind), call.Arguments.Kind);
+        Assert.Equal(firstParameter, call.Arguments.FirstParameter);
+        Assert.Equal(secondParameter, call.Arguments.SecondParameter);
+        Assert.Equal(text, call.Arguments.Text);
+        Assert.Equal(seed, call.Arguments.Seed);
+        Assert.True(call.NeedsParameters);
     }
 
     [Theory]
     [InlineData("SELECT pg_advisory_lock_shared(42)")]
     [InlineData("SELECT pg_advisory_unlock_all()")]
-    [InlineData("SELECT pg_advisory_lock($1)")]
     [InlineData("SELECT pg_advisory_lock(42), pg_advisory_unlock(42)")]
     [InlineData("SELECT pg_advisory_lock(42) + 1")]
     [InlineData("SELECT pg_advisory_lock()")]
@@ -64,6 +103,12 @@ public sealed class PgAdvisoryLockParsingTests
     [InlineData("SELECT pg_advisory_xact_lock(1, 2147483648)")]
     [InlineData("SELECT pg_advisory_xact_lock(2147483648, 1)")]
     [InlineData("SELECT pg_advisory_xact_lock(1, 2, 3)")]
+    [InlineData("SELECT pg_advisory_lock($1, 42)")]
+    [InlineData("SELECT pg_advisory_lock($0)")]
+    [InlineData("SELECT pg_advisory_lock(hashtext(42))")]
+    [InlineData("SELECT pg_advisory_lock(hashtextextended($1))")]
+    [InlineData("SELECT pg_advisory_lock(hashtextextended($1, $2))")]
+    [InlineData("SELECT pg_advisory_lock(hashtext($1), 1)")]
     [InlineData("SELECT 1")]
     [InlineData("SELECT count(*) FROM jobs")]
     [InlineData("SELECTX pg_advisory_lock(42)")]
@@ -76,124 +121,247 @@ public sealed class PgAdvisoryLockParsingTests
 }
 
 /// <summary>
+/// Issue #914 follow-up, resolving the key once the portal's parameters are bound: a literal is its own key, a bound
+/// parameter names the key it holds, <c>hashtext</c> and <c>hashtextextended</c> are PostgreSQL's hashes (the
+/// vectors are from PostgreSQL 18.7), and a parameter that is missing or not an integer is refused before any lock
+/// is taken.
+/// </summary>
+public sealed class AdvisoryLockResolutionTests
+{
+    private static Dictionary<string, object?> Parameters(params object?[] values)
+    {
+        // As the portal keys them: the first parameter ($1) under "0", the second ($2) under "1", ...
+        var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
+        for (var i = 0; i < values.Length; i++)
+        {
+            parameters[i.ToString(System.Globalization.CultureInfo.InvariantCulture)] = values[i];
+        }
+
+        return parameters;
+    }
+
+    [Fact]
+    public void ALiteral_ResolvesToItsOwnKey()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_xact_lock(0, 42)", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, null, out var key, out var code, out var message));
+
+        Assert.Equal(AdvisoryLockKey.Pair(0, 42), key);
+        Assert.Null(code);
+        Assert.Null(message);
+    }
+
+    [Fact]
+    public void ABoundParameter_NamesTheKey_ForTheBigintAndThePairForm()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock($1)", out var single));
+        Assert.True(PgAdvisoryLocks.TryResolveKey(single, Parameters(4242L), out var key, out _, out _));
+        Assert.Equal(AdvisoryLockKey.Single(4242), key);
+
+        // The raw protocol binds text: the number arrives as a string and is read as one.
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock($1, $2)", out var pair));
+        Assert.True(PgAdvisoryLocks.TryResolveKey(pair, Parameters("0", 42), out var pairKey, out _, out _));
+        Assert.Equal(AdvisoryLockKey.Pair(0, 42), pairKey);
+    }
+
+    [Fact]
+    public void AnUnboundParameter_IsRefusedWith42P02()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock($1)", out var call));
+
+        Assert.False(PgAdvisoryLocks.TryResolveKey(call, null, out _, out var code, out var message));
+        Assert.Equal("42P02", code);
+        Assert.Contains("$1", message);
+    }
+
+    [Fact]
+    public void ANonIntegerValue_IsRefusedWith22P02()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock($1)", out var call));
+
+        Assert.False(PgAdvisoryLocks.TryResolveKey(call, Parameters("not-a-number"), out _, out var code, out var message));
+        Assert.Equal("22P02", code);
+        Assert.Contains("$1", message);
+    }
+
+    [Fact]
+    public void APairParameterBeyondInt4_IsRefusedWith22003()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_try_advisory_lock($1, $2)", out var call));
+
+        Assert.False(PgAdvisoryLocks.TryResolveKey(call, Parameters(2147483648L, 1), out _, out var code, out _));
+        Assert.Equal("22003", code);
+    }
+
+    [Fact]
+    public void HashtextOverAParameter_IsPostgreSQLsHash()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_xact_lock(hashtext($1))", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters("job-42"), out var key, out _, out _));
+
+        Assert.Equal(AdvisoryLockKey.Single(-959650134L), key); // PostgreSQL 18.7: hashtext('job-42')
+    }
+
+    [Fact]
+    public void HashtextextendedOverAParameter_IsPostgreSQLsHash()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, Parameters("job-42"), out var key, out _, out _));
+
+        Assert.Equal(AdvisoryLockKey.Single(8579768768522938026L), key); // PostgreSQL 18.7: hashtextextended('job-42', 0)
+    }
+
+    [Fact]
+    public void HashtextOverALiteral_NeedsNoParameters()
+    {
+        Assert.True(PgAdvisoryLocks.TryParse("SELECT pg_advisory_xact_lock(hashtext('abc'))", out var call));
+
+        Assert.True(PgAdvisoryLocks.TryResolveKey(call, null, out var key, out _, out _));
+
+        Assert.Equal(AdvisoryLockKey.Single(-785388649L), key); // PostgreSQL 18.7: hashtext('abc')
+    }
+}
+
+/// <summary>
 /// Issue #914, the registry itself: try answers at once, a second session's try is refused, a holder's own call is
 /// re-entrant, the unlock answers only for a session-scoped hold, and the two release points drop the right scope —
-/// plus the waiting form: woken by the release, timed out with the gate's error, or cancelled.
+/// plus the waiting form: woken by the release, timed out with the gate's error, or cancelled. The two key forms are
+/// separate keys: <c>(0, 42)</c> never contends with <c>42</c>.
 /// </summary>
 public sealed class AdvisoryLockRegistryTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    private static AdvisoryLockKey Key(long key) => AdvisoryLockKey.Single(key);
 
     [Fact]
     public void TryAcquire_IsFirstCome_AndReentrantForItsHolder()
     {
         var registry = new AdvisoryLockRegistry();
 
-        Assert.True(registry.TryAcquire("a", 1, sessionScoped: false));
-        Assert.False(registry.TryAcquire("b", 1, sessionScoped: false));
-        Assert.True(registry.TryAcquire("a", 1, sessionScoped: false)); // its own lock again: counts up
-        Assert.True(registry.TryAcquire("b", 2, sessionScoped: false)); // another key is untouched
+        Assert.True(registry.TryAcquire("a", Key(1), sessionScoped: false));
+        Assert.False(registry.TryAcquire("b", Key(1), sessionScoped: false));
+        Assert.True(registry.TryAcquire("a", Key(1), sessionScoped: false)); // its own lock again: counts up
+        Assert.True(registry.TryAcquire("b", Key(2), sessionScoped: false)); // another key is untouched
         Assert.Equal(2, registry.HeldKeys);
+    }
+
+    [Fact]
+    public void TheTwoKeyForms_NeverContend()
+    {
+        var registry = new AdvisoryLockRegistry();
+
+        Assert.True(registry.TryAcquire("a", AdvisoryLockKey.Single(42), sessionScoped: true));
+        Assert.True(registry.TryAcquire("b", AdvisoryLockKey.Pair(0, 42), sessionScoped: true)); // PostgreSQL: another lock
+        Assert.False(registry.TryAcquire("b", AdvisoryLockKey.Single(42), sessionScoped: true));
+
+        // Unlocking the other form of the same numbers answers false and takes nothing (PostgreSQL 18.7).
+        Assert.False(registry.Unlock("b", AdvisoryLockKey.Single(42)));
+        Assert.True(registry.Unlock("b", AdvisoryLockKey.Pair(0, 42)));
+        Assert.False(registry.TryAcquire("b", AdvisoryLockKey.Single(42), sessionScoped: true));
     }
 
     [Fact]
     public void ReleaseTransaction_FreesTransactionScopedHoldsOnly()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 1, sessionScoped: false));
-        Assert.True(registry.TryAcquire("a", 2, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(1), sessionScoped: false));
+        Assert.True(registry.TryAcquire("a", Key(2), sessionScoped: true));
 
         registry.ReleaseTransaction("a");
 
-        Assert.True(registry.TryAcquire("b", 1, sessionScoped: false)); // the transaction's lock is free
-        Assert.False(registry.TryAcquire("b", 2, sessionScoped: true)); // the session's lock is not
+        Assert.True(registry.TryAcquire("b", Key(1), sessionScoped: false)); // the transaction's lock is free
+        Assert.False(registry.TryAcquire("b", Key(2), sessionScoped: true)); // the session's lock is not
     }
 
     [Fact]
     public void Unlock_ReleasesOneSessionScopedHold_AndAnswersFalseOtherwise()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.False(registry.Unlock("a", 5)); // nothing held
+        Assert.False(registry.Unlock("a", Key(5))); // nothing held
 
-        Assert.True(registry.TryAcquire("a", 5, sessionScoped: true));
-        Assert.True(registry.TryAcquire("a", 5, sessionScoped: true)); // twice: two holds
-        Assert.True(registry.Unlock("a", 5)); // one released, still held
-        Assert.False(registry.TryAcquire("b", 5, sessionScoped: true));
-        Assert.True(registry.Unlock("a", 5)); // the last one
-        Assert.False(registry.Unlock("a", 5));
-        Assert.True(registry.TryAcquire("b", 5, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(5), sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(5), sessionScoped: true)); // twice: two holds
+        Assert.True(registry.Unlock("a", Key(5))); // one released, still held
+        Assert.False(registry.TryAcquire("b", Key(5), sessionScoped: true));
+        Assert.True(registry.Unlock("a", Key(5))); // the last one
+        Assert.False(registry.Unlock("a", Key(5)));
+        Assert.True(registry.TryAcquire("b", Key(5), sessionScoped: true));
     }
 
     [Fact]
     public void Unlock_DoesNotReleaseATransactionScopedHold()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 6, sessionScoped: false));
+        Assert.True(registry.TryAcquire("a", Key(6), sessionScoped: false));
 
-        Assert.False(registry.Unlock("a", 6));
-        Assert.False(registry.TryAcquire("b", 6, sessionScoped: false));
+        Assert.False(registry.Unlock("a", Key(6)));
+        Assert.False(registry.TryAcquire("b", Key(6), sessionScoped: false));
     }
 
     [Fact]
     public void ReleaseSession_FreesBothScopes()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 1, sessionScoped: false));
-        Assert.True(registry.TryAcquire("a", 2, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(1), sessionScoped: false));
+        Assert.True(registry.TryAcquire("a", Key(2), sessionScoped: true));
 
         registry.ReleaseSession("a");
 
         Assert.Equal(0, registry.HeldKeys);
-        Assert.True(registry.TryAcquire("b", 1, sessionScoped: false));
-        Assert.True(registry.TryAcquire("b", 2, sessionScoped: true));
+        Assert.True(registry.TryAcquire("b", Key(1), sessionScoped: false));
+        Assert.True(registry.TryAcquire("b", Key(2), sessionScoped: true));
     }
 
     [Fact]
     public async Task AcquireAsync_WaitsForTheHolder_ThenTakesTheKey()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 7, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(7), sessionScoped: true));
 
-        var waiting = registry.AcquireAsync("b", 7, sessionScoped: false, TimeSpan.FromSeconds(5), Token);
+        var waiting = registry.AcquireAsync("b", Key(7), sessionScoped: false, TimeSpan.FromSeconds(5), Token);
         await Task.Delay(100, Token);
         Assert.False(waiting.IsCompleted);
 
-        Assert.True(registry.Unlock("a", 7));
+        Assert.True(registry.Unlock("a", Key(7)));
         await waiting.WaitAsync(TimeSpan.FromSeconds(5), Token);
 
-        Assert.False(registry.TryAcquire("c", 7, sessionScoped: false)); // b took it when woken
+        Assert.False(registry.TryAcquire("c", Key(7), sessionScoped: false)); // b took it when woken
         registry.ReleaseTransaction("b");
-        Assert.True(registry.TryAcquire("c", 7, sessionScoped: false));
+        Assert.True(registry.TryAcquire("c", Key(7), sessionScoped: false));
     }
 
     [Fact]
     public async Task AcquireAsync_TimesOutWithTheGateBusyError()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 8, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(8), sessionScoped: true));
 
         await Assert.ThrowsAsync<PgTransactionBusyException>(() =>
-            registry.AcquireAsync("b", 8, sessionScoped: false, TimeSpan.FromMilliseconds(150), Token));
+            registry.AcquireAsync("b", Key(8), sessionScoped: false, TimeSpan.FromMilliseconds(150), Token));
     }
 
     [Fact]
     public async Task AcquireAsync_HonoursCancellation()
     {
         var registry = new AdvisoryLockRegistry();
-        Assert.True(registry.TryAcquire("a", 9, sessionScoped: true));
+        Assert.True(registry.TryAcquire("a", Key(9), sessionScoped: true));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            registry.AcquireAsync("b", 9, sessionScoped: false, TimeSpan.FromSeconds(5), cancellation.Token));
+            registry.AcquireAsync("b", Key(9), sessionScoped: false, TimeSpan.FromSeconds(5), cancellation.Token));
     }
 
     [Fact]
     public async Task AcquireAsync_SameSessionIsReentrant_AndAnswersAtOnce()
     {
         var registry = new AdvisoryLockRegistry();
-        await registry.AcquireAsync("a", 10, sessionScoped: false, TimeSpan.FromSeconds(1), Token);
-        await registry.AcquireAsync("a", 10, sessionScoped: false, TimeSpan.FromSeconds(1), Token); // its own key: no wait
+        await registry.AcquireAsync("a", Key(10), sessionScoped: false, TimeSpan.FromSeconds(1), Token);
+        await registry.AcquireAsync("a", Key(10), sessionScoped: false, TimeSpan.FromSeconds(1), Token); // its own key: no wait
 
-        Assert.False(registry.TryAcquire("b", 10, sessionScoped: false));
+        Assert.False(registry.TryAcquire("b", Key(10), sessionScoped: false));
     }
 }

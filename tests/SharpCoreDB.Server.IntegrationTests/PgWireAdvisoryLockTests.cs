@@ -13,7 +13,9 @@ namespace SharpCoreDB.Server.IntegrationTests;
 /// Issue #914 on the wire: the PostgreSQL advisory-lock functions through the endpoint, two sessions at a time — the
 /// xact forms released on commit, rollback and the statement's end; the session forms held until
 /// <c>pg_advisory_unlock</c> or the connection's end; the try forms answered at once and the blocking ones waiting,
-/// with the gate's timeout as SQLSTATE 55P03; and none of it behind the database's transaction gate.
+/// with the gate's timeout as SQLSTATE 55P03; and none of it behind the database's transaction gate. The follow-up
+/// rides along: the two key forms are separate lock spaces, a bound parameter (<c>@key</c> / <c>$1</c>) names the key,
+/// and <c>hashtext</c> / <c>hashtextextended</c> are PostgreSQL's hashes.
 /// </summary>
 public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
 {
@@ -62,6 +64,13 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
     private static async Task<bool> UnlockAsync(NpgsqlConnection connection, string sql)
     {
         await using var command = new NpgsqlCommand(sql, connection);
+        return Assert.IsType<bool>(await command.ExecuteScalarAsync(Token));
+    }
+
+    private static async Task<bool> TryLockParameterAsync(NpgsqlConnection connection, string sql, object value)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(new NpgsqlParameter("key", value));
         return Assert.IsType<bool>(await command.ExecuteScalarAsync(Token));
     }
 
@@ -191,16 +200,59 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TwoKeyPairs_ShareTheKeySpaceWithTheBigintForm()
+    public async Task TheTwoKeyForms_AreSeparateLockSpaces()
     {
         await using var first = await OpenAsync();
         await using var second = await OpenAsync();
 
         await ExecAsync(first, "BEGIN");
-        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_xact_lock(0, 4248)")); // the key 4248
+        Assert.True(await TryLockAsync(first, "SELECT pg_try_advisory_xact_lock(4248)")); // the bigint key 4248
         Assert.False(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(4248)"));
-        Assert.False(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(0, 4248)"));
-        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(1, 4248)")); // (1 << 32) | 4248: another key
+
+        // PostgreSQL keeps the spaces apart: while 4248 is held, (0, 4248) is free — and so is (1, 4248).
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(0, 4248)"));
+        Assert.True(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(1, 4248)"));
+        await ExecAsync(first, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task UnlockingTheOtherFormOfTheSameNumbers_AnswersFalse()
+    {
+        await using var connection = await OpenAsync();
+
+        Assert.True(await TryLockAsync(connection, "SELECT pg_try_advisory_lock(0, 4247)"));
+        Assert.False(await UnlockAsync(connection, "SELECT pg_advisory_unlock(4247)")); // the bigint form is another lock
+        Assert.True(await UnlockAsync(connection, "SELECT pg_advisory_unlock(0, 4247)"));
+        Assert.False(await UnlockAsync(connection, "SELECT pg_advisory_unlock(0, 4247)"));
+    }
+
+    [Fact]
+    public async Task ABoundParameter_NamesTheLockKey()
+    {
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+
+        await ExecAsync(first, "BEGIN");
+        Assert.True(await TryLockParameterAsync(first, "SELECT pg_try_advisory_xact_lock(@key)", 4255L));
+        Assert.False(await TryLockParameterAsync(second, "SELECT pg_try_advisory_xact_lock(@key)", 4255L));
+        Assert.True(await TryLockParameterAsync(second, "SELECT pg_try_advisory_xact_lock(@key)", 4256L));
+        await ExecAsync(first, "COMMIT");
+        Assert.True(await TryLockParameterAsync(second, "SELECT pg_try_advisory_xact_lock(@key)", 4255L));
+    }
+
+    [Fact]
+    public async Task HashtextOverAParameter_IsTheSameLockAsItsHashValue()
+    {
+        await using var first = await OpenAsync();
+        await using var second = await OpenAsync();
+
+        await ExecAsync(first, "BEGIN");
+
+        // hashtext('job-42') is -959650134 on PostgreSQL 18.7: the hash call and that literal name the same lock,
+        // and hashtextextended — the 64-bit hash — is another key again.
+        Assert.True(await TryLockParameterAsync(first, "SELECT pg_try_advisory_xact_lock(hashtext(@key))", "job-42"));
+        Assert.False(await TryLockAsync(second, "SELECT pg_try_advisory_xact_lock(-959650134)"));
+        Assert.True(await TryLockParameterAsync(second, "SELECT pg_try_advisory_xact_lock(hashtextextended(@key, 0))", "job-42"));
         await ExecAsync(first, "ROLLBACK");
     }
 
@@ -288,6 +340,22 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
 
         var field = Assert.Single(RowDescriptionFields(Assert.Single(messages, static m => m.Type == (byte)'T')));
         Assert.Equal(16, field.TypeOid);
+
+        var cells = DataRowCells(Assert.Single(messages, static m => m.Type == (byte)'D'));
+        Assert.Equal("t", System.Text.Encoding.UTF8.GetString(Assert.Single(cells)!));
+    }
+
+    [Fact]
+    public async Task ExtendedProtocol_PositionalParameter_NamesTheLockKey()
+    {
+        var messages = await RawQueryAsync(async (stream, cancellationToken) =>
+        {
+            await stream.WriteAsync(ParsePacket(string.Empty, "SELECT pg_try_advisory_xact_lock($1)"), cancellationToken);
+            await stream.WriteAsync(BindPacket(string.Empty, string.Empty, "4257"), cancellationToken);
+            await stream.WriteAsync(ExecutePacket(string.Empty), cancellationToken);
+            await stream.WriteAsync(SyncPacket(), cancellationToken);
+            return await ReadUntilReadyAsync(stream, cancellationToken);
+        });
 
         var cells = DataRowCells(Assert.Single(messages, static m => m.Type == (byte)'D'));
         Assert.Equal("t", System.Text.Encoding.UTF8.GetString(Assert.Single(cells)!));
