@@ -37,11 +37,6 @@ on:
         required: false
         default: ''
 
-permissions:
-  contents: read
-  id-token: write   # NuGet/login exchanges this OIDC token for a short-lived API key
-  actions: read     # download the nuget-packages artifact of the triggering CI run
-
 env:
   DOTNET_VERSION: '11.0.x'
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
@@ -54,6 +49,12 @@ jobs:
     name: Publish to NuGet.org
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Permissions are per job (SonarCloud githubactions:S8233 / S8264): each job gets the token rights it uses and no
+    # more, so a job that only unlists never holds the artifact-download right and vice versa.
+    permissions:
+      contents: read
+      id-token: write   # NuGet/login exchanges this OIDC token for a short-lived API key
+      actions: read     # download the nuget-packages artifact of the triggering CI run
     # An automatic run publishes only after a green CI run; a manual dispatch always runs — except a dispatch that
     # asks for an unlist, which the `unlist` job below handles instead (never publish and unlist in one run).
     if: (github.event_name != 'workflow_dispatch' || inputs.unlist_version == '') && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
@@ -291,6 +292,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     if: github.event_name == 'workflow_dispatch' && inputs.unlist_version != ''
+    # Only what this job uses: the checkout and the OIDC token NuGet/login exchanges for a short-lived API key. It
+    # never needs the CI artifact right the publish job holds.
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
     - name: Checkout
