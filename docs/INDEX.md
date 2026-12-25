@@ -147,6 +147,8 @@ and password change, single-file parity, the dependency policy and the projectio
 - `serialization/SERIALIZATION_AND_STORAGE_GUIDE.md`
 - `storage/STORAGE_MODE_GUIDANCE.md` — which storage mode to pick, and why
 - `storage/SINGLE_FILE_SQL_LIMITATIONS.md` — what `.scdb` single-file SQL does and does not support
+- `storage/CONCURRENT_WRITERS_REQUIREMENT.md` — R-CW: concurrent write transactions on one database, the reproducible
+  problem and its acceptance tests (R0–R3 in `ConcurrentWriterRequirementTests`)
 - `serialization/SERIALIZATION_FAQ.md` — common serialization questions
 
 ## 6. Engine Implementation Notes

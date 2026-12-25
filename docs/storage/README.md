@@ -25,6 +25,8 @@
 - **Storage modes (directory vs single-file)** and **engine modes** (append-only vs page-based) are covered above.
 - **Single-file SQL support & limitations**:
   [SINGLE_FILE_SQL_LIMITATIONS.md](SINGLE_FILE_SQL_LIMITATIONS.md)
+- **Concurrent write transactions — the requirement and its reproducible acceptance tests**:
+  [CONCURRENT_WRITERS_REQUIREMENT.md](CONCURRENT_WRITERS_REQUIREMENT.md)
 - **Serialization & binary formats**:
   [`../serialization/README.md`](../serialization/README.md) ·
   [`../serialization/SERIALIZATION_AND_STORAGE_GUIDE.md`](../serialization/SERIALIZATION_AND_STORAGE_GUIDE.md)

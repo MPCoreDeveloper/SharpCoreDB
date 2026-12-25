@@ -1,0 +1,114 @@
+# Requirement R-CW — concurrent write transactions on one database
+
+**Status:** requirement, open. The problem below is reproducible today; its acceptance tests are in the repository
+and red until the requirement is met.
+
+**Applies to:** the storage/transaction engine and everything above it (server, every protocol, embedded). For what is
+built today see [`../server/PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md).
+
+---
+
+## 1. The requirement
+
+One database must let two sessions hold **open write transactions that overlap in time** without one waiting for the
+other. Every row below is testable; the tests live in
+`tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs`.
+
+| Id | Requirement (testable) | Test |
+|---|---|---|
+| **R1** | Two sessions with open write transactions on **different rows** both make progress; neither waits for the other's transaction. | `R1_TwoSessionsWithOpenUpdateTransactions_BothMakeProgress` |
+| **R2** | A **reader** (SELECT) is not blocked by another session's open write transaction. | `R2_AReaderIsNotBlockedByAnotherSessionsOpenWriteTransaction` |
+| **R3** | A session's **COMMIT** does not wait for another session's open transaction. | `R3_CommittingASecondSession_DoesNotWaitForAnotherOpenTransaction` |
+| **R4** | A conflict is confined to what the transactions touch: two writers of **the same row** wait for each other (or one is refused) — not the whole database. | to add with the engine |
+| **R5** | Every acknowledged commit survives a kill -9, restart and reopen. | the #913 harness |
+| **R6** | `SELECT … FOR UPDATE [NOWAIT \| SKIP LOCKED]` locks **rows**, not the database, so two workers claim different rows. | to add with the engine (#912, #914) |
+
+"Does not wait" is measured with a **2 s window** (`ProgressWindow`). The gate timeout today is 10 s, so a blocked
+statement is not a fast error — it is a wait, which is the point.
+
+### Not part of the requirement
+
+- **Pooling.** Connections are already multiplexed: one `ConnectionPool` per hosted database (`DatabaseRegistry.cs`),
+  one `IDatabase` per database file shared by every pooled connection. Pooling manages connection overhead; it does
+  not create write concurrency and no pool layout changes R1–R3.
+- **Dirty reads.** A transaction never sees another transaction's uncommitted rows. The floor is Read Committed.
+
+## 2. The problem, reproducible today
+
+Run the acceptance tests by hand (they are tagged `Category=Manual`, which CI excludes, so the default suite stays
+green until the requirement is met):
+
+```
+tests\SharpCoreDB.Server.IntegrationTests\bin\Release\net11.0\SharpCoreDB.Server.IntegrationTests.exe ^
+  -filterVSTest "FullyQualifiedName~ConcurrentWriterRequirementTests"
+```
+
+Observed on `14bddcea` (Windows, Release, `net11.0`): **Total 4, Failed 3, 9.94 s**
+
+| Test | Result | Message |
+|---|---|---|
+| R0 (already met) | green | two buffered single-row INSERTs (`#613`) both complete while both transactions are open |
+| R1 | **red** | `session two's UPDATE on another row waited for session one's open transaction — one storage transaction and one gate per database serialize writers for the whole transaction.` |
+| R2 | **red** | `a reader waited for another session's open write transaction — reads enter the database gate too.` |
+| R3 | **red** | `session two's COMMIT waited for session one's open transaction — the buffered INSERT materialises under the gate at commit.` |
+
+Why, in the code:
+
+- One `Database` per hosted database carries **one** `TransactionBuffer` and **one** open storage transaction at a
+  time; `DatabaseTransactionGate` (`DatabaseRegistry.cs:449`) is a `SemaphoreSlim(1, 1)` whose ownership is taken by
+  the first *materialised* write and held until commit or rollback (`DatabaseService.ExecuteWriteAsync`,
+  `DatabaseService.cs:70`; `PgWireTransaction.RunAsync`).
+- Every other statement **enters the gate** unless the session owns it — reads included
+  (`DatabaseService.ExecuteQuery`, `DatabaseService.cs:503-513`).
+- Slice 2 (`#613`) buffers a **single-row INSERT** (`Transactions/TransactionCoordinator.cs`) without taking the gate —
+  that is why R0 passes. An `UPDATE`, a `DELETE`, a multi-row INSERT or a commit that materialises the buffer takes
+  the gate, and then everything in R1–R3 waits.
+
+## 3. Definition of done
+
+- R1–R3 pass **without changing what they assert**; R4–R6 are added and pass; the `Category=Manual` trait comes off
+  the requirement tests so CI enforces them.
+- The rails stay green: the reopen round-trip matrix, the crash-consistency suites (and the #913 kill-9 harness), the
+  write-path performance gate, and format compatibility — existing databases still open.
+- The durability and isolation contract is documented (`docs/server/`, `docs/manual/database.md`) and recorded in
+  `docs/CHANGELOG.md`.
+
+## 4. Design freedom — build what meets the requirement
+
+The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
+implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a
+`StorageFormatSwitcher` and a format-version check for the migration path), a new `ConcurrencyMode` per database.
+Existing files must stay readable and the new mode stays opt-in first.
+
+We are equally free to cherry-pick from the engines that solved this decades ago — and to design out the problems they
+found later:
+
+| Take | From | Their later trouble to design out |
+|---|---|---|
+| Snapshot visibility by commit LSN; one WAL many writers, short flushes at commit | PostgreSQL MVCC | VACUUM bloat and transaction-id wraparound → a 64-bit LSN, purge piggybacked on the **existing** compaction |
+| Row locks + undo for conflicts | InnoDB | lock escalation, gap locks and deadlock storms → explicit row locks only (`FOR UPDATE`), conflict detection at row granularity |
+| Page latches (short) separate from logical locks; optional row versioning for readers | SQL Server | version-store growth in tempdb → a bounded version store with a purge policy; no lock escalation |
+| Single-writer WAL mode as a mode | SQLite | that is the limit being replaced → keep single-writer as an explicit, cheaper mode |
+| Record versions + cooperative garbage collection | Firebird | sweep stalls → incremental GC, never stop-the-world |
+| Undo + SCN visibility | Oracle | undo retention |
+
+Build on what is already here: append-only **versioned rows** (an update writes a new version; the PK index points at
+the current one — `Table.IsCurrentRecordVersion`) with **compaction** that already drops old versions, `GroupCommitWAL`
+with a `Flush(flushToDisk: true)` group commit before commit completes, and the format-version / storage-switch
+machinery.
+
+## 5. Constraints that stay (`AGENTS.md`)
+
+- No trade on durability, WAL semantics or crash consistency; the reopen round-trip matrix stays green.
+- No flip of a default: existing databases and the current single-writer behaviour keep working.
+- No dates and no promises in public text — the requirement is the commitment, the tests are the proof.
+
+## 6. References
+
+- `tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs` — the acceptance tests (R0–R3).
+- [`../server/PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md) — why
+  per-session isolation needs a storage-engine change (slice 1 of `#564`).
+- [`../server/SLICE2_OVERLAY_DESIGN.md`](../server/SLICE2_OVERLAY_DESIGN.md) — the buffered-INSERT overlay (`#613`).
+- Issues: `#564` (per-session transactions), `#613` (slice 2 overlay), `#912` (row-locking clauses dropped),
+  `#913` (kill-9 durability), `#914` (advisory locks).
+

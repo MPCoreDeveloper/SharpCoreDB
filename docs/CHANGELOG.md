@@ -99,6 +99,20 @@ Suites on the build that carries these six (Windows, Release, `net11.0`): core *
 (the skip is the long-standing single-file `UNIQUE` one), EF Core **152 / 0 / 0**, server integration
 **720 / 0 / 0**.
 
+### Testing
+
+- **Requirement R-CW — concurrent write transactions on one database — is written down with reproducible acceptance
+  tests.** [`docs/storage/CONCURRENT_WRITERS_REQUIREMENT.md`](storage/CONCURRENT_WRITERS_REQUIREMENT.md) states the
+  requirement as six testable rows (R1–R6) and shows the problem as it stands: `ConcurrentWriterRequirementTests`
+  (server integration, tagged `Category=Manual` so the default run stays green) runs **4 tests, 3 red** on 2.3.17 —
+  R0 green pins what already works (two buffered single-row INSERTs, #613), while R1 (two open UPDATE transactions),
+  R2 (a reader behind an open writer) and R3 (a second session's COMMIT) wait for the owning session's transaction,
+  because a database has one storage transaction and one `DatabaseTransactionGate`. The document also records what is
+  explicitly *not* the answer (connection pooling — it does not create write concurrency) and the design freedom: a new
+  engine is allowed, cherry-picking from PostgreSQL / InnoDB / SQL Server / SQLite / Firebird / Oracle while designing
+  out the problems those engines found later (VACUUM bloat, lock escalation, version-store growth, sweep stalls).
+  Run by hand: `SharpCoreDB.Server.IntegrationTests.exe -filterVSTest "FullyQualifiedName~ConcurrentWriterRequirementTests"`.
+
 ## [2.3.17] - 2026-12-24
 
 ### Removed
