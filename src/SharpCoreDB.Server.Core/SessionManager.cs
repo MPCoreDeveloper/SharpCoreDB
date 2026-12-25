@@ -253,6 +253,10 @@ public sealed class SessionManager(
         // writer is not blocked until the gate times out.
         session.DatabaseInstance.TransactionGate.ReleaseOwnership(sessionId);
 
+        // Issue #914: no advisory lock may outlive its session — the held ones (either scope) are freed here, so a
+        // client that vanished holds nothing and the next session's lock or try answers at once.
+        session.DatabaseInstance.AdvisoryLocks.ReleaseSession(sessionId);
+
         // Issue #613: discard any buffered INSERTs and reset the materialised flag.
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;

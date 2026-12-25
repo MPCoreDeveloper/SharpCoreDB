@@ -48,8 +48,11 @@ internal sealed class PgTransactionBusyException()
 /// <param name="session">The connection's session.</param>
 internal sealed class PgWireTransaction(ClientSession session)
 {
-    /// <summary>How long a statement waits for another session's transaction before failing, as on gRPC.</summary>
-    private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// How long a statement waits for another session's transaction before failing, as on gRPC — and how long a
+    /// blocking advisory lock waits for its holder (issue #914), so the two waits answer alike.
+    /// </summary>
+    internal static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly char[] Whitespace = [' ', '\t', '\r', '\n'];
 
@@ -158,6 +161,14 @@ internal sealed class PgWireTransaction(ClientSession session)
         {
             _ = await EndAsync(commit: true, cancellationToken).ConfigureAwait(false);
         }
+
+        // A single-statement query runs with no implicit transaction object at all, yet its transaction-scoped
+        // advisory locks (issue #914) end with it too: with no explicit transaction open, the statement's end is the
+        // transaction's end.
+        if (!session.HasActiveTransaction)
+        {
+            session.DatabaseInstance.AdvisoryLocks.ReleaseTransaction(session.SessionId);
+        }
     }
 
     /// <summary>
@@ -207,6 +218,13 @@ internal sealed class PgWireTransaction(ClientSession session)
             Failed = false;
             Implicit = false;
             Settings.EndTransaction();
+
+            // Issue #914: the transaction's advisory locks go with it — commit and rollback alike, and the failed
+            // transaction a rollback keeps, since this is the one end every path reaches.
+            if (!session.HasActiveTransaction)
+            {
+                session.DatabaseInstance.AdvisoryLocks.ReleaseTransaction(session.SessionId);
+            }
         }
 
         return committed;
@@ -255,6 +273,15 @@ internal sealed class PgWireTransaction(ClientSession session)
         {
             gate.Exit();
         }
+    }
+
+    /// <summary>
+    /// Drops every advisory lock the session holds, both scopes (issue #914): the connection is gone, so nothing it
+    /// locked may outlive it — the session-scoped locks a transaction's end leaves in place included.
+    /// </summary>
+    public void ReleaseAdvisoryLocks()
+    {
+        session.DatabaseInstance.AdvisoryLocks.ReleaseSession(session.SessionId);
     }
 
     /// <summary>Rolls back after a failed commit; the commit's failure is the one reported, not a failed rollback's.</summary>

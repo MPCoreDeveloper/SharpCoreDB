@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: advisory locks — `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock`, `pg_advisory_lock` /
+  `pg_try_advisory_lock` and `pg_advisory_unlock` (issue #914).** Leader election and migration locks through the
+  endpoint no longer need a lock table: the five functions are recognised by `PgAdvisoryLocks` and answered before
+  the database's transaction gate, as SET/SHOW are — a lock that waits for another session's lock never waits for a
+  transaction behind the gate, and taking one takes nothing from the gate. `AdvisoryLockRegistry` lives on the
+  `DatabaseInstance` beside its `TransactionGate`, so keys are per database. The key is one bigint or the `(int4,
+  int4)` pair, packed as PostgreSQL packs it (`pg_advisory_lock(0, 42)` and `pg_advisory_lock(42)` are the same
+  lock). The xact forms are released at the transaction's end — `PgWireTransaction.EndAsync` covers COMMIT and
+  ROLLBACK, and the statement's implicit transaction, so a lock taken outside `BEGIN` lasts for its statement; the
+  session forms are held until `pg_advisory_unlock` answers `true` or the connection closes
+  (`EndTransactionOnCloseAsync` and `SessionManager.RemoveSessionAsync` both free them, so a vanished client holds
+  nothing). `pg_try_*` answers `true`/`false` at once; the blocking forms wait with the gate's timeout (10 s) and
+  answer SQLSTATE 55P03 through `PgTransactionBusyException`, as a statement waiting for the gate does. The boolean
+  answers are a `bool` column (OID 16, `t`/`f`) and the blocking forms a void text column, described from the
+  statement in the extended protocol too (`HandleDescribeAsync`). Only the one-call `SELECT` with integer literals is
+  recognised; the `_shared` variants, `pg_advisory_unlock_all`, parameters and expressions go to the engine. Pinned
+  by `PgAdvisoryLockParsingTests` (12 calls, the shared key space, 16 rejected shapes), `AdvisoryLockRegistryTests`
+  (9: re-entrancy, the two release scopes, unlock semantics, waiting, timeout, cancellation) and
+  `PgWireAdvisoryLockTests` (14 wire tests over Npgsql and the raw protocol: first-come try on two sessions,
+  statement-scoped release, blocking until COMMIT, ROLLBACK release, the try answered while another session holds the
+  gate, session lock across statements, unlock twice, release on disconnect, the pair/bigint key space, bigint keys
+  beyond int range, 55P03 on timeout, Prepare/Describe, the bool column and its `SELECT 1` tag, the void answer, and
+  extended-protocol Describe — **52 tests, green in 42 s**). **Red on the previous sources: with the handler's
+  advisory hook disabled all 14 wire tests fail** (the 29 parsing and 9 registry cases test the new types directly).
+  Documented in `docs/server/BINARY_PROTOCOL_SPEC.md`.
 - **PostgreSQL wire: a dropped row-locking clause now says so with a `NoticeResponse` (issue #912).** The endpoint
   removes `FOR UPDATE`, `NO KEY UPDATE`, `FOR SHARE`, `KEY SHARE`, `OF t`, `NOWAIT` and `SKIP LOCKED` from a statement
   and runs a locking statement as a write, which takes the database's single transaction gate

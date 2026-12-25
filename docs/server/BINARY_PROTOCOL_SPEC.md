@@ -355,6 +355,17 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
 - `EXPLAIN [ ( FORMAT { TEXT | JSON } ) ] SELECT …` answers one `QUERY PLAN` column: a line per plan node, or one
   JSON document in PostgreSQL's plan shape (`Node Type`, `Relation Name`, `Filter`, `Sort Key`, `Plans`).
   `ANALYZE` and the YAML and XML formats are refused (0A000).
+- The advisory-lock functions — `SELECT pg_advisory_xact_lock(key)`, `pg_try_advisory_xact_lock(key)`,
+  `pg_advisory_lock(key)`, `pg_try_advisory_lock(key)` and `pg_advisory_unlock(key)` — are answered by the endpoint,
+  before the database's transaction gate (issue #914): a lock that waits must not wait for another session's
+  transaction, and taking one takes nothing from the gate. The key is one bigint or the `(int4, int4)` pair, packed
+  into PostgreSQL's 64-bit key space (`pg_advisory_lock(42)` and `pg_advisory_lock(0, 42)` are the same lock), and
+  keys are per database. The xact forms last until the transaction ends — `COMMIT`, `ROLLBACK`, or the statement's own
+  implicit transaction — and the session forms until `pg_advisory_unlock` answers `true` or the connection closes;
+  `pg_try_*` answers `true`/`false` at once, the blocking forms wait with the gate's timeout and answer SQLSTATE
+  55P03 when the holder does not let go in time, and their result is void (a text column with an empty value). Only
+  the one-call `SELECT` with integer literals is recognised; the `_shared` variants, `pg_advisory_unlock_all`,
+  parameters and expressions go to the engine.
 
 ## Sequences in the catalog
 

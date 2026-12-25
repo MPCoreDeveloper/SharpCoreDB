@@ -449,6 +449,12 @@ public sealed class DatabaseInstance(
     public DatabaseTransactionGate TransactionGate { get; } = new();
 
     /// <summary>
+    /// Gets this database's advisory locks (issue #914): one registry per hosted database, so keys of two databases
+    /// never contend, as in PostgreSQL — the lock lives beside the transaction gate, not in a global table.
+    /// </summary>
+    internal AdvisoryLockRegistry AdvisoryLocks { get; } = new();
+
+    /// <summary>
     /// Gets the database configuration.
     /// </summary>
     public DatabaseInstanceConfiguration Configuration => _config;

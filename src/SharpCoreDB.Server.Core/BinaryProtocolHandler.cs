@@ -559,8 +559,9 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Rolls back the transaction a closing connection leaves open, releasing the database for other sessions. Only
-    /// what this connection's session owns is rolled back.
+    /// Rolls back the transaction a closing connection leaves open, releasing the database for other sessions, and
+    /// frees the session's advisory locks (issue #914) — session-scoped ones included: a client cannot hold a lock
+    /// that outlives its connection. Only what this connection's session owns is rolled back.
     /// </summary>
     private async Task EndTransactionOnCloseAsync(PgWireTransaction? transaction)
     {
@@ -576,6 +577,10 @@ public sealed class BinaryProtocolHandler(
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Rolling back the open transaction of a closed binary protocol connection failed");
+        }
+        finally
+        {
+            transaction.ReleaseAdvisoryLocks();
         }
     }
 
@@ -1275,6 +1280,20 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        // An advisory-lock call (issue #914) answers one column — bool for the try and unlock forms, text (the empty
+        // void) for the blocking ones: described from the statement, without taking any lock here.
+        if (portal is not null && PgAdvisoryLocks.TryParse(portal.Sql, out var advisoryCall))
+        {
+            var advisoryType = advisoryCall.ReturnsBoolean ? PgAdvisoryLocks.BoolOid : PgAdvisoryLocks.TextOid;
+            if (kind == 'S')
+            {
+                portal.StatementTypeOids = [advisoryType];
+            }
+
+            await writer.WriteRowDescriptionAsync(CatalogFields([advisoryCall.ColumnName], [advisoryType], formats), cancellationToken);
+            return;
+        }
+
         var describedLocks = false;
         var describedSql = portal is null ? string.Empty : PgWireSql.Rewrite(portal.Sql.Trim(), out describedLocks);
 
@@ -1551,7 +1570,8 @@ public sealed class BinaryProtocolHandler(
             (short)f.FormatCode))];
 
     /// <summary>
-    /// Runs the statements the endpoint answers itself, before the catalog and the engine: SET, SHOW, RESET and DISCARD
+    /// Runs the statements the endpoint answers itself, before the catalog, the gate and the engine: the advisory-lock
+    /// functions (<see cref="PgAdvisoryLocks"/>, issue #914), SET, SHOW, RESET and DISCARD
     /// (<see cref="PgWireSessionSettings"/>) and EXPLAIN (<see cref="PgExplain"/>); and refuses, in a read-only
     /// transaction, a statement that writes, with PostgreSQL's SQLSTATE 25006.
     /// </summary>
@@ -1567,6 +1587,11 @@ public sealed class BinaryProtocolHandler(
         CancellationToken cancellationToken)
     {
         var settings = transaction.Settings;
+        if (await TryRunAdvisoryLockAsync(sql, session, writer, formats, withDescription, cancellationToken) is { } advisory)
+        {
+            return advisory;
+        }
+
         if (settings.TryRun(sql, transaction.InTransaction, transaction.InTransaction && !transaction.Implicit, out var outcome))
         {
             if (outcome.ErrorCode is not null)
@@ -1627,6 +1652,75 @@ public sealed class BinaryProtocolHandler(
             await writer.WriteErrorResponseAsync(ErrorCode(ex), ex.Message, cancellationToken);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Answers the PostgreSQL advisory-lock functions (issue #914): <c>pg_advisory_xact_lock</c>,
+    /// <c>pg_try_advisory_xact_lock</c>, <c>pg_advisory_lock</c>, <c>pg_try_advisory_lock</c> and
+    /// <c>pg_advisory_unlock</c>. Like SET and SHOW they are answered before the database's transaction gate: a lock
+    /// that waits for another session's lock must not wait for a transaction behind the gate, and taking one takes
+    /// nothing from the gate. The try forms answer at once, the blocking forms wait with the gate's timeout (SQLSTATE
+    /// 55P03, as a statement waiting for the gate gets), and the unlock answers whether this session held a
+    /// session-scoped lock on that key.
+    /// </summary>
+    /// <returns><see langword="null"/> when the statement is not an advisory-lock call; otherwise whether it
+    /// completed, its result or error already written.</returns>
+    private async Task<bool?> TryRunAdvisoryLockAsync(
+        string sql,
+        ClientSession session,
+        BinaryProtocolWriter writer,
+        IReadOnlyList<short> formats,
+        bool withDescription,
+        CancellationToken cancellationToken)
+    {
+        if (!PgAdvisoryLocks.TryParse(sql, out var call))
+        {
+            return null;
+        }
+
+        var registry = session.DatabaseInstance.AdvisoryLocks;
+        bool result;
+        try
+        {
+            result = call.Function switch
+            {
+                AdvisoryLockFunction.TryXactLock => registry.TryAcquire(session.SessionId, call.Key, sessionScoped: false),
+                AdvisoryLockFunction.XactLock => await AcquireAdvisoryLockAsync(registry, session, call, sessionScoped: false, cancellationToken),
+                AdvisoryLockFunction.TrySessionLock => registry.TryAcquire(session.SessionId, call.Key, sessionScoped: true),
+                AdvisoryLockFunction.SessionLock => await AcquireAdvisoryLockAsync(registry, session, call, sessionScoped: true, cancellationToken),
+                _ => registry.Unlock(session.SessionId, call.Key),
+            };
+        }
+        catch (PgTransactionBusyException ex)
+        {
+            // Another session held the key past the gate's timeout: the SQLSTATE a statement waiting for the gate gets.
+            await writer.WriteErrorResponseAsync("55P03", ex.Message, cancellationToken);
+            return false;
+        }
+
+        var typeOid = call.ReturnsBoolean ? PgAdvisoryLocks.BoolOid : PgAdvisoryLocks.TextOid;
+        var fields = CatalogFields([call.ColumnName], [typeOid], formats);
+        if (withDescription)
+        {
+            await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+        }
+
+        // The blocking forms answer void: a text column with an empty value, which is how PostgreSQL prints void.
+        object cell = call.ReturnsBoolean ? result : string.Empty;
+        await writer.WriteDataRowAsync([PgValueEncoder.Encode(cell, typeOid, (short)fields[0].FormatCode)], cancellationToken);
+        await writer.WriteCommandCompleteAsync("SELECT 1", cancellationToken);
+        return true;
+    }
+
+    private static async Task<bool> AcquireAdvisoryLockAsync(
+        AdvisoryLockRegistry registry,
+        ClientSession session,
+        AdvisoryLockCall call,
+        bool sessionScoped,
+        CancellationToken cancellationToken)
+    {
+        await registry.AcquireAsync(session.SessionId, call.Key, sessionScoped, PgWireTransaction.GateTimeout, cancellationToken);
+        return true;
     }
 
     /// <summary>Writes rows of text columns, with their RowDescription when <paramref name="withDescription"/> (a simple query's).</summary>
