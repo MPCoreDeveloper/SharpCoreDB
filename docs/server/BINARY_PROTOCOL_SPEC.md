@@ -366,6 +366,19 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
   55P03 when the holder does not let go in time, and their result is void (a text column with an empty value). Only
   the one-call `SELECT` with integer literals is recognised; the `_shared` variants, `pg_advisory_unlock_all`,
   parameters and expressions go to the engine.
+- `LISTEN channel`, `UNLISTEN channel`, `UNLISTEN *`, `NOTIFY channel [, 'payload']` and
+  `SELECT pg_notify('channel' [, 'payload'])` are answered by the endpoint, before the database's transaction gate,
+  and the delivery reaches the listening session while it is idle (issue #915). A channel is an identifier — unquoted
+  folds to lower case, quoted keeps its case — and a payload a single-quoted string literal (`''` is a quote) of at
+  most PostgreSQL's 8000 bytes; a longer payload, or a channel name over 63 bytes, is refused with SQLSTATE 22023.
+  A `NOTIFY` outside a transaction is delivered when the statement completes; inside one (explicit, or the implicit
+  transaction of statements sent together) it is queued and delivered at `COMMIT`, and discarded by `ROLLBACK` or a
+  failed transaction. The delivery is a `NotificationResponse` (`A`: the notifying session's pid — its backend key
+  data value — the channel and the payload), written between the listener's responses and never inside one, so a
+  session that only `LISTEN`s receives it without polling; sessions of another hosted database never receive it.
+  `LISTEN` and `UNLISTEN` take effect at once (PostgreSQL defers them to the commit), and `pg_notify` answers one void
+  text column with the `SELECT 1` tag. Only the one-call `SELECT` form is recognised; parameters and expressions go to
+  the engine.
 
 ## Sequences in the catalog
 

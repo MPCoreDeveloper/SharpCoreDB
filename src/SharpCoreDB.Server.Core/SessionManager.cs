@@ -257,6 +257,10 @@ public sealed class SessionManager(
         // client that vanished holds nothing and the next session's lock or try answers at once.
         session.DatabaseInstance.AdvisoryLocks.ReleaseSession(sessionId);
 
+        // Issue #915: a session's LISTEN subscriptions end with the session — nothing is queued for a session that is
+        // gone, whatever path removed it.
+        session.DatabaseInstance.Notifications.RemoveSession(sessionId);
+
         // Issue #613: discard any buffered INSERTs and reset the materialised flag.
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;

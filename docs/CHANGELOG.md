@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL wire: `LISTEN` / `NOTIFY` — with transactional delivery and the listener woken while idle (issue #915).**
+  `LISTEN channel`, `UNLISTEN channel`, `UNLISTEN *`, `NOTIFY channel [, 'payload']` and
+  `SELECT pg_notify('channel' [, 'payload'])` are recognised by `PgNotifySql` and answered by the endpoint before the
+  database's transaction gate, as SET/SHOW and the advisory locks are. `NotificationBus` lives on the `DatabaseInstance`
+  beside its advisory locks, so a notification reaches the sessions of the database it was raised in and never
+  another hosted database's; a channel is an identifier (unquoted folds to lower case, quoted keeps its case), a
+  payload a single-quoted literal of at most PostgreSQL's 8000 bytes (a longer payload, or a channel name over 63
+  bytes, is refused with SQLSTATE 22023). A `NOTIFY` outside a transaction is delivered when the statement completes;
+  inside one — explicit, or the implicit transaction of statements sent together — it is queued on
+  `PgWireTransaction` and published at `COMMIT`, and dropped by `ROLLBACK`, a failed transaction or a disconnect
+  (`EndAsync` publishes only when the transaction committed; `EndTransactionOnCloseAsync` rolls back). The delivery
+  is a `NotificationResponse` (`A`: the notifying session's pid — its backend key data value — the channel, the
+  payload): each connection's notification pump writes it through the writer's new exclusive gate, which the message
+  loop holds for the whole handling of a protocol message, so a notification arrives between responses — never inside
+  one and never inside a row stream — and an idle listener needs no polling. Subscriptions end with the session
+  (`SessionNotifications.Dispose`, `SessionManager.RemoveSessionAsync`). Pinned by `PgNotifySqlTests` (16 recognised
+  statements, 18 shapes left to the engine), `NotificationBusTests` (6: fan-out, unlisten, unlisten all, duplicate
+  listen, dispose, two databases) and `PgWireListenNotifyTests` (9 wire tests over the raw protocol and Npgsql: the
+  notification arriving while the listener is idle, delivery at COMMIT and not before, a rolled-back NOTIFY never
+  delivered, UNLISTEN and UNLISTEN *, 8001 bytes refused with 22023 while 8000 bytes pass, `pg_notify` answering void,
+  another database's notification never arriving, and Npgsql's `Notification` event). **Red on the previous sources:
+  with the handler's notify hook disabled all 9 wire tests fail** (the 22 parsing and bus cases test the new types
+  directly). Documented in `docs/server/BINARY_PROTOCOL_SPEC.md`.
 - **Server durability under kill -9, published as a suite (issue #913).** `DurabilityKill9Tests` (server integration,
   tagged `Category=Manual`; run by `tests/DurabilityKill9/run-kill9.ps1`) starts the real `SharpCoreDB.Server` Release
   build with its own ports, certificate and data directory, drives four concurrent PostgreSQL-wire writers over

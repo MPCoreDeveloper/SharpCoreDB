@@ -56,6 +56,8 @@ internal sealed class PgWireTransaction(ClientSession session)
 
     private static readonly char[] Whitespace = [' ', '\t', '\r', '\n'];
 
+    private readonly List<(string Channel, string Payload)> _pendingNotifications = [];
+
     /// <summary>Gets the connection's run-time settings and read-only state, which a transaction's end resets in part.</summary>
     public PgWireSessionSettings Settings { get; } = new();
 
@@ -64,6 +66,15 @@ internal sealed class PgWireTransaction(ClientSession session)
 
     /// <summary>Gets a value indicating whether a statement failed in the open transaction.</summary>
     public bool Failed { get; private set; }
+
+    /// <summary>
+    /// Queues a NOTIFY for the open transaction (issue #915): it is published when the transaction commits and dropped
+    /// when it rolls back or the connection closes, as PostgreSQL does. Outside a transaction the caller publishes at
+    /// once instead.
+    /// </summary>
+    /// <param name="channel">The channel notified.</param>
+    /// <param name="payload">The payload, empty when none was given.</param>
+    public void QueueNotification(string channel, string payload) => _pendingNotifications.Add((channel, payload));
 
     /// <summary>Gets a value indicating whether the open transaction is implicit, ending with its query or Sync.</summary>
     public bool Implicit { get; private set; }
@@ -209,9 +220,17 @@ internal sealed class PgWireTransaction(ClientSession session)
                     gate.ReleaseOwnership(session.SessionId);
                 }
             }
+
+            // Issue #915: a NOTIFY queued in this transaction is published only when the transaction commits; a
+            // rollback (or a failed transaction rolled back by COMMIT) drops it without a trace.
+            if (committed)
+            {
+                PublishPendingNotifications();
+            }
         }
         finally
         {
+            _pendingNotifications.Clear();
             session.PendingInserts = null;
             session.StorageTransactionOpen = false;
             session.ActiveTransactionId = null;
@@ -282,6 +301,25 @@ internal sealed class PgWireTransaction(ClientSession session)
     public void ReleaseAdvisoryLocks()
     {
         session.DatabaseInstance.AdvisoryLocks.ReleaseSession(session.SessionId);
+    }
+
+    /// <summary>
+    /// Publishes the NOTIFY statements the committed transaction queued (issue #915), in order, with the session's
+    /// pid (the backend key data value) as the notifying backend.
+    /// </summary>
+    private void PublishPendingNotifications()
+    {
+        if (_pendingNotifications.Count == 0)
+        {
+            return;
+        }
+
+        var bus = session.DatabaseInstance.Notifications;
+        var processId = session.SessionId.GetHashCode();
+        foreach (var (channel, payload) in _pendingNotifications)
+        {
+            bus.Publish(processId, channel, payload);
+        }
     }
 
     /// <summary>Rolls back after a failed commit; the commit's failure is the one reported, not a failed rollback's.</summary>

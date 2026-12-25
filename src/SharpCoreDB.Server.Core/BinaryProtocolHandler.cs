@@ -109,16 +109,43 @@ public sealed class BinaryProtocolHandler(
             // Send ready for query
             await writer.WriteReadyForQueryAsync('I', cancellationToken); // 'I' = idle
 
-            // Main message loop
-            while (!cancellationToken.IsCancellationRequested)
+            // Issue #915: this connection's LISTEN/NOTIFY handle. Its pump writes each queued notification as a
+            // NotificationResponse whenever no protocol message is being handled, so an idle LISTENer learns of a
+            // NOTIFY without polling and a notification never lands in the middle of a response.
+            var notifications = session.DatabaseInstance.Notifications.Attach(session.SessionId);
+            using var notificationStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var notificationPump = PumpNotificationsAsync(notifications, writer, notificationStop.Token);
+            try
             {
-                var message = await reader.ReadMessageAsync(cancellationToken);
-                if (message == null)
+                // Main message loop
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    break; // Connection closed
+                    var message = await reader.ReadMessageAsync(cancellationToken);
+                    if (message == null)
+                    {
+                        break; // Connection closed
+                    }
+
+                    // One message's whole handling owns the writer (issue #915): the notification pump takes it
+                    // between messages only.
+                    await writer.RunExclusiveAsync(
+                        () => ProcessMessageAsync(message, session, transaction, writer, cancellationToken),
+                        cancellationToken);
+                }
+            }
+            finally
+            {
+                await notificationStop.CancelAsync();
+                try
+                {
+                    await notificationPump;
+                }
+                catch (Exception)
+                {
+                    // The pump ends with the connection; its outcome is not this handler's to report.
                 }
 
-                await ProcessMessageAsync(message, session, transaction, writer, cancellationToken);
+                notifications.Dispose();
             }
         }
         catch (Exception ex) when (IsConnectionLost(ex))
@@ -142,6 +169,34 @@ public sealed class BinaryProtocolHandler(
             _metricsCollector.RecordConnectionClosed("binary");
             client.Close();
             _logger.LogInformation("Binary protocol connection closed for {ClientAddress}", clientAddress);
+        }
+    }
+
+    /// <summary>
+    /// Writes this connection's queued NOTIFY deliveries to the wire while it is idle (issue #915): each is a
+    /// NotificationResponse. The pump takes the writer for one message at a time through
+    /// <see cref="BinaryProtocolWriter.RunExclusiveAsync"/>, and the message loop holds the writer for the whole of a
+    /// protocol message, so a notification is delivered between responses — never inside one, never inside a row
+    /// stream.
+    /// </summary>
+    private static async Task PumpNotificationsAsync(
+        SessionNotifications notifications,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await foreach (var notification in notifications.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                await writer.RunExclusiveAsync(
+                    () => writer.WriteNotificationResponseAsync(
+                        notification.ProcessId, notification.Channel, notification.Payload, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or SocketException)
+        {
+            // The connection ended: there is nothing left to deliver to.
         }
     }
 
@@ -1294,6 +1349,19 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        // The pg_notify function form (issue #915) answers one text column — the empty void — described from the
+        // statement without notifying here.
+        if (portal is not null && PgNotifySql.TryParse(portal.Sql, out var notifyCall) && notifyCall.ReturnsRows)
+        {
+            if (kind == 'S')
+            {
+                portal.StatementTypeOids = [PgNotifySql.TextOid];
+            }
+
+            await writer.WriteRowDescriptionAsync(CatalogFields(["pg_notify"], [PgNotifySql.TextOid], formats), cancellationToken);
+            return;
+        }
+
         var describedLocks = false;
         var describedSql = portal is null ? string.Empty : PgWireSql.Rewrite(portal.Sql.Trim(), out describedLocks);
 
@@ -1592,6 +1660,11 @@ public sealed class BinaryProtocolHandler(
             return advisory;
         }
 
+        if (await TryRunNotifyAsync(sql, session, transaction, writer, formats, withDescription, cancellationToken) is { } notified)
+        {
+            return notified;
+        }
+
         if (settings.TryRun(sql, transaction.InTransaction, transaction.InTransaction && !transaction.Implicit, out var outcome))
         {
             if (outcome.ErrorCode is not null)
@@ -1721,6 +1794,86 @@ public sealed class BinaryProtocolHandler(
     {
         await registry.AcquireAsync(session.SessionId, call.Key, sessionScoped, PgWireTransaction.GateTimeout, cancellationToken);
         return true;
+    }
+
+    /// <summary>
+    /// Answers the LISTEN/NOTIFY statements of the wire endpoint (issue #915): <c>LISTEN channel</c>,
+    /// <c>UNLISTEN channel</c>, <c>UNLISTEN *</c>, <c>NOTIFY channel [, 'payload']</c> and
+    /// <c>SELECT pg_notify('channel' [, 'payload'])</c>. Like SET and the advisory locks they are answered before the
+    /// database's transaction gate: LISTEN takes no storage lock, and a NOTIFY is queued on the session's transaction
+    /// and published when it commits — or at once when the statement stands outside one. A payload over PostgreSQL's
+    /// 8000 bytes (or a channel name over 63) is refused with 22023 before anything is queued.
+    /// </summary>
+    /// <returns><see langword="null"/> when the statement is not a LISTEN/NOTIFY statement; otherwise whether it
+    /// completed, its result or error already written.</returns>
+    private async Task<bool?> TryRunNotifyAsync(
+        string sql,
+        ClientSession session,
+        PgWireTransaction transaction,
+        BinaryProtocolWriter writer,
+        IReadOnlyList<short> formats,
+        bool withDescription,
+        CancellationToken cancellationToken)
+    {
+        if (!PgNotifySql.TryParse(sql, out var call))
+        {
+            return null;
+        }
+
+        if (Encoding.UTF8.GetByteCount(call.Channel) > PgNotifySql.MaxChannelBytes)
+        {
+            await writer.WriteErrorResponseAsync("22023", "channel name too long", cancellationToken);
+            return false;
+        }
+
+        if (Encoding.UTF8.GetByteCount(call.Payload) > PgNotifySql.MaxPayloadBytes)
+        {
+            await writer.WriteErrorResponseAsync("22023", "payload string too long", cancellationToken);
+            return false;
+        }
+
+        var bus = session.DatabaseInstance.Notifications;
+        switch (call.Command)
+        {
+            case PgNotifyCommand.Listen:
+                bus.Listen(session.SessionId, call.Channel);
+                await writer.WriteCommandCompleteAsync("LISTEN", cancellationToken);
+                return true;
+            case PgNotifyCommand.Unlisten:
+                bus.Unlisten(session.SessionId, call.Channel);
+                await writer.WriteCommandCompleteAsync("UNLISTEN", cancellationToken);
+                return true;
+            case PgNotifyCommand.UnlistenAll:
+                bus.UnlistenAll(session.SessionId);
+                await writer.WriteCommandCompleteAsync("UNLISTEN", cancellationToken);
+                return true;
+            default:
+                if (transaction.InTransaction)
+                {
+                    transaction.QueueNotification(call.Channel, call.Payload);
+                }
+                else
+                {
+                    bus.Publish(session.SessionId.GetHashCode(), call.Channel, call.Payload);
+                }
+
+                if (!call.ReturnsRows)
+                {
+                    await writer.WriteCommandCompleteAsync("NOTIFY", cancellationToken);
+                    return true;
+                }
+
+                var fields = CatalogFields(["pg_notify"], [PgNotifySql.TextOid], formats);
+                if (withDescription)
+                {
+                    await writer.WriteRowDescriptionAsync(fields, cancellationToken);
+                }
+
+                await writer.WriteDataRowAsync(
+                    [PgValueEncoder.Encode(string.Empty, PgNotifySql.TextOid, (short)fields[0].FormatCode)], cancellationToken);
+                await writer.WriteCommandCompleteAsync("SELECT 1", cancellationToken);
+                return true;
+        }
     }
 
     /// <summary>Writes rows of text columns, with their RowDescription when <paramref name="withDescription"/> (a simple query's).</summary>
@@ -2202,6 +2355,41 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
 public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
 {
     private readonly Stream _stream = stream;
+    private readonly SemaphoreSlim _exclusive = new(1, 1);
+
+    /// <summary>
+    /// Runs <paramref name="action"/> with the writer to itself (issue #915): the message loop holds it for the whole
+    /// handling of one protocol message and the notification pump takes it for one NotificationResponse, so
+    /// asynchronous output never interleaves with a response.
+    /// </summary>
+    /// <param name="action">What writes to the stream.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async Task RunExclusiveAsync(Func<Task> action, CancellationToken cancellationToken = default)
+    {
+        await _exclusive.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        finally
+        {
+            _exclusive.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes a notification response: the notifying backend's process id, the channel and the payload (issue #915).
+    /// </summary>
+    public async Task WriteNotificationResponseAsync(int processId, string channel, string payload, CancellationToken cancellationToken = default)
+    {
+        var pid = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(pid, processId);
+        var payloadBytes = pid
+            .Concat(Encoding.UTF8.GetBytes(channel + '\0'))
+            .Concat(Encoding.UTF8.GetBytes(payload + '\0'))
+            .ToArray();
+        await WriteMessageAsync((byte)'A', payloadBytes, cancellationToken);
+    }
 
     /// <summary>
     /// Writes an authentication OK message.

@@ -455,6 +455,12 @@ public sealed class DatabaseInstance(
     internal AdvisoryLockRegistry AdvisoryLocks { get; } = new();
 
     /// <summary>
+    /// Gets this database's LISTEN/NOTIFY bus (issue #915): one per hosted database, so a notification reaches the
+    /// sessions of the database it was raised in and never another hosted database's.
+    /// </summary>
+    internal NotificationBus Notifications { get; } = new();
+
+    /// <summary>
     /// Gets the database configuration.
     /// </summary>
     public DatabaseInstanceConfiguration Configuration => _config;
