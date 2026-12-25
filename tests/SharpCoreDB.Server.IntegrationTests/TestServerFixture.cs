@@ -87,6 +87,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     public string StorageMode { get; init; } = "Directory";
 
     /// <summary>
+    /// Gets the concurrency mode the <c>testdb</c> database is hosted with: <see cref="ConcurrencyMode.SingleWriter"/>
+    /// (the default) or <see cref="ConcurrencyMode.MultiWriter"/> (requirement R-CW, the MVCC store).
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode { get; init; } = ConcurrencyMode.SingleWriter;
+
+    /// <summary>
     /// Initializes the in-process test server.
     /// </summary>
     public async ValueTask InitializeAsync()
@@ -116,6 +122,7 @@ public sealed class TestServerFixture : IAsyncLifetime
                     DatabasePath = Path.Combine(_testDataDir, StorageMode == "SingleFile" ? "testdb.scdb" : "testdb.db"),
                     StorageMode = StorageMode,
                     ConnectionPoolSize = 10,
+                    ConcurrencyMode = this.ConcurrencyMode,
                 },
                 new DatabaseInstanceConfiguration
                 {

@@ -13,26 +13,24 @@ namespace SharpCoreDB.Server.IntegrationTests;
 /// Requirement R-CW (<c>docs/storage/CONCURRENT_WRITERS_REQUIREMENT.md</c>): two sessions with open write transactions on
 /// one database make progress without waiting for each other, and a reader is not blocked by an open writer.
 /// <para>
-/// These are the acceptance tests of the requirement, and they are reproducible evidence of the problem: run today,
-/// <b>R1, R2 and R3 are red</b> on the current engine. A transaction whose write has been materialised owns the
-/// database's single storage transaction (<c>DatabaseTransactionGate</c>) until it commits, so another session's
-/// write, read and commit all wait for it. <b>R0 is green</b> and pins what already works: two buffered single-row
-/// INSERTs (issue #613).
+/// These are the acceptance tests of the requirement: R1, R2 and R3 failed on the single-writer engine, where a
+/// transaction whose write had been materialised owned the database's single storage transaction
+/// (<c>DatabaseTransactionGate</c>) until it committed, so another session's write, read and commit all waited for it.
+/// They now run against a database hosted with <c>ConcurrencyMode.MultiWriter</c> — the MVCC store, where a session's
+/// transaction is its own <c>IMvccTransaction</c> — and pass unchanged. R0 pins what already worked on either engine:
+/// two buffered single-row INSERTs (issue #613).
 /// </para>
 /// <para>
-/// Tagged Category=Manual so the default CI run — which excludes Manual — stays green until the requirement is met.
-/// Run by hand:
-/// <c>SharpCoreDB.Server.IntegrationTests.exe -filterVSTest "FullyQualifiedName~ConcurrentWriterRequirementTests"</c>.
-/// When the multi-writer engine lands these flip to green unchanged, and the trait comes off.
+/// Run by hand: <c>SharpCoreDB.Server.IntegrationTests.exe -filterVSTest
+/// "FullyQualifiedName~ConcurrentWriterRequirementTests"</c>. The trait is off: the default CI run enforces them.
 /// </para>
 /// </summary>
-[Trait("Category", "Manual")]
 public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
 {
     /// <summary>How long a statement may take when the requirement says it "does not wait for the other session".</summary>
     private static readonly TimeSpan ProgressWindow = TimeSpan.FromSeconds(2);
 
-    private readonly TestServerFixture _fixture = new();
+    private readonly TestServerFixture _fixture = new() { ConcurrencyMode = SharpCoreDB.ConcurrencyMode.MultiWriter };
     private CoreDatabaseService _service = null!;
     private string _sessionOne = null!;
 
@@ -77,8 +75,9 @@ public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// R1 (red today): two open write transactions on <b>different rows</b> both make progress. An UPDATE cannot be
-    /// buffered, so session one's transaction owns the gate; session two's UPDATE on row 2 must not wait for it.
+    /// R1: two open write transactions on <b>different rows</b> both make progress. An UPDATE cannot be buffered, so on
+    /// the single-writer engine session one's transaction owned the gate and session two's UPDATE on row 2 had to wait
+    /// for it; on the multi-writer database the conflict is a row, not the database.
     /// </summary>
     [Fact]
     public async Task R1_TwoSessionsWithOpenUpdateTransactions_BothMakeProgress()
@@ -108,8 +107,9 @@ public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// R2 (red today): a reader is not blocked by another session's open write transaction. Every other statement —
-    /// reads included — enters the gate, so a SELECT waits for the whole writer transaction.
+    /// R2: a reader is not blocked by another session's open write transaction. On the single-writer engine every
+    /// other statement — reads included — entered the gate, so a SELECT waited for the whole writer transaction; on
+    /// the multi-writer database it reads a pinned snapshot of the committed state.
     /// </summary>
     [Fact]
     public async Task R2_AReaderIsNotBlockedByAnotherSessionsOpenWriteTransaction()
@@ -136,8 +136,9 @@ public sealed class ConcurrentWriterRequirementTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// R3 (red today): a second session can commit while another transaction is open. Session two's buffered INSERT
-    /// only reaches the database at commit (materialisation), which takes the gate and waits for session one.
+    /// R3: a second session can commit while another transaction is open. On the single-writer engine session two's
+    /// buffered INSERT only reached the database at commit (materialisation), which took the gate and waited for
+    /// session one; on the multi-writer database the commit is the session's own.
     /// </summary>
     [Fact]
     public async Task R3_CommittingASecondSession_DoesNotWaitForAnotherOpenTransaction()

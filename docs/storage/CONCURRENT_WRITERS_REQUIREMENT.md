@@ -14,17 +14,19 @@ One database must let two sessions hold **open write transactions that overlap i
 other. Every row below is testable; the tests live in
 `tests/SharpCoreDB.Server.IntegrationTests/ConcurrentWriterRequirementTests.cs`.
 
-| Id | Requirement (testable) | Test |
-|---|---|---|
-| **R1** | Two sessions with open write transactions on **different rows** both make progress; neither waits for the other's transaction. | `R1_TwoSessionsWithOpenUpdateTransactions_BothMakeProgress` |
-| **R2** | A **reader** (SELECT) is not blocked by another session's open write transaction. | `R2_AReaderIsNotBlockedByAnotherSessionsOpenWriteTransaction` |
-| **R3** | A session's **COMMIT** does not wait for another session's open transaction. | `R3_CommittingASecondSession_DoesNotWaitForAnotherOpenTransaction` |
-| **R4** | A conflict is confined to what the transactions touch: two writers of **the same row** wait for each other (or one is refused) — not the whole database. | to add with the engine |
-| **R5** | Every acknowledged commit survives a kill -9, restart and reopen. | the #913 harness |
-| **R6** | `SELECT … FOR UPDATE [NOWAIT \| SKIP LOCKED]` locks **rows**, not the database, so two workers claim different rows. | to add with the engine (#912, #914) |
+| Id | Requirement (testable) | Test | State on `master` |
+|---|---|---|---|
+| **R1** | Two sessions with open write transactions on **different rows** both make progress; neither waits for the other's transaction. | `R1_TwoSessionsWithOpenUpdateTransactions_BothMakeProgress` | **green** — the fixture hosts the database `ConcurrencyMode.MultiWriter` (the trait is off) |
+| **R2** | A **reader** (SELECT) is not blocked by another session's open write transaction. | `R2_AReaderIsNotBlockedByAnotherSessionsOpenWriteTransaction` | **green** — the reader reads a pinned snapshot |
+| **R3** | A session's **COMMIT** does not wait for another session's open transaction. | `R3_CommittingASecondSession_DoesNotWaitForAnotherOpenTransaction` | **green** — the commit is the session's own `IMvccTransaction` |
+| **R4** | A conflict is confined to what the transactions touch: two writers of **the same row** wait for each other (or one is refused) — not the whole database. | `MvccServerTransactionsTests.R4_TheContestedRowIsRefusedByName_AndTheOtherRowsStillCommit` (gRPC, multi-writer); the acceptance file adds its own | green on the multi-writer path; to add to the acceptance file |
+| **R5** | Every acknowledged commit survives a kill -9, restart and reopen. | the #913 harness | open — engine commit flushes the log + commit record to disk (`MvccStore.Commit`), the harness has not run on the new mode |
+| **R6** | `SELECT … FOR UPDATE [NOWAIT \| SKIP LOCKED]` locks **rows**, not the database, so two workers claim different rows. | to add with the engine (#912, #914) | open — the pg-wire row locks on the store come next |
 
-"Does not wait" is measured with a **2 s window** (`ProgressWindow`). The gate timeout today is 10 s, so a blocked
-statement is not a fast error — it is a wait, which is the point.
+"Does not wait" is measured with a **2 s window** (`ProgressWindow`). On the single-writer engine the gate timeout is
+10 s, so a blocked statement is not a fast error — it is a wait, which is the point. The acceptance fixture hosts
+`testdb` with `ConcurrencyMode.MultiWriter` (the MVCC store); the single-writer gate model it used to exercise is
+still what a `SingleWriter` database runs, and the rest of the server suite pins it.
 
 ### Not part of the requirement
 
@@ -86,10 +88,14 @@ including the R1/R2/R4 shapes at the table level (an open writer does not block 
 rows both commit; the conflict is the contested row). Phase 2b-2 slice 2 turns the engine's surface into contracts —
 `IMvccStore`, `IMvccTransaction`, `IMvccSnapshot`, `MvccRow`, `MvccWriteConflictException`, `MvccContext` and the DI
 registration `AddMvccStore` — so a host depends on interfaces and the composition root decides the implementation.
+Phase 3 slice 1 wires the server to the store: `DatabaseInstanceConfiguration.ConcurrencyMode = MultiWriter` hosts a
+database on it, a session's transaction is an `IMvccTransaction` on `ClientSession` (driven by
+`SharpCoreDB.Server.Core/Transactions/MvccSessionTransactions`, no gate), and the acceptance file runs on that fixture
+with the `Manual` trait off — **R0–R3 pass**.
 Phase 2b-2 slice 3 lands the `Database` seam: `DatabaseConfig.ConcurrencyMode = ConcurrencyMode.MultiWriter` puts a
 database's tables on the store (`MvccTableFactory` via the existing `ITableFactory` seam, `MvccTable.ApplySchema` for
 the DDL schema, the store log `<database>/mvcc.log`, schema persisted in the metadata descriptor and rebuilt on reopen);
-`IMultiWriterDatabase` (`ConcurrencyMode`, `MvccStore`) is the engine-side host contract. `tests/SharpCoreDB.Tests/Mvcc/MvccDatabaseTests.cs` — 8 green tests: SQL on the store, reopen, a transaction's write isolated until commit while a reader never waits, two transactions on different rows both commit, the contested row is the conflict, and the refused schemas. **The default is still `SingleWriter` and the server does not use the store yet** (phase 3); R1–R3 of the acceptance tests stay red until phase 3.
+`IMultiWriterDatabase` (`ConcurrencyMode`, `MvccStore`) is the engine-side host contract. `tests/SharpCoreDB.Tests/Mvcc/MvccDatabaseTests.cs` — 10 green tests: SQL on the store, reopen, a transaction's write isolated until commit while a reader never waits, two transactions on different rows both commit, the contested row is the conflict, the refused schemas, no record-file placeholder, `DROP TABLE` refused. **The default is still `SingleWriter`** — the mode is opt-in per database — and the server hosts a `MultiWriter` database since phase 3 slice 1, where the acceptance tests R0–R3 pass.
 
 The requirement is engine-agnostic. **A new storage/transaction engine is allowed** — a new `IStorageEngine`
 implementation (`StorageEngineType` already sits beside `AppendOnly` and `PageBased`), a new format version (there is a

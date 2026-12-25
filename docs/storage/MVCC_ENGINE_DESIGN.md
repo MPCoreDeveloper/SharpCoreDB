@@ -4,10 +4,11 @@
 (reader snapshot leases, the oldest-active-snapshot horizon, incremental `Purge()`, a checkpoint that runs with
 snapshots open) and phase 2b-2 slices 1–3 (**`MvccTable`** — the `ITable` the SQL layer speaks, on the store; the
 public contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` + DI; the **`Database` seam**: a database opened with
-`ConcurrencyMode.MultiWriter` keeps its tables on the store) are done. The default is still `SingleWriter` — every
-existing database is one and the single-writer engine is untouched — and the **server does not use the store yet**
-(phase 3); the rest of phase 2b-2 (indexes, WAL txid/LSN, the reopen matrix, the shared predicate evaluator) is §6.
-Requirement:
+`ConcurrencyMode.MultiWriter` keeps its tables on the store) are done; phase 3 slice 1 lets the **server host a
+multi-writer database** — a session's transaction is its own `IMvccTransaction` — while the default stays
+`SingleWriter` for every configured database and the single-writer engine is untouched. The rest of phase 2b-2
+(indexes, WAL txid/LSN, the reopen matrix, the shared predicate evaluator) and of phase 3 (the acceptance fixture on
+`MultiWriter`, SQLSTATE `40001`, row locks) is §6. Requirement:
 [`CONCURRENT_WRITERS_REQUIREMENT.md`](CONCURRENT_WRITERS_REQUIREMENT.md) (issue `#917`).
 
 ---
@@ -279,6 +280,42 @@ splitting), `SqlLiteralScanner` (the parser's literal rules, so `$n` translation
 `SqlParser.InformationSchemaViewColumns` — are public engine API now; everything else the server calls was already
 public.
 
+### Phase 3, slice 1 — the server's sessions on the store (done)
+
+A hosted database can be opened multi-writer: `DatabaseInstanceConfiguration.ConcurrencyMode = ConcurrencyMode.MultiWriter`
+(server config, default `SingleWriter`) → `DatabaseConfig.ConcurrencyMode` at open. `DatabaseInstance.IsMultiWriter`
+tells the paths apart and `DatabaseInstance.MvccStore` hands out the store (`IMultiWriterDatabase.MvccStore`); a
+session's open transaction is an `IMvccTransaction` held on the session (`ClientSession.MvccTransaction`). One class
+owns the server's side of the deal — `SharpCoreDB.Server.Core/Transactions/MvccSessionTransactions` — so the rest of the
+server calls it and never touches a store directly:
+
+| Hook | What it does on a multi-writer database |
+|---|---|
+| `MvccSessionTransactions.Begin` (from `DatabaseService.BeginTransaction` and `PgWireTransaction.Start`) | `store.Begin()` — the snapshot is the committed watermark now; two sessions may begin at once |
+| `MvccSessionTransactions.WriteAsync` / `Run` (from `DatabaseService.ExecuteWriteAsync` and `PgWireTransaction.RunAsync`) | inside the session's `MvccContext.Use(tx)` when it has one, otherwise an autocommit statement — **no gate, no buffered-INSERT coordinator** |
+| `MvccSessionTransactions.ReadAsync` + the query path's scope in `DatabaseService.ExecuteQuery` (`PgWireTransaction.RunAsync` for pg-wire) | inside the session's transaction when it has one, otherwise at `store.AcquireSnapshot()` — a reader never waits for an open writer (R2) and never sees an uncommitted version |
+| `MvccSessionTransactions.End` (from `EndTransactionAsync` and `PgWireTransaction.EndAsync`) | `tx.Commit()` / `tx.Rollback()` + dispose; a failed commit is rolled back before it is reported |
+| `SessionManager.RemoveSessionAsync` | a vanished session's transaction is rolled back, so no version stays live and its row claims are released |
+
+The single-writer engine is untouched: every path branches on `DatabaseInstance.IsMultiWriter`, and the gate, the
+storage transaction and the #613 coordinator keep running exactly as before for a `SingleWriter` database.
+
+Pinned by `tests/SharpCoreDB.Server.IntegrationTests/MvccServerTransactionsTests.cs` — 4 tests through the gRPC service
+on a multi-writer fixture: **R1** (two open UPDATEs on different rows both complete, both commit and their rows read
+back), **R2** (a reader completes while a writer is open and sees the committed row, not the writer's version), **R3**
+(committing a second session does not wait for the first, and its row is visible afterwards), **R4** (the contested row
+is refused — the RPC error names `cw_mvcc.1` — and the session's other row still commits). The default CI run includes
+them (no `Category=Manual`).
+
+The acceptance file is flipped with this slice: `ConcurrentWriterRequirementTests` hosts its database
+`ConcurrencyMode.MultiWriter`, the `Category=Manual` trait is off, and **R0–R3 pass unchanged (4/4)** — the default CI
+run enforces them.
+
+Still to do for phase 3: R4–R6 in the acceptance file (R4 already passes on the multi-writer path in
+`MvccServerTransactionsTests`); mapping `MvccWriteConflictException` to a retryable SQLSTATE (`40001`) instead of an
+`Internal` RPC error; advisory-lock and `FOR UPDATE` row locks on the store (R6); `PgWireTransaction`'s pg-wire path is
+wired the same way but its session-level shapes are not yet pinned by a dedicated test.
+
 ## 6. How it would land (phases, no dates)
 
 | Phase | Work | Gate |
@@ -287,7 +324,7 @@ public.
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
 | 2b-2 — in progress (slices 1–3 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Remaining: the engine's predicate evaluator shared with the table (a schema-only `Table` is the evaluator today), WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests` (46 MVCC tests); remaining: reopen round-trip matrix + the #913 harness on the new mode |
-| 3 — server | `DatabaseTransactionGate` → snapshot/lock manager; `session.HasActiveTransaction` reworked; pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`) on top | `ConcurrentWriterRequirementTests` R1–R3 turn green, trait off |
+| 3 — server (slice 1 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions` (`Begin`/`WriteAsync`/`ReadAsync`/`Run`/`End`), hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the single-writer gate path unchanged; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Remaining: R4–R6 in the acceptance file, the conflict mapped to a retryable SQLSTATE (`40001`), pg-wire row locks (`FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`), advisory locks on the store | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` (R0–R3) green in the default CI run; server suite 954/954 |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References

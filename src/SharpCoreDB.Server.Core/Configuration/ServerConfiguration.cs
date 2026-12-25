@@ -144,6 +144,17 @@ public sealed class DatabaseInstanceConfiguration
     /// recent commits in exchange for speed. The kill -9 suite (<c>DurabilityKill9Tests</c>) pins both contracts.
     /// </summary>
     public DurabilityMode DurabilityMode { get; init; } = DurabilityMode.FullSync;
+
+    /// <summary>
+    /// How this database admits writer transactions (requirement R-CW, <c>docs/storage/MVCC_ENGINE_DESIGN.md</c>):
+    /// <see cref="SharpCoreDB.ConcurrencyMode.SingleWriter"/> — the default, the single-writer engine with the
+    /// database's transaction gate — or <see cref="SharpCoreDB.ConcurrencyMode.MultiWriter"/>, where the tables live on
+    /// the MVCC store: a session's transaction is an <c>IMvccTransaction</c> held on the session, so two open write
+    /// transactions on different rows no longer wait for each other, a reader reads at a pinned snapshot, and a
+    /// conflict is refused per row (<c>MvccWriteConflictException</c>) instead of blocking. Directory layout only;
+    /// a <see cref="StorageModeNames.SingleFile"/> database refuses it at open.
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode { get; init; } = ConcurrencyMode.SingleWriter;
 }
 
 /// <summary>

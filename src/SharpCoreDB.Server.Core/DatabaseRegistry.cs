@@ -449,6 +449,21 @@ public sealed class DatabaseInstance(
     public DatabaseTransactionGate TransactionGate { get; } = new();
 
     /// <summary>
+    /// Gets whether this database runs on the MVCC row store (requirement R-CW): its sessions then hold an
+    /// <c>IMvccTransaction</c> of their own instead of taking <see cref="TransactionGate"/> — two open write
+    /// transactions on different rows make progress side by side, a reader reads at a pinned snapshot, and a
+    /// conflict is refused per row.
+    /// </summary>
+    public bool IsMultiWriter => _config.ConcurrencyMode == SharpCoreDB.ConcurrencyMode.MultiWriter;
+
+    /// <summary>
+    /// Gets this database's MVCC store when it is multi-writer, or <see langword="null"/> on the single-writer engine
+    /// (which has no store to hand out).
+    /// </summary>
+    internal SharpCoreDB.Storage.Mvcc.IMvccStore? MvccStore =>
+        IsMultiWriter ? ((SharpCoreDB.Interfaces.IMultiWriterDatabase)Database).MvccStore : null;
+
+    /// <summary>
     /// Gets this database's advisory locks (issue #914): one registry per hosted database, so keys of two databases
     /// never contend, as in PostgreSQL — the lock lives beside the transaction gate, not in a global table.
     /// </summary>
@@ -504,6 +519,7 @@ public sealed class DatabaseInstance(
             SqlDialect = _config.Dialect,
             SqliteRowIdMode = _config.SqliteRowIdMode,
             WalDurabilityMode = _config.DurabilityMode,
+            ConcurrencyMode = _config.ConcurrencyMode,
         };
         var masterPassword = string.IsNullOrWhiteSpace(_config.EncryptionMasterPassword)
             ? "default-password"

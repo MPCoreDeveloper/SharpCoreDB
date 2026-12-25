@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 3, slice 1: the server hosts a multi-writer database — a session's transaction is its own handle on the
+  MVCC store (requirement R-CW, issue #917).** `DatabaseInstanceConfiguration.ConcurrencyMode`
+  (`SharpCoreDB.ConcurrencyMode.MultiWriter`, server config, default `SingleWriter`) opens the hosted database on the
+  store; `DatabaseInstance.IsMultiWriter` / `MvccStore` tell the paths apart, and a session's open transaction is an
+  `IMvccTransaction` held on `ClientSession`. One class owns the server's side —
+  `SharpCoreDB.Server.Core/Transactions/MvccSessionTransactions` (`Begin`, `WriteAsync`/`ReadAsync`/`Run`, `End`) — and
+  the existing paths call it: `DatabaseService.BeginTransaction`/`ExecuteWriteAsync`/`ExecuteQuery`/`EndTransactionAsync`,
+  `PgWireTransaction.Start`/`RunAsync`/`EndAsync`, and `SessionManager.RemoveSessionAsync` (a vanished session's
+  transaction is rolled back). On a multi-writer database a statement runs inside the session's transaction, or at a
+  pinned snapshot for a read (a reader never waits for an open writer), or as an autocommit statement — with **no
+  `DatabaseTransactionGate` and no buffered-INSERT coordinator**; a `SingleWriter` database keeps exactly the old path
+  (every hook branches on `IsMultiWriter`). Pinned by `MvccServerTransactionsTests` — 4 tests through the gRPC service on
+  a multi-writer fixture, included in the default CI run: two open UPDATEs on different rows both complete and commit
+  (R1); a reader completes while a writer is open and sees the committed row (R2); a commit does not wait for the
+  other open transaction (R3); the contested row is refused — the RPC error names `cw_mvcc.1` — and the session's other
+  row still commits (R4). The acceptance file is flipped with it: `ConcurrentWriterRequirementTests` hosts its database
+  `ConcurrencyMode.MultiWriter`, the `Category=Manual` trait is off, and R0–R3 pass unchanged (4/4) — the default CI run
+  enforces them now. Still open for phase 3: R4–R6 in the acceptance file, the conflict mapped to a retryable SQLSTATE
+  (`40001`) instead of an `Internal` RPC error, and the pg-wire row locks / advisory locks on the store.
 - **MVCC phase 2b-2 slice 3: a database can be opened multi-writer — `ConcurrencyMode.MultiWriter` puts its tables on
   the MVCC store, and ordinary SQL runs on it (requirement R-CW, issue #917).** `ConcurrencyMode` (`SingleWriter` —
   the default, every existing database — or `MultiWriter`) on `DatabaseConfig`; `IMultiWriterDatabase` (`ConcurrencyMode`,

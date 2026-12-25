@@ -219,6 +219,24 @@ public sealed class SessionManager(
         _logger.LogInformation("Removed session {SessionId} for user '{User}'",
             LogText.OneLine(sessionId), LogText.OneLine(session.UserName ?? "anonymous"));
 
+        // Requirement R-CW: a session's open MVCC transaction ends with the session — rolled back, so no version of a
+        // vanished session stays live and its row claims are released for the next writer.
+        if (session.MvccTransaction is not null)
+        {
+            try
+            {
+                Transactions.MvccSessionTransactions.End(session, commit: false);
+            }
+            catch (Exception ex)
+            {
+                // The session is already gone; a rollback failure must not resurrect it or hide the removal.
+                _logger.LogWarning(
+                    ex,
+                    "Rollback of the active MVCC transaction failed while removing session {SessionId}",
+                    LogText.OneLine(sessionId));
+            }
+        }
+
         // GHSA-3hcr-9fw7-824h: roll back on removal only what this session owns. A session that began a transaction but
         // never wrote owns nothing (`HasActiveTransaction` true, but neither `StorageTransactionOpen` nor the gate). Rolling
         // the shared storage transaction back then would silently discard another session's uncommitted — and later
@@ -422,6 +440,14 @@ public sealed class ClientSession(
     /// owns the gate). Issue #613.
     /// </summary>
     internal bool StorageTransactionOpen { get; set; }
+
+    /// <summary>
+    /// Gets or sets this session's open transaction on a multi-writer database's MVCC store (requirement R-CW):
+    /// <c>BEGIN</c> opens it, every statement runs inside <c>MvccContext.Use(...)</c>, and <c>COMMIT</c> /
+    /// <c>ROLLBACK</c> ends it. <see langword="null"/> when no transaction is open — and always on the single-writer
+    /// engine, whose transaction is the gate-owned storage transaction instead.
+    /// </summary>
+    internal SharpCoreDB.Storage.Mvcc.IMvccTransaction? MvccTransaction { get; set; }
 
     /// <summary>
     /// Gets the session duration.

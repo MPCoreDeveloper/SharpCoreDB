@@ -196,7 +196,13 @@ internal sealed class PgWireTransaction(ClientSession session)
         var gate = session.DatabaseInstance.TransactionGate;
         try
         {
-            if (session.HasActiveTransaction && (session.StorageTransactionOpen || gate.IsOwner(session.SessionId)))
+            if (session.DatabaseInstance.IsMultiWriter)
+            {
+                // Requirement R-CW: the session's own MVCC transaction ends — commit or rollback — with no gate and no
+                // storage transaction to hand back.
+                Transactions.MvccSessionTransactions.End(session, committed);
+            }
+            else if (session.HasActiveTransaction && (session.StorageTransactionOpen || gate.IsOwner(session.SessionId)))
             {
                 await using var connection = await session.DatabaseInstance.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
                 try
@@ -263,6 +269,13 @@ internal sealed class PgWireTransaction(ClientSession session)
     /// <exception cref="PgTransactionBusyException">Another session's transaction held the gate past the timeout.</exception>
     public async Task<T> RunAsync<T>(PooledConnection connection, bool write, Func<T> run, CancellationToken cancellationToken)
     {
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            // Requirement R-CW: no gate — the statement runs inside the session's own transaction, or at a pinned
+            // snapshot when it only reads, or as an autocommit statement when it writes with no transaction open.
+            return Transactions.MvccSessionTransactions.Run(session, write, run);
+        }
+
         var gate = session.DatabaseInstance.TransactionGate;
         if (session.HasActiveTransaction && write)
         {
@@ -341,5 +354,12 @@ internal sealed class PgWireTransaction(ClientSession session)
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;
         Failed = false;
+
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            // Requirement R-CW: BEGIN opens the session's own transaction on the MVCC store; its snapshot is the
+            // committed watermark of this moment.
+            Transactions.MvccSessionTransactions.Begin(session);
+        }
     }
 }

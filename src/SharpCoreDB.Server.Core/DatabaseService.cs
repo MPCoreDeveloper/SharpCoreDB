@@ -77,6 +77,18 @@ public sealed class DatabaseService(
         using var dialectScope = session.PushDialect();
         var gate = session.DatabaseInstance.TransactionGate;
 
+        // Requirement R-CW: a multi-writer database writes on its MVCC store — inside the session's own transaction
+        // when it has one, otherwise as an autocommit statement. No gate: the store refuses a contested row instead of
+        // blocking the database (R1, R3, R4), so the buffered-INSERT coordinator is not needed either.
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            return await Transactions.MvccSessionTransactions.WriteAsync(session, async () =>
+            {
+                await connection.Database.ExecuteSQLAsync(sql, parameters, context.CancellationToken).ConfigureAwait(false);
+                return connection.Database.GetLastChanges();
+            }).ConfigureAwait(false);
+        }
+
         if (session.HasActiveTransaction)
         {
             // Issue #613: buffer a single-row INSERT; it is applied at commit, or earlier only when a read cannot be
@@ -129,6 +141,17 @@ public sealed class DatabaseService(
     /// <param name="commit">Whether to commit (<c>true</c>) or roll back (<c>false</c>).</param>
     private async Task EndTransactionAsync(ClientSession session, ServerCallContext context, bool commit)
     {
+        // Requirement R-CW: on a multi-writer database the session's own MVCC transaction ends — commit or rollback —
+        // and its id is released. No gate, no buffered-INSERT coordinator: the store has the versions already.
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            Transactions.MvccSessionTransactions.End(session, commit);
+            session.PendingInserts = null;
+            session.StorageTransactionOpen = false;
+            session.ActiveTransactionId = null;
+            return;
+        }
+
         var gate = session.DatabaseInstance.TransactionGate;
 
         // Issue #613: a buffered-but-not-yet-materialised transaction is flushed before commit.
@@ -502,7 +525,24 @@ public sealed class DatabaseService(
 
         var transactionGate = session.DatabaseInstance.TransactionGate;
         var gateEntered = false;
-        if (!transactionGate.IsOwner(session.SessionId))
+        IDisposable? mvccContextScope = null;
+        SharpCoreDB.Storage.Mvcc.IMvccSnapshot? mvccSnapshot = null;
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            // Requirement R-CW: a read runs inside the session's own transaction when it has one (read-your-writes),
+            // otherwise at a pinned snapshot of the committed state — it never waits for another session's open
+            // writer (R2) and never enters the single-writer gate.
+            if (session.MvccTransaction is { } mvccTransaction)
+            {
+                mvccContextScope = SharpCoreDB.Storage.Mvcc.MvccContext.Use(mvccTransaction);
+            }
+            else
+            {
+                mvccSnapshot = session.DatabaseInstance.MvccStore!.AcquireSnapshot();
+                mvccContextScope = SharpCoreDB.Storage.Mvcc.MvccContext.Use(mvccSnapshot);
+            }
+        }
+        else if (!transactionGate.IsOwner(session.SessionId))
         {
             if (!await transactionGate.EnterAsync(TransactionGateTimeout, context.CancellationToken).ConfigureAwait(false))
             {
@@ -683,6 +723,9 @@ public sealed class DatabaseService(
         }
         finally
         {
+            mvccContextScope?.Dispose();
+            mvccSnapshot?.Dispose();
+
             if (gateEntered)
             {
                 transactionGate.Exit();
@@ -909,6 +952,13 @@ public sealed class DatabaseService(
         session.ActiveTransactionId = transactionId;
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;
+
+        if (session.DatabaseInstance.IsMultiWriter)
+        {
+            // Requirement R-CW: the transaction is the session's own handle on the MVCC store from the start — its
+            // snapshot is the committed watermark of this moment, and two sessions may begin at once.
+            Transactions.MvccSessionTransactions.Begin(session);
+        }
 
         _logger.LogDebug("Transaction {TransactionId} begun for session {SessionId}", transactionId, session.SessionId);
 
