@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Services;
+using SharpCoreDB.Storage.Mvcc;
 
 namespace SharpCoreDB.Data.Provider;
 
@@ -113,6 +114,111 @@ public sealed class SharpCoreDBConnection : DbConnection
     /// Gets the underlying SharpCoreDB database instance.
     /// </summary>
     public IDatabase? DbInstance => _database;
+
+    /// <summary>
+    /// The multi-writer transaction this connection opened itself (issue #927). A multi-writer database runs each
+    /// transaction on its MVCC store; the connection owns the handle, so a second connection never joins it, and every
+    /// command on this connection runs inside <see cref="EnterMvccScope"/>.
+    /// </summary>
+    internal IMvccTransaction? MvccTransaction { get; set; }
+
+    /// <summary>Gets a value indicating whether the open database is a multi-writer one.</summary>
+    internal bool IsMultiWriterDatabase =>
+        _database is IMultiWriterDatabase { ConcurrencyMode: ConcurrencyMode.MultiWriter };
+
+    /// <summary>The open database's MVCC store, when it is a multi-writer database.</summary>
+    internal IMvccStore? MvccStore => (_database as IMultiWriterDatabase)?.MvccStore;
+
+    /// <summary>
+    /// The ambient MVCC scope a command on this connection must run in, or <see langword="null"/> when the connection
+    /// has no multi-writer transaction open.
+    /// </summary>
+    /// <returns>The scope, or <see langword="null"/>.</returns>
+    internal IDisposable? EnterMvccScope() => MvccTransaction is { } transaction ? MvccContext.Use(transaction) : null;
+
+    /// <summary>
+    /// Runs a <c>BEGIN</c> / <c>COMMIT</c> / <c>ROLLBACK</c> statement against the connection's own multi-writer
+    /// transaction (issue #927) instead of the engine's single-writer batch-update path, which touched no
+    /// <see cref="MvccTable"/> and silently undid nothing.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="affected">The affected-row count to report (0).</param>
+    /// <returns><see langword="true"/> when the statement was a transaction statement and has been executed here.</returns>
+    internal bool TryHandleMvccTransactionStatement(string sql, out int affected)
+    {
+        affected = 0;
+        if (!IsMultiWriterDatabase)
+        {
+            return false;
+        }
+
+        switch (SqlTransactionStatement.Classify(sql))
+        {
+            case SqlTransactionStatement.TransactionStatementKind.Begin:
+                if (MvccTransaction is not null)
+                {
+                    throw new InvalidOperationException("A transaction is already active on this connection.");
+                }
+
+                MvccTransaction = MvccStore!.Begin();
+                return true;
+
+            case SqlTransactionStatement.TransactionStatementKind.Commit:
+                EndMvccTransaction(commit: true);
+                return true;
+
+            case SqlTransactionStatement.TransactionStatementKind.Rollback:
+                EndMvccTransaction(commit: false);
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Ends the connection's multi-writer transaction: commits it, or rolls it back. A commit that fails is rolled
+    /// back before the failure is reported, and the handle is always released.
+    /// </summary>
+    /// <param name="commit">Whether to commit (<see langword="true"/>) or roll back.</param>
+    internal void EndMvccTransaction(bool commit)
+    {
+        if (MvccTransaction is not { } transaction)
+        {
+            throw new InvalidOperationException(
+                commit ? "No transaction is active on this connection to commit." : "No transaction is active on this connection to roll back.");
+        }
+
+        MvccTransaction = null;
+        try
+        {
+            if (commit)
+            {
+                transaction.Commit();
+            }
+            else
+            {
+                transaction.Rollback();
+            }
+        }
+        catch when (commit)
+        {
+            try
+            {
+                transaction.Rollback();
+            }
+            catch (Exception)
+            {
+                // The commit's failure is the one reported; a failed rollback must not replace it.
+            }
+
+            throw;
+        }
+        finally
+        {
+            transaction.Dispose();
+        }
+    }
 
     /// <summary>
     /// Gets how this connection opens the database (requirement R-CW): <see cref="ConcurrencyMode.SingleWriter"/>
@@ -317,6 +423,20 @@ public sealed class SharpCoreDBConnection : DbConnection
 
         try
         {
+            // A connection that goes away without committing rolls its multi-writer transaction back (issue #927), so
+            // no version or row claim of an abandoned transaction is left behind.
+            if (MvccTransaction is not null)
+            {
+                try
+                {
+                    EndMvccTransaction(commit: false);
+                }
+                catch (Exception)
+                {
+                    MvccTransaction = null;
+                }
+            }
+
             // Release the instance this connection holds: a read-only one owns its instance and disposes it here, so the
             // next open reads the data as it is then; a read-write one returns to the pool.
             if (_ownedServices is not null)

@@ -107,6 +107,38 @@ internal static class SqlTransactionStatement
         }
     }
 
+    /// <summary>Which plain transaction statement a piece of SQL is, for a host that runs the transaction itself.</summary>
+    internal enum TransactionStatementKind
+    {
+        None,
+        Begin,
+        Commit,
+        Rollback,
+    }
+
+    /// <summary>
+    /// Classifies <paramref name="sql"/> as a plain <c>BEGIN</c> / <c>COMMIT</c> / <c>ROLLBACK</c> or not. The ADO.NET
+    /// and EF Core connections use it to open a multi-writer transaction on the connection's own MVCC handle (issue
+    /// #927) instead of delegating to <see cref="TryExecute"/>, which drives the single-writer batch update.
+    /// </summary>
+    /// <param name="sql">The statement.</param>
+    /// <returns>The kind.</returns>
+    internal static TransactionStatementKind Classify(string sql)
+    {
+        if (!StartsWithTransactionKeyword(sql) || !TryReadCommand(sql, out var command, out _))
+        {
+            return TransactionStatementKind.None;
+        }
+
+        return command switch
+        {
+            Command.Begin => TransactionStatementKind.Begin,
+            Command.Commit => TransactionStatementKind.Commit,
+            Command.Rollback => TransactionStatementKind.Rollback,
+            _ => TransactionStatementKind.None,
+        };
+    }
+
     private static bool StartsWithTransactionKeyword(string sql)
     {
         var span = sql.AsSpan().TrimStart();

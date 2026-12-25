@@ -75,6 +75,15 @@ public class SharpCoreDBCommand : DbCommand
         // the engine keeps the affected-row count under, so SELECT CHANGES() answers it on any thread.
         using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
 
+        // Issue #927/#929: BEGIN / COMMIT / ROLLBACK on a multi-writer connection run on the connection's own MVCC
+        // transaction — not on the single-writer batch-update path, which touched no MvccTable.
+        if (_connection.TryHandleMvccTransactionStatement(_commandText, out var transactionRows))
+        {
+            return transactionRows;
+        }
+
+        using var mvccScope = _connection.EnterMvccScope();
+
         var parameters = BuildParameterDictionary();
 
         var rewritten = RewriteAliasQualifiedSql(_commandText);
@@ -129,6 +138,7 @@ public class SharpCoreDBCommand : DbCommand
 
         // issue #923 (follow-up): the connection is the token the engine keeps the affected-row count under.
         using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
+        using var mvccScope = _connection.EnterMvccScope();   // issue #927/#929: reads join the connection's MVCC transaction
 
         var parameters = BuildParameterDictionary();
 
@@ -614,6 +624,15 @@ public class SharpCoreDBCommand : DbCommand
 
         // issue #923 (follow-up): the connection is the token the engine keeps the affected-row count under.
         using var connectionScope = SharpCoreDB.Services.SqlConnectionScope.Begin(_connection);
+
+        // Issue #927/#929: BEGIN / COMMIT / ROLLBACK on a multi-writer connection run on the connection's own MVCC
+        // transaction — not on the single-writer batch-update path, which touched no MvccTable.
+        if (_connection.TryHandleMvccTransactionStatement(_commandText, out var transactionRows))
+        {
+            return transactionRows;
+        }
+
+        using var mvccScope = _connection.EnterMvccScope();
 
         var parameters = BuildParameterDictionary();
 

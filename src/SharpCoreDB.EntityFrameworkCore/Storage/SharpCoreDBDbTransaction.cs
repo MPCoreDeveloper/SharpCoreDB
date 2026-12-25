@@ -14,6 +14,7 @@ public class SharpCoreDBDbTransaction : DbTransaction
     private readonly IsolationLevel _isolationLevel;
     private bool _completed;
     private bool _disposed;
+    private readonly bool _isMvcc;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SharpCoreDBDbTransaction"/> class.
@@ -24,6 +25,21 @@ public class SharpCoreDBDbTransaction : DbTransaction
         ArgumentNullException.ThrowIfNull(connection);
         _connection = connection;
         _isolationLevel = isolationLevel;
+
+        // Issue #927/#929: on a multi-writer database the transaction lives on the MVCC store, owned by this connection.
+        // The single-writer batch update below touches only `Table` instances — an MvccTable is not one — so it left
+        // every statement in the transaction autocommitted and the rollback a silent no-op.
+        if (_connection.IsMultiWriterDatabase)
+        {
+            if (_connection.MvccTransaction is not null)
+            {
+                throw new InvalidOperationException("A transaction is already active on this connection.");
+            }
+
+            _connection.MvccTransaction = _connection.MvccStore!.Begin();
+            _isMvcc = true;
+            return;
+        }
 
         // Use IDatabase.BeginBatchUpdate() which works for both Database and SingleFileDatabase
         var db = _connection.DbInstance;
@@ -47,6 +63,12 @@ public class SharpCoreDBDbTransaction : DbTransaction
 
         _completed = true;
 
+        if (_isMvcc)
+        {
+            _connection.EndMvccTransaction(commit: true);
+            return;
+        }
+
         var db = _connection.DbInstance;
         if (db is not null && db.IsBatchUpdateActive)
         {
@@ -63,6 +85,12 @@ public class SharpCoreDBDbTransaction : DbTransaction
             return;
 
         _completed = true;
+
+        if (_isMvcc)
+        {
+            _connection.EndMvccTransaction(commit: false);
+            return;
+        }
 
         var db = _connection.DbInstance;
         if (db is not null && db.IsBatchUpdateActive)

@@ -179,6 +179,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: statements join the open MVCC transaction
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -275,6 +276,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: statements join the open MVCC transaction
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -373,6 +375,7 @@ public partial class Database
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: statements join the open MVCC transaction
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -458,6 +461,7 @@ public partial class Database
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(parameters);
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: statements join the open MVCC transaction
 
         if (SharpCoreDB.Services.DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql && TsqlBatchSplitter.TrySplit(sql, out var batches))
         {
@@ -562,6 +566,7 @@ public partial class Database
         }
 
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: reads join the open MVCC transaction (read-your-writes)
 
         // ✅ FIX (Known Issue 4): Flush pending BATCH (ITable bulk/transaction) writes before
         // executing the query so they are visible without an explicit database.Flush().
@@ -597,6 +602,7 @@ public partial class Database
         }
 
         CountStatement(sql);
+        using var mvccScope = EnterMvccBatchScope();   // issue #927: reads join the open MVCC transaction (read-your-writes)
 
         // ✅ FIX (Known Issue 4): Flush pending BATCH writes so they are visible without an
         // explicit database.Flush() (see the parameterless overload for the _metadataDirty note).
@@ -618,6 +624,7 @@ public partial class Database
     /// <returns>The query results.</returns>
     public List<Dictionary<string, object>> ExecuteCompiled(CompiledQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
+        using var mvccScope = EnterMvccBatchScope();   // issue #927
         var cached = new CachedQueryPlan(plan.Sql, SqlLiteralScanner.SplitStatement(plan.Sql));
         var sqlParser = GetSharedSqlParser();
         return sqlParser.ExecuteQuery(cached, parameters);

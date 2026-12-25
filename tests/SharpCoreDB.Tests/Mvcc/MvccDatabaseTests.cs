@@ -422,4 +422,27 @@ public sealed class MvccDatabaseTests : IDisposable
         using var reopened = Open(mode: ConcurrencyMode.SingleWriter);
         Assert.Equal("kept", Convert.ToString(reopened.ExecuteQuery("SELECT v FROM items WHERE id = 1")[0]["v"]));
     }
+
+    [Fact]
+    public void AMultiWriterOpen_OfASingleWriterDirectory_IsRefused_AndLeavesTheDatabaseIntact()
+    {
+        // Issue #926: the guard ran one way only. Opening an existing single-writer directory as MultiWriter showed it
+        // empty and — on dispose — rewrote the descriptors without their data file (an MvccTable descriptor carries
+        // none), so the database no longer opened as SingleWriter either. The refusal now comes before the marker and
+        // before Load/SaveMetadata, and the directory is untouched.
+        using (var single = Open(mode: ConcurrencyMode.SingleWriter))
+        {
+            single.ExecuteSQL("CREATE TABLE acc (id INTEGER PRIMARY KEY, n INTEGER)");
+            single.ExecuteSQL("INSERT INTO acc (id, n) VALUES (1, 100)");
+        }
+
+        var refused = Assert.Throws<InvalidOperationException>(() => Open(mode: ConcurrencyMode.MultiWriter));
+        Assert.Contains("MultiWriter", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("acc.dat", refused.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Nothing was written: no marker, and the single-writer database still opens with its row.
+        Assert.False(File.Exists(Path.Combine(_dbPath, Database.MvccLayoutMarkerFileName)));
+        using var reopened = Open(mode: ConcurrencyMode.SingleWriter);
+        Assert.Equal(100, Convert.ToInt64(reopened.ExecuteQuery("SELECT n FROM acc WHERE id = 1")[0]["n"]));
+    }
 }

@@ -76,6 +76,11 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         if (_connection.DbConnection is not SharpCoreDBConnection conn || conn.DbInstance is null)
             return;
 
+        // Issue #927/#929: a SaveChanges inside a multi-writer transaction must run in the connection's MVCC scope —
+        // this path writes straight through DbInstance.ExecuteSQL and bypasses SharpCoreDBCommand (no scope, so the
+        // INSERT autocommitted and the transaction's rollback undid nothing).
+        using var mvccScope = conn.EnterMvccScope();
+
         var tableName = entry.EntityType.GetTableName() ?? entry.EntityType.ClrType.Name;
         var state = entry.EntityState;
 

@@ -80,6 +80,15 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BeginBatchUpdate()
     {
+        // Issue #927: on a multi-writer database the transaction lives on the MVCC store, not on the single-writer
+        // batch-update path below — that path only touches `Table` instances and an `MvccTable` is not one, so every
+        // statement in the transaction would autocommit and a rollback would silently undo nothing.
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            BeginMvccBatchUpdate();
+            return;
+        }
+
         lock (_walLock)
         {
             if (_batchUpdateActive)
@@ -110,6 +119,12 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BeginStorageTransactionOnly()
     {
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            BeginMvccBatchUpdate();   // issue #927: same transaction seam as BeginBatchUpdate on a multi-writer database
+            return;
+        }
+
         lock (_walLock)
         {
             if (_batchUpdateActive)
@@ -130,6 +145,16 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void CommitStorageTransaction()
     {
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            if (_mvccBatchTransaction is not null)
+            {
+                EndMvccBatchUpdate();
+            }
+
+            return;
+        }
+
         lock (_walLock)
         {
             if (!_batchUpdateActive)
@@ -147,6 +172,16 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RollbackStorageTransaction()
     {
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            if (_mvccBatchTransaction is not null)
+            {
+                CancelMvccBatchUpdate();
+            }
+
+            return;
+        }
+
         lock (_walLock)
         {
             if (!_batchUpdateActive)
@@ -233,6 +268,12 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void EndBatchUpdate()
     {
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            EndMvccBatchUpdate();   // issue #927: commit the MVCC transaction
+            return;
+        }
+
         lock (_walLock)
         {
             if (!_batchUpdateActive)
@@ -286,6 +327,12 @@ public partial class Database
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void CancelBatchUpdate()
     {
+        if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            CancelMvccBatchUpdate();   // issue #927: roll the MVCC transaction back — this is the ROLLBACK that used to do nothing
+            return;
+        }
+
         lock (_walLock)
         {
             if (!_batchUpdateActive)
@@ -333,7 +380,7 @@ public partial class Database
     public bool IsBatchUpdateActive
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _batchUpdateActive;
+        get => _batchUpdateActive || _mvccBatchTransaction is not null;
     }
 
     /// <summary>

@@ -135,6 +135,15 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+
+            // Issue #927: BEGIN / COMMIT / ROLLBACK on a multi-writer connection run on the connection's own MVCC
+            // transaction — not on the single-writer batch-update path, which touched no MvccTable.
+            if (Connection.TryHandleMvccTransactionStatement(CommandText, out var transactionRows))
+            {
+                return transactionRows;
+            }
+
+            using var mvccScope = Connection.EnterMvccScope();
             var parameters = BuildParameterDictionary();
 
             if (parameters.Count > 0)
@@ -179,6 +188,7 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+            using var mvccScope = Connection.EnterMvccScope();   // issue #927: reads join the connection's MVCC transaction
             var parameters = BuildParameterDictionary();
 
             List<Dictionary<string, object>> results;
@@ -240,6 +250,7 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+            using var mvccScope = Connection.EnterMvccScope();   // issue #927: reads join the connection's MVCC transaction
             var parameters = BuildParameterDictionary();
 
             List<Dictionary<string, object>> results;
@@ -274,6 +285,15 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+
+            // Issue #927: BEGIN / COMMIT / ROLLBACK on a multi-writer connection run on the connection's own MVCC
+            // transaction — not on the single-writer batch-update path, which touched no MvccTable.
+            if (Connection.TryHandleMvccTransactionStatement(CommandText, out var transactionRows))
+            {
+                return transactionRows;
+            }
+
+            using var mvccScope = Connection.EnterMvccScope();
             var parameters = BuildParameterDictionary();
 
             if (parameters.Count > 0)
@@ -309,6 +329,7 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+            using var mvccScope = Connection.EnterMvccScope();   // issue #927: reads join the connection's MVCC transaction
             var parameters = BuildParameterDictionary();
 
             // ExecuteQuery doesn't have async version, so use Task.Run
@@ -346,6 +367,7 @@ public sealed class SharpCoreDBCommand : DbCommand
         try
         {
             var db = Connection.DbInstance;
+            using var mvccScope = Connection.EnterMvccScope();   // issue #927: reads join the connection's MVCC transaction
             var parameters = BuildParameterDictionary();
 
             // ExecuteQuery doesn't have async version, so use Task.Run

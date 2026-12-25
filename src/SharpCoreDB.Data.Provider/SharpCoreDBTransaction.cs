@@ -13,12 +13,29 @@ public sealed class SharpCoreDBTransaction : DbTransaction
     private readonly SharpCoreDBConnection _connection;
     private readonly IsolationLevel _isolationLevel;
     private bool _isCompleted;
+    private readonly bool _isMvcc;
 
     internal SharpCoreDBTransaction(SharpCoreDBConnection connection, IsolationLevel isolationLevel)
     {
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
         _isolationLevel = isolationLevel;
         _isCompleted = false;
+
+        // Issue #927: on a multi-writer database the transaction lives on the MVCC store and this connection owns the
+        // handle, so a second connection never joins it. The single-writer batch update below only touches `Table`
+        // instances — an MvccTable is not one — so it used to leave every statement autocommitted and the rollback a
+        // silent no-op.
+        if (_connection.IsMultiWriterDatabase)
+        {
+            if (_connection.MvccTransaction is not null)
+            {
+                throw new InvalidOperationException("A transaction is already active on this connection.");
+            }
+
+            _connection.MvccTransaction = _connection.MvccStore!.Begin();
+            _isMvcc = true;
+            return;
+        }
 
         // Begin batch update for transaction
         _connection.DbInstance?.BeginBatchUpdate();
@@ -47,7 +64,15 @@ public sealed class SharpCoreDBTransaction : DbTransaction
 
         try
         {
-            _connection.DbInstance?.EndBatchUpdate();
+            if (_isMvcc)
+            {
+                _connection.EndMvccTransaction(commit: true);
+            }
+            else
+            {
+                _connection.DbInstance?.EndBatchUpdate();
+            }
+
             _isCompleted = true;
         }
         catch (Exception ex)
@@ -69,7 +94,15 @@ public sealed class SharpCoreDBTransaction : DbTransaction
 
         try
         {
-            _connection.DbInstance?.CancelBatchUpdate();
+            if (_isMvcc)
+            {
+                _connection.EndMvccTransaction(commit: false);
+            }
+            else
+            {
+                _connection.DbInstance?.CancelBatchUpdate();
+            }
+
             _isCompleted = true;
         }
         catch (Exception ex)

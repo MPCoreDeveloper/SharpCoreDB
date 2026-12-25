@@ -5,6 +5,8 @@
 
 namespace SharpCoreDB;
 
+using System.Diagnostics.CodeAnalysis;
+using SharpCoreDB.Constants;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Storage;
@@ -35,6 +37,13 @@ public partial class Database
     private IMvccStore? _mvccStore;
 
     /// <summary>
+    /// The embedded transaction on the MVCC store that <see cref="BeginBatchUpdate"/> opened (issue #927). Null when
+    /// no transaction is open; <see cref="EnterMvccBatchScope"/> puts the store's ambient <see cref="MvccContext"/>
+    /// around every statement this database executes while it is set.
+    /// </summary>
+    private IMvccTransaction? _mvccBatchTransaction;
+
+    /// <summary>
     /// Records a multi-writer database's layout in its directory, and refuses to open one as SingleWriter (requirement
     /// R-CW, phase 4 readiness — <c>docs/storage/MVCC_ENGINE_DESIGN.md</c> §6 "Phase 4 readiness").
     /// <para>
@@ -42,6 +51,12 @@ public partial class Database
     /// multi-writer table has no record file, so a build (or a config) that opens the directory as SingleWriter would
     /// load the table descriptors, find no rows, and report an empty database. The marker — and the store's log beside
     /// it, for a directory that predates the marker — turns that silent "no data" into a refusal that names the mode.
+    /// </para>
+    /// <para>
+    /// Issue #926: the protection runs the other way too. A directory that already holds single-writer table data is
+    /// refused as MultiWriter <em>before</em> the marker is written and before <c>Load</c>/<c>SaveMetadata</c> replace
+    /// the single-writer descriptors with multi-writer ones (which carry no data file). Without it, one open as
+    /// MultiWriter read an empty database and left the record file on disk with nothing naming it any more.
     /// </para>
     /// </summary>
     private void EnsureConcurrencyLayout()
@@ -54,6 +69,18 @@ public partial class Database
         var marker = Path.Combine(_dbPath, MvccLayoutMarkerFileName);
         if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
         {
+            if (!DatabaseFileLock.LockFileExists(marker) &&
+                !DatabaseFileLock.LockFileExists(Path.Combine(_dbPath, MvccLogFileName)) &&
+                FindSingleWriterDataFile() is { } dataFile)
+            {
+                throw new InvalidOperationException(
+                    $"The database at '{_dbPath}' holds single-writer table data ('{dataFile}'). It cannot be opened as " +
+                    "ConcurrencyMode.MultiWriter: a multi-writer database keeps its rows in the MVCC store and has no " +
+                    "record files, so this open would report an empty database and rewrite the table descriptors " +
+                    "without their data file. Open it with DatabaseConfig.ConcurrencyMode = ConcurrencyMode.SingleWriter; " +
+                    "converting an existing database to MultiWriter is not supported yet (issue #926).");
+            }
+
             if (!isReadOnly && !DatabaseFileLock.LockFileExists(marker))
             {
                 File.WriteAllText(marker, MvccLayoutMarkerText);
@@ -70,6 +97,41 @@ public partial class Database
                 "DatabaseConfig.ConcurrencyMode = ConcurrencyMode.MultiWriter; opened as SingleWriter it would read " +
                 "an empty database.");
         }
+    }
+
+    /// <summary>
+    /// The first file in the database directory that only a single-writer database has — a table's record file
+    /// (<c>&lt;table&gt;.dat</c>, other than <c>meta.dat</c>), a page-based table's <c>.pages</c> file or its overflow
+    /// <c>.ovf</c> — or <see langword="null"/> when there is none (a new directory, or a multi-writer one).
+    /// </summary>
+    /// <returns>The file name, or <see langword="null"/>.</returns>
+    [SuppressMessage("Security", "S6549", Justification = "The database directory is the user-configured storage root; the probe only enumerates fixed extensions inside it.")]
+    private string? FindSingleWriterDataFile()
+    {
+        if (!Directory.Exists(_dbPath))
+        {
+            return null;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(_dbPath))
+        {
+            var name = Path.GetFileName(file);
+            if (name.Equals(PersistenceConstants.MetaFileName, StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(MvccLayoutMarkerFileName, StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(MvccLogFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (name.EndsWith(PersistenceConstants.TableFileExtension, StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".pages", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
+            {
+                return name;
+            }
+        }
+
+        return null;
     }
 
     /// <inheritdoc />
@@ -152,6 +214,98 @@ public partial class Database
         }
 
         return padded;
+    }
+
+    /// <summary>Gets a value indicating whether an embedded transaction on the MVCC store is open (issue #927).</summary>
+    internal bool HasMvccBatchTransaction => _mvccBatchTransaction is not null;
+
+    /// <summary>
+    /// The ambient scope a statement must run in while an embedded MVCC transaction is open: the transaction
+    /// <see cref="BeginBatchUpdate"/> started on the store. <see langword="null"/> when no transaction is open (or on a
+    /// single-writer database), so the common path pays a field read and nothing else.
+    /// </summary>
+    /// <returns>The scope, or <see langword="null"/>.</returns>
+    internal IDisposable? EnterMvccBatchScope() => _mvccBatchTransaction is { } transaction ? MvccContext.Use(transaction) : null;
+
+    /// <summary>
+    /// Starts the embedded transaction on the MVCC store (<c>BEGIN</c> / <c>BeginTransaction()</c> /
+    /// <c>BeginBatchUpdate()</c> on a multi-writer database, issue #927). Each statement executed through this database
+    /// runs inside the transaction's <see cref="MvccContext"/> until <see cref="EndBatchUpdate"/> or
+    /// <see cref="CancelBatchUpdate"/> ends it.
+    /// </summary>
+    private void BeginMvccBatchUpdate()
+    {
+        lock (_walLock)
+        {
+            if (_mvccBatchTransaction is not null)
+            {
+                throw new InvalidOperationException("Batch update already active. Call EndBatchUpdate() first.");
+            }
+
+            if (isReadOnly)
+            {
+                throw new ReadOnlyDatabaseException("Cannot begin batch update in readonly mode");
+            }
+
+            _mvccBatchTransaction = MvccStore.Begin();
+        }
+    }
+
+    /// <summary>
+    /// Commits the embedded MVCC transaction. A commit that fails is rolled back before the failure is reported, and a
+    /// transaction that never commits leaves nothing visible after a reopen (the store's own log recovery, #928).
+    /// </summary>
+    private void EndMvccBatchUpdate()
+    {
+        IMvccTransaction transaction;
+        lock (_walLock)
+        {
+            transaction = _mvccBatchTransaction
+                ?? throw new InvalidOperationException("No batch update active. Call BeginBatchUpdate() first.");
+            _mvccBatchTransaction = null;
+        }
+
+        try
+        {
+            transaction.Commit();
+        }
+        catch
+        {
+            try
+            {
+                transaction.Rollback();
+            }
+            catch (Exception)
+            {
+                // The commit's failure is the one reported; a failed rollback must not replace it.
+            }
+
+            throw;
+        }
+        finally
+        {
+            transaction.Dispose();
+        }
+    }
+
+    /// <summary>Rolls the embedded MVCC transaction back: its versions are dropped and its row claims released.</summary>
+    private void CancelMvccBatchUpdate()
+    {
+        IMvccTransaction transaction;
+        lock (_walLock)
+        {
+            transaction = _mvccBatchTransaction ?? throw new InvalidOperationException("No batch update active.");
+            _mvccBatchTransaction = null;
+        }
+
+        try
+        {
+            transaction.Rollback();
+        }
+        finally
+        {
+            transaction.Dispose();
+        }
     }
 
     /// <summary>Disposes the MVCC store, if this database opened one.</summary>
