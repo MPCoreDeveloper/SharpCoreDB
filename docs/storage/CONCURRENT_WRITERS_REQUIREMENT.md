@@ -1,7 +1,12 @@
 # Requirement R-CW — concurrent write transactions on one database
 
-**Status:** requirement, open. The problem below is reproducible today; its acceptance tests are in the repository
-and red until the requirement is met.
+**Status:** met (opt-in), issue open until the work ships in a release. R0–R6 are green on the MVCC engine: a database
+opened with `ConcurrencyMode.MultiWriter` keeps its tables on the `MvccStore` log, a session's transaction is its own
+`IMvccTransaction`, two writers on different rows both commit, a reader never waits for a writer, a conflict is the
+contested row (gRPC `Aborted` / SQLSTATE `40001`), every acknowledged commit survives kill -9, and `FOR UPDATE` locks
+rows. `MultiWriter` is **opt-in per database** today; making it the default for new databases (phase 4) is held back by
+the feature gaps listed in [`MVCC_ENGINE_DESIGN.md`](MVCC_ENGINE_DESIGN.md) §6 ("Phase 4 readiness"). The problem
+description and the red run below are the record of the state before the fix.
 
 **Applies to:** the storage/transaction engine and everything above it (server, every protocol, embedded). For what is
 built today see [`../server/PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md).
