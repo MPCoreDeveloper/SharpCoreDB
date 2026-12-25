@@ -146,6 +146,7 @@ public sealed class DatabaseService(
         if (session.DatabaseInstance.IsMultiWriter)
         {
             Transactions.MvccSessionTransactions.End(session, commit);
+            session.DatabaseInstance.RowLocks.ReleaseSession(session.SessionId);
             session.PendingInserts = null;
             session.StorageTransactionOpen = false;
             session.ActiveTransactionId = null;

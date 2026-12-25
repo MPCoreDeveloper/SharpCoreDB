@@ -341,6 +341,28 @@ works. Measured: **941 acknowledged commits across two kill points, all present 
 directory holds `meta.dat` (the schema descriptor) and `mvcc.log` (the store, recovered from its log; a torn tail is cut
 off at the last good record and an uncommitted transaction is ignored).
 
+### Phase 3, slice 4 — R6: row locks on the store (done)
+
+`SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks **rows**, not the database, on a multi-writer database:
+
+| Piece | What it does |
+|---|---|
+| `RowLockRegistry` (per hosted database, `DatabaseInstance.RowLocks`) | the row locks: a claim is a `(table, key)` → session; `TryClaim` (no wait), `WaitAsync` (bounded by the gate's timeout), `ReleaseSession`. One lock manager for the rows of the database, never one lock for the database |
+| `BinaryProtocolHandler.ApplyRowLocksAsync` | after a statement whose locking clause was rewritten (`PgWireSql.RewriteWithOutcome`), the selected rows are claimed for the session: `SKIP LOCKED` leaves the rows another session holds out of the result, `NOWAIT` answers SQLSTATE `55P03`, plain `FOR UPDATE` waits (the gate's timeout) and then answers `55P03`; the key is the row's primary-key value in invariant text (from `ITable.PrimaryKeyIndex`) |
+| the notice | none on a multi-writer database — the clause is applied, not dropped (`PgWireLockingNoticeAsync` still sends the issue #912 notice on the single-writer engine, where the statement runs under the gate) |
+| when the locks end | with the transaction (`PgWireTransaction.EndAsync`, `DatabaseService.EndTransactionAsync`) or with the session (`SessionManager.RemoveSessionAsync`); in autocommit the claim is checked but not remembered, because the transaction is the statement |
+| advisory locks | unchanged — their own registry beside the row locks and the gate on either engine; pinned beside an open write transaction |
+
+Pinned by `PgWireMvccRowLockTests` (4, Npgsql loopback on a multi-writer fixture): two workers claim different rows with
+`SKIP LOCKED` (worker one holds row 1, worker two is handed row 2, a second ask for row 1 is empty) and the lock ends
+with the commit (row 1 free again); `NOWAIT` on a row another session holds answers SQLSTATE `55P03`; plain `FOR UPDATE`
+on a different row does not wait for the other open transaction; and `pg_try_advisory_xact_lock` answers beside an open
+write transaction.
+
+With R0–R6 met, the requirement's functional surface is complete; what remains is the rest of phase 2b-2 (the shared
+predicate evaluator, WAL txid/LSN through `GroupCommitWAL`, versioned secondary indexes, a durable `DROP TABLE`, the
+reopen matrix) and phase 4 (opt-in then default `MultiWriter` per database).
+
 ## 6. How it would land (phases, no dates)
 
 | Phase | Work | Gate |
@@ -349,7 +371,7 @@ off at the last good record and an uncommitted transaction is ignored).
 | 2a — **done** | `MvccStore`: log-structured version records on disk, commit records + fsync, version-aware index, RW locks, length+checksum torn-tail recovery, checkpoint | 18 green `MvccStoreTests`; `internal` in `src/`, not wired |
 | 2b-1 — **done** | snapshots in sessions: `AcquireSnapshot`/`MvccSnapshotLease`, `OldestActiveSnapshot`, `Purge()`, a checkpoint with snapshots open (log record types 3/4) | 21 green `MvccStoreTests` (4 new) |
 | 2b-2 — in progress (slices 1–3 **done**) | slice 1: `MvccTable : ITable` on the store, ambient scope, `Scan`/`ScanAt`. Slice 2: the public engine contracts `IMvccStore`/`IMvccTransaction`/`IMvccSnapshot` (+ `MvccRow`, `MvccWriteConflictException`, `MvccContext`, `AddMvccStore` DI). Slice 3: the `Database` seam — `ConcurrencyMode.MultiWriter`, `IMultiWriterDatabase`, `MvccTableFactory`, `MvccTable.ApplySchema`, metadata persist/reopen on the store. Remaining: the engine's predicate evaluator shared with the table (a schema-only `Table` is the evaluator today), WAL with txid/LSN through `GroupCommitWAL`, versioned secondary indexes | slice 1: 12 `MvccTableTests`; slice 2: `MvccStoreTests` 23 + `MvccTableTests` 13; slice 3: 10 `MvccDatabaseTests` (46 MVCC tests); remaining: reopen round-trip matrix + the #913 harness on the new mode |
-| 3 — server (slices 1–3 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions` (`Begin`/`WriteAsync`/`ReadAsync`/`Run`/`End`), hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Slice 2: the conflict is a retryable answer (gRPC `Aborted`, SQLSTATE `40001` on the wire), R4 is in the acceptance file, the pg-wire path is pinned by `PgWireMvccTransactionsTests`. Slice 3: R5 — the #913 kill-9 harness on the multi-writer database (941 acknowledged commits across two kill points, all present after the restarts). Remaining: R6 (pg-wire row locks `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`, advisory locks on the store) | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` R0–R3; slice 2: R4 + 2 `PgWireMvccTransactionsTests`; slice 3: `DurabilityKill9Tests.FullSync_MultiWriter_…` (Manual); server suite 961/961 |
+| 3 — server (slices 1–4 **done**) | slice 1: the server hosts a multi-writer database — `DatabaseInstanceConfiguration.ConcurrencyMode`, `DatabaseInstance.IsMultiWriter`/`MvccStore`, `ClientSession.MvccTransaction`, `MvccSessionTransactions`, hooks in `DatabaseService`, `PgWireTransaction`, `SessionManager`; the acceptance fixture moved to `MultiWriter` and the `Category=Manual` trait came off. Slice 2: the conflict is a retryable answer (gRPC `Aborted`, SQLSTATE `40001`), R4 in the acceptance file, the pg-wire path pinned. Slice 3: R5 — the #913 kill-9 harness on the multi-writer database. Slice 4: R6 — row locks on the store (`RowLockRegistry`: `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED`, released with the transaction or the session) and advisory locks pinned beside an open write transaction | slice 1: 4 `MvccServerTransactionsTests` + `ConcurrentWriterRequirementTests` R0–R3; slice 2: R4 + 2 `PgWireMvccTransactionsTests`; slice 3: `DurabilityKill9Tests.FullSync_MultiWriter_…` (Manual); slice 4: 4 `PgWireMvccRowLockTests` |
 | 4 — default | opt-in `ConcurrencyMode = MultiWriter` per database, then default for new databases; single-writer stays a mode | write-path gate, format compatibility, docs |
 
 ## 7. References

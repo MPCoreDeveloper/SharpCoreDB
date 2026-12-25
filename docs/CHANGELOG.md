@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MVCC phase 3, slice 4 — R6: `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows, not the database, on a
+  multi-writer database (requirement R-CW, issue #917).** The rows a locking statement selected are claimed for the
+  session in the hosted database's `RowLockRegistry` (`DatabaseInstance.RowLocks`): `SKIP LOCKED` leaves the rows
+  another session holds out of the result, `NOWAIT` answers SQLSTATE `55P03`, a plain `FOR UPDATE` waits for the holder
+  (the gate's timeout) and then answers `55P03`; the key is the row's primary-key value. The locks end with the
+  transaction (`PgWireTransaction.EndAsync`, `DatabaseService.EndTransactionAsync`), with the session
+  (`SessionManager.RemoveSessionAsync`), or — in autocommit — with the statement. On a multi-writer database no
+  "row-locking clause dropped" notice is sent (the clause is applied, not dropped); the single-writer engine keeps its
+  issue #912 notice and the gate. The advisory locks are unchanged and pinned beside an open write transaction. Pinned
+  by `PgWireMvccRowLockTests` (4, Npgsql loopback on a multi-writer fixture): two workers claim different rows with
+  `SKIP LOCKED` and the lock ends with the commit; `NOWAIT` on a held row answers `55P03`; plain `FOR UPDATE` on
+  another row does not wait for the other open transaction; `pg_try_advisory_xact_lock` answers beside an open write
+  transaction. With R0–R6 met, the requirement's functional surface is complete.
 - **MVCC phase 3, slice 3 — R5: the kill-9 / restart durability harness on a multi-writer database (requirement R-CW,
   issue #917; #913 harness).** `DurabilityKill9Tests` gains `FullSync_MultiWriter_EveryAcknowledgedCommitSurvives_TwoKillPoints`
   and `Kill9Server.StartAsync(durability, ct, concurrencyMode: "MultiWriter")`, which puts `"ConcurrencyMode": "MultiWriter"`

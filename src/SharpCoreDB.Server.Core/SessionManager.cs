@@ -275,6 +275,9 @@ public sealed class SessionManager(
         // client that vanished holds nothing and the next session's lock or try answers at once.
         session.DatabaseInstance.AdvisoryLocks.ReleaseSession(sessionId);
 
+        // Requirement R-CW (R6): nor may a row lock (SELECT … FOR UPDATE) outlive the session that held it.
+        session.DatabaseInstance.RowLocks.ReleaseSession(sessionId);
+
         // Issue #915: a session's LISTEN subscriptions end with the session — nothing is queued for a session that is
         // gone, whatever path removed it.
         session.DatabaseInstance.Notifications.RemoveSession(sessionId);

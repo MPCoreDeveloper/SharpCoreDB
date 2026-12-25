@@ -1,0 +1,150 @@
+// <copyright file="PgWireMvccRowLockTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+using Npgsql;
+
+namespace SharpCoreDB.Server.IntegrationTests;
+
+/// <summary>
+/// Requirement R-CW, R6 through the PostgreSQL wire endpoint on a multi-writer database: <c>SELECT … FOR UPDATE</c>
+/// locks <b>rows</b>, not the database — two workers claim different rows with <c>SKIP LOCKED</c>, <c>NOWAIT</c> answers
+/// SQLSTATE 55P03 on a held row, plain <c>FOR UPDATE</c> on another row does not wait, the locks end with the
+/// transaction, and the advisory locks answer beside an open write transaction.
+/// </summary>
+public sealed class PgWireMvccRowLockTests : IAsyncLifetime
+{
+    private const string Table = "cw_locks";
+
+    private readonly TestServerFixture _fixture = new() { ConcurrencyMode = SharpCoreDB.ConcurrencyMode.MultiWriter };
+    private NpgsqlLoopbackServer? _server;
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _fixture.InitializeAsync();
+        _server = new NpgsqlLoopbackServer(_fixture);
+
+        await _fixture.ExecuteSetupSqlAsync($"CREATE TABLE IF NOT EXISTS {Table} (id INTEGER PRIMARY KEY, state TEXT)");
+        await _fixture.ExecuteSetupSqlAsync($"DELETE FROM {Table}");
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (1, 'open')");
+        await _fixture.ExecuteSetupSqlAsync($"INSERT INTO {Table} VALUES (2, 'open')");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_server is not null)
+        {
+            await _server.DisposeAsync();
+        }
+
+        await _fixture.DisposeAsync();
+    }
+
+    private async Task<NpgsqlConnection> OpenAsync()
+    {
+        var connection = new NpgsqlConnection(_server!.ConnectionString);
+        await connection.OpenAsync(Token);
+        return connection;
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(Token);
+    }
+
+    private static async Task<List<long>> IdsAsync(NpgsqlConnection connection, string sql)
+    {
+        List<long> ids = [];
+        await using var command = new NpgsqlCommand(sql, connection);
+        await using var reader = await command.ExecuteReaderAsync(Token);
+        while (await reader.ReadAsync(Token))
+        {
+            ids.Add(Convert.ToInt64(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return ids;
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(Token);
+    }
+
+    [Fact]
+    public async Task TwoWorkers_ForUpdateSkipLocked_ClaimDifferentRows_AndTheLockEndsWithTheTransaction()
+    {
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+
+        // Worker one claims row 1; worker two asks for every open row and is handed row 2 — the claimed one is skipped.
+        Assert.Equal(new long[] { 1 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE SKIP LOCKED"));
+        Assert.Equal(new long[] { 2 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE state = 'open' ORDER BY id FOR UPDATE SKIP LOCKED"));
+        Assert.Empty(await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE SKIP LOCKED"));
+
+        // Commit ends worker one's row locks: row 1 is free for the other worker again.
+        await ExecAsync(workerOne, "COMMIT");
+        Assert.Equal(new long[] { 1 }, await IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE SKIP LOCKED"));
+
+        await ExecAsync(workerTwo, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task ForUpdateNowait_OnARowAnotherSessionHolds_Answers55P03()
+    {
+        await using var holder = await OpenAsync();
+        await using var challenger = await OpenAsync();
+
+        await ExecAsync(holder, "BEGIN");
+        Assert.Equal(new long[] { 1 }, await IdsAsync(holder, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE"));
+
+        await ExecAsync(challenger, "BEGIN");
+        var error = await Assert.ThrowsAsync<PostgresException>(
+            () => IdsAsync(challenger, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE NOWAIT"));
+        Assert.Equal("55P03", error.SqlState);
+
+        await ExecAsync(holder, "COMMIT");
+        await ExecAsync(challenger, "ROLLBACK");
+    }
+
+    [Fact]
+    public async Task TwoWorkers_ForUpdateOnDifferentRows_DoNotWaitForEachOther()
+    {
+        await using var workerOne = await OpenAsync();
+        await using var workerTwo = await OpenAsync();
+
+        await ExecAsync(workerOne, "BEGIN");
+        await ExecAsync(workerTwo, "BEGIN");
+        Assert.Equal(new long[] { 1 }, await IdsAsync(workerOne, $"SELECT id FROM {Table} WHERE id = 1 FOR UPDATE"));
+
+        // Plain FOR UPDATE on another row: no wait for worker one's transaction.
+        var second = IdsAsync(workerTwo, $"SELECT id FROM {Table} WHERE id = 2 FOR UPDATE");
+        Assert.Equal(new long[] { 2 }, await second.WaitAsync(TimeSpan.FromSeconds(2), Token));
+
+        await ExecAsync(workerOne, "COMMIT");
+        await ExecAsync(workerTwo, "COMMIT");
+    }
+
+    [Fact]
+    public async Task AdvisoryLocks_AnswerBesideAnOpenWriteTransaction()
+    {
+        await using var writer = await OpenAsync();
+        await using var other = await OpenAsync();
+
+        await ExecAsync(writer, "BEGIN");
+        await ExecAsync(writer, $"UPDATE {Table} SET state = 'held' WHERE id = 1");
+
+        // The advisory locks are not the database gate: another session's try answers at once while a writer is open.
+        Assert.Equal(true, await ScalarAsync(other, "SELECT pg_try_advisory_xact_lock(7777)"));
+
+        await ExecAsync(writer, "COMMIT");
+        await ExecAsync(other, "SELECT pg_advisory_unlock_all()");
+    }
+}

@@ -348,8 +348,14 @@ statement that writes, `SELECT … FOR UPDATE` included, is then refused with SQ
   (`name`, `regclass`, `"char"`, `json`, an array such as `text[]`) is cast to text, and `oid` to an integer.
 - `public` names the schema every table is in: `"public"."t"` and `public.t` are `t`.
 - A row-locking clause (`FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, with `OF`, `NOWAIT` or
-  `SKIP LOCKED`) is removed; in a transaction the statement runs as a write, which takes the database's single
-  transaction gate — a stronger lock than a row lock.
+  `SKIP LOCKED`) on a **single-writer** database is removed with the issue #912 notice; in a transaction the statement
+  runs as a write, which takes the database's single transaction gate — a stronger lock than a row lock. On a
+  **multi-writer** database (`ConcurrencyMode.MultiWriter`, requirement R-CW) the clause is applied to the rows the
+  statement selected: they are claimed for the session in the database's row-lock registry (`RowLockRegistry`),
+  `SKIP LOCKED` leaves the rows another session holds out of the result, `NOWAIT` answers SQLSTATE 55P03, plain
+  `FOR UPDATE` waits for the holder (the gate's timeout) and then answers 55P03; the locks end with the transaction
+  (or with the statement, in autocommit) and no notice is sent, because nothing was dropped. Advisory locks are
+  unaffected — they keep their own registry on either engine.
 - `INSERT`, `UPDATE` and `DELETE` with `RETURNING` send their rows; Describe reads the columns from the table and
   does not run the write.
 - `EXPLAIN [ ( FORMAT { TEXT | JSON } ) ] SELECT …` answers one `QUERY PLAN` column: a line per plan node, or one

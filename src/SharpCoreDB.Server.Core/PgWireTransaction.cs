@@ -249,6 +249,8 @@ internal sealed class PgWireTransaction(ClientSession session)
             if (!session.HasActiveTransaction)
             {
                 session.DatabaseInstance.AdvisoryLocks.ReleaseTransaction(session.SessionId);
+                // Requirement R-CW (R6): the row locks a SELECT … FOR UPDATE held are the transaction's too.
+                session.DatabaseInstance.RowLocks.ReleaseSession(session.SessionId);
             }
         }
 

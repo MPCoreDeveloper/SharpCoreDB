@@ -687,6 +687,8 @@ public sealed class BinaryProtocolHandler(
     {
         // Issue #564: the single-writer gate answered busy — PostgreSQL's lock_not_available.
         PgTransactionBusyException => "55P03",
+        // Requirement R-CW (R6): a row-locking clause (NOWAIT, or the bounded wait running out) could not claim the row.
+        PgRowLockedException => "55P03",
         // Requirement R-CW (R4): another open transaction owns the row — PostgreSQL's serialization_failure, the
         // retryable conflict the client is expected to see on a multi-writer database.
         SharpCoreDB.Storage.Mvcc.MvccWriteConflictException => "40001",
@@ -770,15 +772,18 @@ public sealed class BinaryProtocolHandler(
     /// <summary>
     /// Sends the notice a dropped row-locking clause earns (issue #912), when the session's <c>client_min_messages</c>
     /// lets a NOTICE through: <c>notice</c> or below, the default included. One notice per statement, however many
-    /// clauses it carried; a statement without one sends nothing.
+    /// clauses it carried; a statement without one sends nothing — and nothing is sent on a multi-writer database,
+    /// where the clause is not dropped but applied to the rows (requirement R-CW, R6).
     /// </summary>
     private static async Task WriteLockingNoticeAsync(
+        ClientSession session,
         PgWireSql.PgRewriteOutcome rewrite,
         PgWireTransaction transaction,
         BinaryProtocolWriter writer,
         CancellationToken cancellationToken)
     {
-        if (!rewrite.DroppedLockingClause || !transaction.Settings.NoticesEnabled)
+        if (!rewrite.DroppedLockingClause || !transaction.Settings.NoticesEnabled ||
+            (session.DatabaseInstance.IsMultiWriter && rewrite.LocksRows))
         {
             return;
         }
@@ -787,6 +792,129 @@ public sealed class BinaryProtocolHandler(
         {
             await writer.WriteNoticeResponseAsync(notice, cancellationToken);
         }
+    }
+
+    /// <summary>How a <c>FOR UPDATE</c> statement treats a row another session holds (requirement R-CW, R6).</summary>
+    private enum RowLockMode
+    {
+        /// <summary>Plain <c>FOR UPDATE</c>: wait (bounded) for the holder.</summary>
+        Wait,
+
+        /// <summary><c>NOWAIT</c>: answer SQLSTATE 55P03 instead of waiting.</summary>
+        NoWait,
+
+        /// <summary><c>SKIP LOCKED</c>: leave the row out of the result.</summary>
+        SkipLocked,
+    }
+
+    /// <summary>
+    /// Applies a row-locking clause on a multi-writer database (requirement R-CW, R6): the rows the statement selected
+    /// are claimed for the session — <c>SKIP LOCKED</c> drops the rows another session holds, <c>NOWAIT</c> raises
+    /// SQLSTATE 55P03, a plain <c>FOR UPDATE</c> waits (bounded, like the single-writer gate) for the holder. On the
+    /// single-writer engine the clause was dropped with the issue #912 notice and the statement runs under the gate, so
+    /// this is a no-op there.
+    /// </summary>
+    private static async Task<List<Dictionary<string, object>>> ApplyRowLocksAsync(
+        ClientSession session,
+        string statement,
+        PgWireSql.PgRewriteOutcome rewrite,
+        List<Dictionary<string, object>> result,
+        CancellationToken cancellationToken)
+    {
+        if (!rewrite.LocksRows || !session.DatabaseInstance.IsMultiWriter || result.Count == 0)
+        {
+            return result;
+        }
+
+        var tableName = ExtractSelectTable(statement);
+        if (tableName is null || !session.DatabaseInstance.Database.TryGetTable(tableName, out var table) ||
+            table.PrimaryKeyIndex < 0 || table.PrimaryKeyIndex >= table.Columns.Count)
+        {
+            return result;
+        }
+
+        var keyColumn = table.Columns[table.PrimaryKeyIndex];
+        var locks = session.DatabaseInstance.RowLocks;
+        var remember = session.HasActiveTransaction;
+        var mode = RowLockModeOf(rewrite);
+        List<Dictionary<string, object>> locked = [];
+
+        foreach (var row in result)
+        {
+            var key = RowKeyOf(row, keyColumn);
+            if (key is null)
+            {
+                locked.Add(row);
+                continue;
+            }
+
+            bool claimed;
+            switch (mode)
+            {
+                case RowLockMode.SkipLocked:
+                    claimed = locks.TryClaim(session.SessionId, tableName, key, remember);
+                    break;
+
+                case RowLockMode.NoWait:
+                    if (!locks.TryClaim(session.SessionId, tableName, key, remember))
+                    {
+                        throw new PgRowLockedException(tableName, key);
+                    }
+
+                    claimed = true;
+                    break;
+
+                default:
+                    if (!await locks.WaitAsync(session.SessionId, tableName, key, remember, PgWireTransaction.GateTimeout, cancellationToken)
+                            .ConfigureAwait(false))
+                    {
+                        throw new PgRowLockedException(tableName, key);
+                    }
+
+                    claimed = true;
+                    break;
+            }
+
+            if (claimed)
+            {
+                locked.Add(row);
+            }
+        }
+
+        return locked;
+    }
+
+    /// <summary>The locking mode a rewritten statement asked for: NOWAIT, SKIP LOCKED, or the plain (waiting) form.</summary>
+    private static RowLockMode RowLockModeOf(PgWireSql.PgRewriteOutcome rewrite)
+    {
+        if (rewrite.LockingClauses.Any(static clause => clause.Contains("NOWAIT", StringComparison.OrdinalIgnoreCase)))
+        {
+            return RowLockMode.NoWait;
+        }
+
+        return rewrite.LockingClauses.Any(static clause => clause.Contains("SKIP LOCKED", StringComparison.OrdinalIgnoreCase))
+            ? RowLockMode.SkipLocked
+            : RowLockMode.Wait;
+    }
+
+    /// <summary>The row's key as the store knows it — its primary key value in invariant text — or null when absent.</summary>
+    private static string? RowKeyOf(Dictionary<string, object> row, string keyColumn)
+    {
+        foreach (var (column, value) in row)
+        {
+            if (string.Equals(column, keyColumn, StringComparison.OrdinalIgnoreCase))
+            {
+                return value switch
+                {
+                    null or DBNull => null,
+                    string text => text,
+                    IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+                    _ => value.ToString(),
+                };
+            }
+        }
+
+        return null;
     }
 
     /// <summary>How one statement of a simple query ended.</summary>
@@ -860,7 +988,8 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 // Execute query, under the database's transaction gate; a write that returns rows is still a write.
-                var write = returning || (locksRows && session.HasActiveTransaction);
+                // On a multi-writer database a locking clause is a read that claims rows afterwards (R6), not a write.
+                var write = returning || (locksRows && session.HasActiveTransaction && !session.DatabaseInstance.IsMultiWriter);
                 var result = await transaction.RunAsync(connection, write, () => connection.Database.ExecuteQuery(statement, []), cancellationToken);
 
                 // Row-level policy: filter results by tenant discriminator
@@ -877,8 +1006,12 @@ public sealed class BinaryProtocolHandler(
                     }
                 }
 
+                // Requirement R-CW (R6): the rows the statement locked are claimed for the session — SKIP LOCKED drops
+                // the ones another session holds, NOWAIT answers 55P03, FOR UPDATE waits for the holder.
+                result = await ApplyRowLocksAsync(session, statement, rewrite, result, cancellationToken);
+
                 // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
-                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
+                await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
 
                 // Send row description, an empty result's too; a simple query's results are always text
                 var fields = ResultFields(statement, connection.Database, result, []);
@@ -919,7 +1052,7 @@ public sealed class BinaryProtocolHandler(
                     connection.Database.ExecuteSQL(statement);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
-                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
+                await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, changed), cancellationToken);
             }
         }
@@ -1181,12 +1314,16 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 // A SELECT Describe already ran is not run again; a write that returns rows is still a write.
-                var write = returning || (locksRows && session.HasActiveTransaction);
+                // On a multi-writer database a locking clause is a read that claims rows afterwards (R6), not a write.
+                var write = returning || (locksRows && session.HasActiveTransaction && !session.DatabaseInstance.IsMultiWriter);
                 var result = describedRows
                     ?? await transaction.RunAsync(connection, write, () => QueryPortal(session, transaction, connection.Database, sql, parameters), cancellationToken);
 
+                // Requirement R-CW (R6): the rows the statement locked are claimed for the session.
+                result = await ApplyRowLocksAsync(session, sql, rewrite, result, cancellationToken);
+
                 // A dropped row-locking clause is said out loud before the rows (issue #912): one notice per statement.
-                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
+                await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
 
                 if (result.Count > 0)
                 {
@@ -1223,7 +1360,7 @@ public sealed class BinaryProtocolHandler(
                     connection.Database.ExecuteSQL(sql, parameters);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
-                await WriteLockingNoticeAsync(rewrite, transaction, writer, cancellationToken);
+                await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, changed), cancellationToken);
             }
         }

@@ -470,6 +470,12 @@ public sealed class DatabaseInstance(
     internal AdvisoryLockRegistry AdvisoryLocks { get; } = new();
 
     /// <summary>
+    /// Gets this database's row locks (requirement R-CW, R6): what <c>SELECT … FOR UPDATE</c> holds on a multi-writer
+    /// database, per row and per session, released when the session's transaction ends.
+    /// </summary>
+    internal RowLockRegistry RowLocks { get; } = new();
+
+    /// <summary>
     /// Gets this database's LISTEN/NOTIFY bus (issue #915): one per hosted database, so a notification reaches the
     /// sessions of the database it was raised in and never another hosted database's.
     /// </summary>
