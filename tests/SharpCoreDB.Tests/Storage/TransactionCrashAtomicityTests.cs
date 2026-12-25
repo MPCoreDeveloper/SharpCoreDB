@@ -387,6 +387,26 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
     }
 
     [Fact]
+    public void ARolledBackSingleFileTransaction_LeavesNoLogAndTheOldValue()
+    {
+        using (var connection = Open(SingleFilePath))
+        {
+            Seed(connection);
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
+            Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
+            Exec(connection, "ROLLBACK");
+
+            Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
+        }
+
+        using var reopened = Open(SingleFilePath);
+
+        Assert.Equal(1L, Scalar(reopened, "SELECT COUNT(*) FROM acc"));
+        Assert.Equal(100L, Scalar(reopened, "SELECT n FROM acc WHERE id = 1"));
+    }
+
+    [Fact]
     public void AReadOnlyOpenBesideAnUnfinishedLog_IsRefusedWithTheReason()
     {
         using (var connection = Open(SingleFilePath))
