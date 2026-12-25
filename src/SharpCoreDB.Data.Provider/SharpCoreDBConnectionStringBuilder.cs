@@ -5,7 +5,7 @@ namespace SharpCoreDB.Data.Provider;
 
 /// <summary>
 /// Connection string builder for SharpCoreDB.
-/// Supported properties: Path (Data Source), Password, ReadOnly, Cache.
+/// Supported properties: Path (Data Source), Password, ReadOnly, Cache, Dialect, SqliteRowIdMode and ConcurrencyMode.
 /// </summary>
 public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuilder
 {
@@ -16,6 +16,7 @@ public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuild
     private const string CacheKey = "Cache";
     private const string DialectKey = "Dialect";
     private const string SqliteRowIdModeKey = "SqliteRowIdMode";
+    private const string ConcurrencyModeKey = "ConcurrencyMode";
 
     /// <summary>
     /// Gets or sets the database file path.
@@ -89,6 +90,19 @@ public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuild
         set => this[SqliteRowIdModeKey] = value.ToString();
     }
 
+    /// <summary>
+    /// Gets or sets how the database admits writer transactions (requirement R-CW, SharpCoreDB 2.3.18).
+    /// Default: <see cref="SharpCoreDB.ConcurrencyMode.SingleWriter"/>; accepted values: SingleWriter
+    /// (aliases single, default) and MultiWriter (alias multi). <see cref="SharpCoreDB.ConcurrencyMode.MultiWriter"/>
+    /// puts the database's tables on the MVCC row store with overlapping writers — directory layout only, so a
+    /// single-file <c>.scdb</c> path refuses the mode.
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode
+    {
+        get => ParseConcurrencyMode(this.GetOption(ConcurrencyModeKey, "Concurrency", "Concurrency Mode"));
+        set => this[ConcurrencyModeKey] = value.ToString();
+    }
+
     private string? GetOption(params string[] keys)
     {
         foreach (var key in keys)
@@ -137,6 +151,22 @@ public sealed class SharpCoreDBConnectionStringBuilder : DbConnectionStringBuild
             "virtualinteger" or "virtual" or "integer" => SqliteRowIdMode.VirtualInteger,
             _ => throw new ArgumentException(
                 $"Unknown SqliteRowIdMode '{value}'. Supported values: NativeUlid, VirtualInteger."),
+        };
+    }
+
+    private static ConcurrencyMode ParseConcurrencyMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return ConcurrencyMode.SingleWriter;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "singlewriter" or "single" or "default" => ConcurrencyMode.SingleWriter,
+            "multiwriter" or "multi" => ConcurrencyMode.MultiWriter,
+            _ => throw new ArgumentException(
+                $"Unknown ConcurrencyMode '{value}'. Supported values: SingleWriter, MultiWriter."),
         };
     }
 

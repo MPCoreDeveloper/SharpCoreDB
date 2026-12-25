@@ -42,6 +42,13 @@ public class ConnectionStringBuilder
     public SqliteRowIdMode SqliteRowIdMode { get; set; } = SqliteRowIdMode.NativeUlid;
 
     /// <summary>
+    /// Gets or sets how the database admits writer transactions (requirement R-CW). Default:
+    /// <see cref="SharpCoreDB.ConcurrencyMode.SingleWriter"/>; accepted values: SingleWriter (aliases single, default)
+    /// and MultiWriter (alias multi).
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode { get; set; } = ConcurrencyMode.SingleWriter;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="ConnectionStringBuilder"/> class.
     /// </summary>
     public ConnectionStringBuilder()
@@ -107,6 +114,11 @@ public class ConnectionStringBuilder
                 case "sqlite rowid mode":
                     this.SqliteRowIdMode = ParseSqliteRowIdMode(value);
                     break;
+                case "concurrencymode":
+                case "concurrency":
+                case "concurrency mode":
+                    this.ConcurrencyMode = ParseConcurrencyMode(value);
+                    break;
             }
         }
     }
@@ -149,6 +161,11 @@ public class ConnectionStringBuilder
             parts.Add($"SqliteRowIdMode={this.SqliteRowIdMode}");
         }
 
+        if (this.ConcurrencyMode != ConcurrencyMode.SingleWriter)
+        {
+            parts.Add($"ConcurrencyMode={this.ConcurrencyMode}");
+        }
+
         return string.Join(";", parts);
     }
 
@@ -176,6 +193,18 @@ public class ConnectionStringBuilder
         "virtualinteger" or "virtual" or "integer" => SqliteRowIdMode.VirtualInteger,
         _ => throw new ArgumentException(
             $"Unknown SqliteRowIdMode '{value}'. Supported values: NativeUlid, VirtualInteger."),
+    };
+
+    /// <summary>Parses a writer concurrency mode name from a connection string.</summary>
+    /// <param name="value">The connection-string value.</param>
+    /// <returns>The concurrency mode.</returns>
+    /// <exception cref="ArgumentException">The value names no known concurrency mode.</exception>
+    private static ConcurrencyMode ParseConcurrencyMode(string value) => value.Trim().ToLowerInvariant() switch
+    {
+        "singlewriter" or "single" or "default" => ConcurrencyMode.SingleWriter,
+        "multiwriter" or "multi" => ConcurrencyMode.MultiWriter,
+        _ => throw new ArgumentException(
+            $"Unknown ConcurrencyMode '{value}'. Supported values: SingleWriter, MultiWriter."),
     };
 
     /// <summary>

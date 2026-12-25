@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The ADO.NET provider can open a multi-writer database (requirement R-CW, issue #917).** `ConcurrencyMode` was
+  reachable only through `DatabaseConfig` (and the server's own configuration), so a tool that opens databases through
+  `SharpCoreDB.Data.Provider` could not select the opt-in mode: its connection opened the directory as SingleWriter,
+  which reads the single-writer record files a multi-writer table does not have. `SharpCoreDBConnectionStringBuilder`
+  gains a `ConcurrencyMode` option (`SingleWriter` (default; aliases single, default) or `MultiWriter` (alias multi);
+  an unknown value throws `ArgumentException`), `SharpCoreDBConnection` passes it into `DatabaseConfig.ConcurrencyMode`
+  (also exposed as `SharpCoreDBConnection.ConcurrencyMode`) and the pool key (both `SharedDatabasePool` and the legacy
+  `DatabasePool`) distinguishes the modes so a single-writer and a multi-writer handle of one path never share an
+  instance. A `.scdb` path with `ConcurrencyMode=MultiWriter` is refused by the engine with its existing
+  `NotSupportedException` (directory layout only): `DatabaseFactory.CreateSingleFileDatabase` now carries the
+  refusal the `Database` constructor has, instead of returning a `SingleFileDatabase` that silently ignored the
+  mode. Pinned by `MultiWriterProviderTests` (builder parsing, directory open on the MVCC store with a reopen,
+  single-file refusal).
+
 ### Fixed
 
 - **A single-file flush that races a queued write no longer leaves that write behind (issue #921).** The #921 report

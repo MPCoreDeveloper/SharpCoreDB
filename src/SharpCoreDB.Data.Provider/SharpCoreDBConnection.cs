@@ -22,6 +22,7 @@ public sealed class SharpCoreDBConnection : DbConnection
     private bool _readOnly;
     private SqlDialectKind _dialect = SqlDialectKind.Native;
     private SqliteRowIdMode _sqliteRowIdMode = SqliteRowIdMode.NativeUlid;
+    private ConcurrencyMode _concurrencyMode = ConcurrencyMode.SingleWriter;
 
     /// <summary>
     /// Set when this connection owns its database instance instead of borrowing a pooled one — a read-only connection
@@ -112,6 +113,13 @@ public sealed class SharpCoreDBConnection : DbConnection
     /// Gets the underlying SharpCoreDB database instance.
     /// </summary>
     public IDatabase? DbInstance => _database;
+
+    /// <summary>
+    /// Gets how this connection opens the database (requirement R-CW): <see cref="ConcurrencyMode.SingleWriter"/>
+    /// (the default) or <see cref="ConcurrencyMode.MultiWriter"/> (directory layout only, MVCC row store).
+    /// Read from the connection string's <c>ConcurrencyMode</c> option.
+    /// </summary>
+    public ConcurrencyMode ConcurrencyMode => _concurrencyMode;
 
     /// <summary>
     /// Executes a parameterised batch of one canonical UPDATE or DELETE shape through the
@@ -926,12 +934,14 @@ public sealed class SharpCoreDBConnection : DbConnection
         _readOnly = builder.ReadOnly;
         _dialect = builder.Dialect;
         _sqliteRowIdMode = builder.SqliteRowIdMode;
+        _concurrencyMode = builder.ConcurrencyMode;
     }
 
     private DatabaseConfig BuildConfig() => new()
     {
         SqlDialect = _dialect,
         SqliteRowIdMode = _sqliteRowIdMode,
+        ConcurrencyMode = _concurrencyMode,
     };
 
     /// <summary>

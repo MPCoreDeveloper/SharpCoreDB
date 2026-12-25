@@ -317,9 +317,11 @@ internal sealed class SharedDatabasePool
         // '\n' cannot occur in a path on any supported platform, so no path/password pair can be spelled like another.
         var key = fullPath + "\n" + (readOnly ? "read-only" : "read-write") + "\n" + password;
         if (config is not null &&
-            (config.SqlDialect != SqlDialectKind.Native || config.SqliteRowIdMode != SqliteRowIdMode.NativeUlid))
+            (config.SqlDialect != SqlDialectKind.Native
+                || config.SqliteRowIdMode != SqliteRowIdMode.NativeUlid
+                || config.ConcurrencyMode != ConcurrencyMode.SingleWriter))
         {
-            key += "\n" + config.SqlDialect + "\n" + config.SqliteRowIdMode;
+            key += "\n" + config.SqlDialect + "\n" + config.SqliteRowIdMode + "\n" + config.ConcurrencyMode;
         }
 
         return key;

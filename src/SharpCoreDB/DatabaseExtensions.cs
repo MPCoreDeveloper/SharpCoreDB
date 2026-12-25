@@ -120,6 +120,16 @@ public partial class DatabaseFactory(IServiceProvider services)
         ICryptoService? cryptoService,
         IVectorQueryOptimizer? vectorOptimizer)
     {
+        // Requirement R-CW: the MVCC row store is the directory layout's; a single-file (.scdb) database keeps the
+        // single-writer engine, so the mode is refused here instead of silently opening a SingleFileDatabase that
+        // ignores it (the Database constructor carries the same refusal for a single-file storage provider).
+        if (options.DatabaseConfig?.ConcurrencyMode == ConcurrencyMode.MultiWriter)
+        {
+            throw new NotSupportedException(
+                "ConcurrencyMode.MultiWriter is available for the directory layout only — a single-file (.scdb) " +
+                "database keeps the single-writer engine.");
+        }
+
         if (options.DatabaseConfig is not null)
         {
             options.EnableMemoryMapping = options.DatabaseConfig.UseMemoryMapping;

@@ -45,7 +45,13 @@ public sealed class DatabasePool(IServiceProvider services, int maxPoolSize = 10
         ObjectDisposedException.ThrowIf(_disposed, this);  // ✅ C# 15: modern throw helper
         
         var builder = new ConnectionStringBuilder(connectionString);
-        return GetDatabase(builder.DataSource, builder.Password, builder.ReadOnly, builder.Dialect, builder.SqliteRowIdMode);
+        return GetDatabase(
+            builder.DataSource,
+            builder.Password,
+            builder.ReadOnly,
+            builder.Dialect,
+            builder.SqliteRowIdMode,
+            builder.ConcurrencyMode);
     }
 
     /// <summary>
@@ -59,21 +65,29 @@ public sealed class DatabasePool(IServiceProvider services, int maxPoolSize = 10
         string masterPassword,
         bool isReadOnly,
         SqlDialectKind dialect,
-        SqliteRowIdMode sqliteRowIdMode)
+        SqliteRowIdMode sqliteRowIdMode,
+        ConcurrencyMode concurrencyMode = ConcurrencyMode.SingleWriter)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var isDefaultProfile = dialect == SqlDialectKind.Native && sqliteRowIdMode == SqliteRowIdMode.NativeUlid;
+        var isDefaultProfile = dialect == SqlDialectKind.Native
+            && sqliteRowIdMode == SqliteRowIdMode.NativeUlid
+            && concurrencyMode == ConcurrencyMode.SingleWriter;
         var key = isDefaultProfile
             ? $"{dbPath}|{isReadOnly}"
-            : $"{dbPath}|{isReadOnly}|{dialect}|{sqliteRowIdMode}";
+            : $"{dbPath}|{isReadOnly}|{dialect}|{sqliteRowIdMode}|{concurrencyMode}";
 
         var pooled = _pool.GetOrAdd(key, _ =>
         {
             var factory = services.GetRequiredService<DatabaseFactory>();
             var config = isDefaultProfile
                 ? null
-                : new DatabaseConfig { SqlDialect = dialect, SqliteRowIdMode = sqliteRowIdMode };
+                : new DatabaseConfig
+                {
+                    SqlDialect = dialect,
+                    SqliteRowIdMode = sqliteRowIdMode,
+                    ConcurrencyMode = concurrencyMode
+                };
             var db = factory.Create(dbPath, masterPassword, isReadOnly, config);
             return new PooledDatabase(db, key);
         });
