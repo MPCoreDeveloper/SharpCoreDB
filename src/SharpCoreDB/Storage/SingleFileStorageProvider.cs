@@ -981,6 +981,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         || _walManager.HasPendingEntries;
 
     /// <summary>
+    /// Issue #921 test seam: awaited at the tail of a flush, after the write queue has been drained and before the
+    /// pending flag is decided — the window in which a racing write is queued. Lets a test place a write into that
+    /// window in a fixed order instead of hoping for the race.
+    /// </summary>
+    internal Func<Task>? FlushTailForTesting { get; set; }
+
+    /// <summary>
     /// Gets the table directory manager for schema operations.
     /// </summary>
     internal TableDirectoryManager TableDirectoryManager => _tableDirectoryManager;
@@ -2171,6 +2178,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         }
 
         await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
+
+        if (FlushTailForTesting is { } flushTail)
+        {
+            await flushTail().ConfigureAwait(false);
+        }
 
         if (flushToDisk)
         {

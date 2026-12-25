@@ -36,6 +36,55 @@ public sealed class SingleFileWriteQueueFlushTests : IDisposable
 
     private static DatabaseOptions Options => new() { StorageMode = StorageMode.SingleFile, PageSize = 4096 };
 
+    /// <summary>
+    /// Issue #921, the failing order itself: a write queued while a flush is in its tail — after the flush drained its
+    /// queue, before the pending flag is decided — must be persisted by that flush, not left behind it. The seam
+    /// (<see cref="SingleFileStorageProvider.FlushTailForTesting"/>) places the write in that window in a fixed order.
+    /// </summary>
+    [Fact]
+    public async Task AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush()
+    {
+        var path = Path.Combine(_root, "tail.scdb");
+        var late = Encoding.UTF8.GetBytes("late-value");
+
+        using (var provider = SingleFileStorageProvider.Open(path, Options))
+        {
+            await provider.WriteBlockAsync("seed", Encoding.UTF8.GetBytes("seed-value"));
+
+            var inTail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseTail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            provider.FlushTailForTesting = async () =>
+            {
+                inTail.TrySetResult(true);
+                await releaseTail.Task;
+            };
+
+            var flush = provider.FlushAsync();
+
+            // The flush has drained its queue and is in its tail; the write below lands in the race window.
+            _ = await inTail.Task;
+            await provider.WriteBlockAsync("late", late);
+            releaseTail.TrySetResult(true);
+
+            await flush;
+            provider.FlushTailForTesting = null;
+
+            // The flush that returned carried that write: the registry the file holds names its block. Left behind,
+            // the block would only be queued, the registry snapshot still the previous one, and a reopen would read
+            // the previous value (the reported `UPDATE t SET tag = ''` coming back as 'c3').
+            using var snapshot = new BlockRegistry(provider);
+            snapshot.Reload(provider.RootRegistryOffset, provider.RootRegistryLength);
+            Assert.True(
+                snapshot.TryGetBlock("late", out _),
+                "the write queued in the flush's tail was not persisted by the flush that returned");
+        }
+
+        using (var reopened = SingleFileStorageProvider.Open(path, Options))
+        {
+            Assert.Equal(late, await reopened.ReadBlockAsync("late"));
+        }
+    }
+
     [Fact]
     public async Task FlushesRacingConcurrentWrites_LeaveNoQueuedWriteBehind()
     {
