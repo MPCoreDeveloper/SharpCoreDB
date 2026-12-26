@@ -327,6 +327,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The PostgreSQL wire reports a constraint violation and a missing table with PostgreSQL's SQLSTATE instead of
+  42601 (issue #980, outside review §1.5).** `BinaryProtocolHandler.ErrorCode` mapped only the busy/locked/conflict
+  exceptions and answered every other statement failure with `42601` (syntax error): a duplicate primary key or unique
+  key, a `NOT NULL`, `CHECK` or foreign-key violation and a missing table all looked like a typo to the client, so
+  retry logic keyed on `23505`/`42P01` never fired. New `PgSqlState.From(Exception)` (Server.Core) walks the
+  exception chain: the three existing types keep their codes (`PgTransactionBusyException`/`PgRowLockedException` →
+  `55P03`, `MvccWriteConflictException` → `40001`), `SqlSyntaxException` and the default stay `42601`, and the engine's
+  constraint wordings map to PostgreSQL 18's values — `UNIQUE constraint failed` / `violates unique constraint` →
+  `23505`, `cannot be NULL` → `23502`, `CHECK constraint violation` → `23514`, `violates foreign key constraint` →
+  `23503`, `no such table:` / `relation "x" does not exist` / `Table 'x' does not exist` → `42P01`. Every pgwire error
+  path that reports a statement failure uses that one function (`ErrorCode(ex)` at the simple, extended and EXPLAIN
+  handlers); the dialect startup check keeps `42601` (it is a syntax error in the startup parameter). Pinned by
+  `PgWireSqlStateTests` — the seven reference rows through Npgsql on **both** storage layouts, the extended protocol
+  with bound parameters, a statement failing inside an explicit transaction (the block rolls back, the session stays
+  usable), and the gRPC sibling (still `RpcException`/`Internal` with the constraint message). Red on master: the same
+  18 wire checks with the message mapping disabled give `42601` — 16 of 18 failed; after the fix 19/19 green, canaries
+  `PgWireAdvisoryLockTests` / `PgWireMvccRowLockTests` / `ErrorHandlingTests` 40/40.
+
 - **`ALTER TABLE … ADD COLUMN` after a write in the same transaction no longer loses committed rows (issue #1004).**
   On the directory layout `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER; COMMIT;` left
   only `(1, 0)` after a reopen (rows 2 and 3 gone), and `DELETE` before the `ALTER` lost row 2 — the transaction
