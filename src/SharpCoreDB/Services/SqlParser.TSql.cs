@@ -13,11 +13,6 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
-    private static readonly Regex TsqlTopPattern = new(
-        @"\bSELECT\s+(?<distinct>DISTINCT\s+)?TOP\s*(?:\(\s*(?<n1>\d+)\s*\)|(?<n2>\d+))\s*(?<percent>PERCENT\s+)?(?<ties>WITH\s+TIES\s+)?(?<rest>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
     private static readonly Regex TsqlInsertOutputPattern = new(
         @"^(?<head>\s*INSERT\s+INTO\s+(?:""[^""]+""|\[[^\]]+\]|[^\s(]+)\s*(?:\([^)]*\))?\s+)OUTPUT\s+(?<output>.+?)\s+(?<tail>(?:VALUES|SELECT|WITH)\b.+)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
@@ -50,7 +45,7 @@ public partial class SqlParser
         TsqlForeignSyntax.Refuse(sql);
 
         sql = RewriteTsqlVariables(sql);
-        sql = RewriteTsqlTop(sql);
+        sql = TsqlQuerySyntax.RewriteTop(sql);
         sql = TsqlQuerySyntax.RewriteUnicodeLiterals(sql);
         sql = TsqlQuerySyntax.RewriteSelectInto(sql);
         sql = TsqlQuerySyntax.RewriteApply(sql);
@@ -61,43 +56,6 @@ public partial class SqlParser
         sql = RewriteTsqlConvert(sql);
         sql = RewriteTsqlSystemVariables(sql);
         return RewriteTsqlSystemCatalogs(sql);
-    }
-
-    private static string RewriteTsqlTop(string sql)
-    {
-        if (!sql.Contains("TOP", StringComparison.OrdinalIgnoreCase))
-        {
-            return sql;
-        }
-
-        return TsqlTopPattern.Replace(sql, static match =>
-        {
-            string count = match.Groups["n1"].Success ? match.Groups["n1"].Value : match.Groups["n2"].Value;
-            string distinct = match.Groups["distinct"].Success ? "DISTINCT " : string.Empty;
-            string rest = match.Groups["rest"].Value.TrimEnd();
-            bool semicolon = rest.EndsWith(';');
-            if (semicolon)
-            {
-                rest = rest[..^1].TrimEnd();
-            }
-
-            bool percent = match.Groups["percent"].Success;
-            bool ties = match.Groups["ties"].Success;
-            if (ties && !TsqlQuerySyntax.HasTopLevelOrderBy(rest))
-            {
-                // SQL Server's own refusal: WITH TIES needs the ordering that defines the tie.
-                throw new InvalidOperationException(
-                    "A TOP N WITH TIES clause is not allowed without a corresponding ORDER BY clause.");
-            }
-
-            // TOP n            -> LIMIT n
-            // TOP n PERCENT    -> FETCH FIRST n PERCENT ROWS ONLY   (count = ceiling(n × rows / 100))
-            // TOP n WITH TIES  -> FETCH FIRST n ROWS WITH TIES      (the ORDER BY ties are kept)
-            string paging = percent
-                ? $"FETCH FIRST {count} PERCENT ROWS " + (ties ? "WITH TIES" : "ONLY")
-                : ties ? $"FETCH FIRST {count} ROWS WITH TIES" : $"LIMIT {count}";
-            return $"SELECT {distinct}{rest} {paging}" + (semicolon ? ";" : string.Empty);
-        });
     }
 
     private static string RewriteTsqlOutput(string sql)

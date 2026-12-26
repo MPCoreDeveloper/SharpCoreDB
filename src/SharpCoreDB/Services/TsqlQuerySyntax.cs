@@ -6,6 +6,8 @@
 namespace SharpCoreDB.Services;
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 /// <summary>
@@ -77,6 +79,197 @@ internal static class TsqlQuerySyntax
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// Rewrites every <c>SELECT … TOP</c> clause in the statement — at any nesting depth, never inside a string
+    /// literal or a bracketed name — into the engine's paging clause placed at the end of that SELECT's own scope:
+    /// <c>TOP n</c> → <c>LIMIT n</c>, <c>TOP n PERCENT</c> → <c>FETCH FIRST n PERCENT ROWS ONLY</c> and
+    /// <c>TOP n WITH TIES</c> → <c>FETCH FIRST n ROWS WITH TIES</c>. A <c>TOP</c> in a subquery therefore lands on the
+    /// subquery (<c>… IN (SELECT … LIMIT n)</c>), not on the outer statement, and a <c>TOP</c> on one arm of a set
+    /// operation is wrapped in parentheses so the limit stays on that arm.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement rewritten.</returns>
+    /// <exception cref="InvalidOperationException">A <c>TOP n WITH TIES</c> with no <c>ORDER BY</c> in its scope.</exception>
+    internal static string RewriteTop(string sql)
+    {
+        if (sql.IndexOf("TOP", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return sql;
+        }
+
+        var edits = new List<(int Start, int Length, string Replacement)>();
+        for (int i = 0; i < sql.Length;)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                i = close < 0 ? sql.Length : close + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                i = close < 0 ? sql.Length : close + 1;
+                continue;
+            }
+
+            if (IsKeywordAt(sql, i, "SELECT")
+                && TryReadTopAfterSelect(sql, i, out int topStart, out int topEnd, out string paging, out int scopeEnd))
+            {
+                bool wrap = scopeEnd < sql.Length && sql[scopeEnd] != ')' && sql[scopeEnd] != ';';
+                int removeEnd = SkipWhitespace(sql, topEnd);
+                edits.Add((topStart, removeEnd - topStart, string.Empty));
+                edits.Add((scopeEnd, 0, " " + paging + (wrap ? ") " : string.Empty)));
+                if (wrap)
+                {
+                    edits.Add((i, 0, "("));
+                }
+            }
+
+            i++;
+        }
+
+        return ApplyEdits(sql, edits);
+    }
+
+    /// <summary>
+    /// The index where the query expression that starts at <paramref name="selectStart"/> ends: the <c>)</c> that
+    /// closes its parentheses, a <c>;</c>, a set operator (<c>UNION</c>/<c>INTERSECT</c>/<c>EXCEPT</c>) at the same
+    /// depth, or the end of the statement.
+    /// </summary>
+    private static int SelectScopeEnd(string sql, int selectStart)
+    {
+        int depth = 0;
+        for (int i = selectStart; i < sql.Length;)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                if (close < 0)
+                {
+                    return sql.Length;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                if (close < 0)
+                {
+                    return sql.Length;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                if (depth == 0)
+                {
+                    return i;
+                }
+
+                depth--;
+            }
+            else if (depth == 0
+                && (c == ';' || IsKeywordAt(sql, i, "UNION") || IsKeywordAt(sql, i, "INTERSECT") || IsKeywordAt(sql, i, "EXCEPT")))
+            {
+                return i;
+            }
+
+            i++;
+        }
+
+        return sql.Length;
+    }
+
+    /// <summary>Applies the edits from the end so earlier offsets stay valid (insertions at one offset keep their order).</summary>
+    private static string ApplyEdits(string sql, List<(int Start, int Length, string Replacement)> edits)
+    {
+        if (edits.Count == 0)
+        {
+            return sql;
+        }
+
+        var builder = new StringBuilder(sql);
+        foreach (var edit in edits.OrderByDescending(static e => e.Start))
+        {
+            builder.Remove(edit.Start, edit.Length);
+            builder.Insert(edit.Start, edit.Replacement);
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Reads <c>[DISTINCT|ALL] TOP ( n ) [PERCENT] [WITH TIES]</c> after the <c>SELECT</c> at
+    /// <paramref name="selectStart"/> and returns the paging clause that replaces it, with the end of that SELECT's
+    /// scope. False when the SELECT carries no TOP.
+    /// </summary>
+    private static bool TryReadTopAfterSelect(
+        string sql, int selectStart, out int topStart, out int topEnd, out string paging, out int scopeEnd)
+    {
+        topStart = 0;
+        topEnd = 0;
+        paging = string.Empty;
+        scopeEnd = selectStart;
+
+        int at = SkipWhitespace(sql, selectStart + "SELECT".Length);
+        if (IsKeywordAt(sql, at, "DISTINCT") || IsKeywordAt(sql, at, "ALL"))
+        {
+            at = SkipWhitespace(sql, at + (IsKeywordAt(sql, at, "DISTINCT") ? "DISTINCT".Length : "ALL".Length));
+        }
+
+        topStart = at;
+        if (!TryReadTopClause(sql, at, out int afterTop, out int count))
+        {
+            return false;
+        }
+
+        bool percent = IsKeywordAt(sql, SkipWhitespace(sql, afterTop), "PERCENT");
+        if (percent)
+        {
+            afterTop = SkipWhitespace(sql, afterTop) + "PERCENT".Length;
+        }
+
+        bool ties = false;
+        int withAt = SkipWhitespace(sql, afterTop);
+        if (IsKeywordAt(sql, withAt, "WITH"))
+        {
+            int tiesAt = SkipWhitespace(sql, withAt + "WITH".Length);
+            if (IsKeywordAt(sql, tiesAt, "TIES"))
+            {
+                ties = true;
+                afterTop = tiesAt + "TIES".Length;
+            }
+        }
+
+        topEnd = afterTop;
+        scopeEnd = SelectScopeEnd(sql, selectStart);
+        if (ties && !HasTopLevelOrderBy(sql[topEnd..scopeEnd]))
+        {
+            // SQL Server's own refusal: WITH TIES needs the ordering that defines the tie.
+            throw new InvalidOperationException(
+                "A TOP N WITH TIES clause is not allowed without a corresponding ORDER BY clause.");
+        }
+
+        paging = percent
+            ? $"FETCH FIRST {count} PERCENT ROWS " + (ties ? "WITH TIES" : "ONLY")
+            : ties ? $"FETCH FIRST {count} ROWS WITH TIES" : $"LIMIT {count}";
+        return true;
     }
 
     /// <summary>

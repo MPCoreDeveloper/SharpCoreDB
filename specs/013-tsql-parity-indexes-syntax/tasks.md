@@ -189,8 +189,14 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
 
 ## Phase 5 — Query syntax and hints (issues #941, #938)
 
-- [ ] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
+- [x] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
   never inside a literal or a bracketed name; a `TOP` in a subquery rewritten in place. Replace `TsqlTopPattern`.
+  **Done 2026-12-26 (issue #941, slices 3–5):** `TsqlTopPattern` is deleted; `TsqlQuerySyntax.RewriteTop` walks the
+  statement and rewrites each `SELECT … TOP` at the end of its own scope (`LIMIT n` / `FETCH FIRST n PERCENT ROWS
+  ONLY` / `FETCH FIRST n ROWS WITH TIES`), wrapping a TOP on one arm of a set operation in parentheses, and refuses
+  `TOP n WITH TIES` without an `ORDER BY` in its scope with SQL Server's wording; `TsqlQuerySyntax.RewriteTopOnDml`
+  plus the row-limited `Table`/`SingleFileTable` overloads cover `UPDATE TOP (n)` / `DELETE TOP (n)`.
+  `TsqlQuerySyntaxTests` 21 cases (red proofs 4/14 then 2/16 before, 18/18 and 21/21 after).
   **Partial 2026-12-26 (issue #941, slice 3):** `TOP n PERCENT` → `FETCH FIRST n PERCENT ROWS ONLY` with the count
   read from the result set (`SelectNode.LimitPercent`, `SetOperationNode.LimitPercent`, `ParseFetchClause` reading
   `PERCENT`, `ApplyWindowing` taking `ceiling(n × rows / 100)`) and `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`,

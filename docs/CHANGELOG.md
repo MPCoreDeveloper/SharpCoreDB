@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`TOP` is rewritten at the token level, so a subquery keeps its own limit (spec 013 FR-9, issue #941, slice 5 —
+  closes T023).** The one statement-anchored `TsqlTopPattern` regex is gone; `TsqlQuerySyntax.RewriteTop` walks the
+  statement (quotes, bracketed names and nesting all respected) and rewrites every `SELECT … TOP` in place at the end
+  of **that SELECT's own scope**: `TOP n` → `LIMIT n`, `TOP n PERCENT` → `FETCH FIRST n PERCENT ROWS ONLY`,
+  `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`. So
+  `SELECT [id] FROM [t] WHERE [id] IN (SELECT TOP 1 [id] FROM [t] ORDER BY [id] DESC)` limits the subquery (one row,
+  id 3) instead of putting a `LIMIT` on the outer statement — which is what the regex did before. A `TOP` on one arm of
+  a `UNION`/`INTERSECT`/`EXCEPT` is wrapped in parentheses so the limit stays on that arm, and a `TOP` on both levels
+  each keeps its count. Pinned by `TsqlQuerySyntaxTests.RewriteTop_KeepsEachTopOnItsOwnScope` and
+  `TopInASubquery_LimitsTheSubqueryNotTheOuterStatement` (both layouts); 21/21 green in the class.
 - **`UPDATE TOP (n)` and `DELETE TOP (n)` (spec 013 FR-9, issue #941, slice 4 — T023's row-limited DML).**
   `TsqlQuerySyntax.RewriteTopOnDml` rewrites the statement's own verb: `UPDATE TOP (1) [t] SET [v] = 'x'` →
   `UPDATE [t] SET [v] = 'x' LIMIT 1`, `DELETE TOP (1) FROM [t] …` → `DELETE FROM [t] … LIMIT 1` (a `DELETE TOP (1) [t]`

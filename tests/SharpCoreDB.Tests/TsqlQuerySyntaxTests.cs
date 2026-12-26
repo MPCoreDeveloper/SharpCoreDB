@@ -213,6 +213,40 @@ public sealed class TsqlQuerySyntaxTests
         Assert.Contains("LIMIT 1", plain.Tail, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RewriteTop_KeepsEachTopOnItsOwnScope()
+    {
+        Assert.Equal(
+            "SELECT [id] FROM [t] WHERE [id] IN (SELECT [id] FROM [t] ORDER BY [id] DESC LIMIT 1)",
+            SharpCoreDB.Services.TsqlQuerySyntax.RewriteTop(
+                "SELECT [id] FROM [t] WHERE [id] IN (SELECT TOP 1 [id] FROM [t] ORDER BY [id] DESC)"));
+        Assert.Equal("SELECT [id] FROM [t] LIMIT 2", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTop("SELECT TOP 2 [id] FROM [t]"));
+        Assert.Equal("SELECT DISTINCT [id] FROM [t] LIMIT 2", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTop("SELECT DISTINCT TOP (2) [id] FROM [t]"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TopInASubquery_LimitsTheSubqueryNotTheOuterStatement(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INT PRIMARY KEY)");
+            db.ExecuteSQL("INSERT INTO [t] ([id]) VALUES (1), (2), (3)");
+
+            // The inner TOP 1 picks the highest id; the outer statement returns that one row.
+            Assert.Equal(["3"], Text(db.ExecuteQuery(
+                "SELECT [id] FROM [t] WHERE [id] IN (SELECT TOP 1 [id] FROM [t] ORDER BY [id] DESC)"), "id"));
+
+            // With a TOP on both levels each keeps its own count.
+            Assert.Equal(["3"], Text(db.ExecuteQuery(
+                "SELECT TOP 1 [id] FROM [t] WHERE [id] IN (SELECT TOP 2 [id] FROM [t] ORDER BY [id] DESC) ORDER BY [id] DESC"), "id"));
+
+            // A TOP on one arm of a set operation stays on that arm: 1 row from the first arm plus all 3 rows.
+            Assert.Equal(4, db.ExecuteQuery("SELECT TOP 1 [id] FROM [t] UNION ALL SELECT [id] FROM [t]").Count);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
