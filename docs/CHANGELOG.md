@@ -327,6 +327,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ALTER TABLE … ADD COLUMN` after a write in the same transaction no longer loses committed rows (issue #1004).**
+  On the directory layout `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER; COMMIT;` left
+  only `(1, 0)` after a reopen (rows 2 and 3 gone), and `DELETE` before the `ALTER` lost row 2 — the transaction
+  committed without an error. The ADD COLUMN rewrite swaps in a data file that already carries the transaction's rows
+  (the pre-ALTER read is overlay-aware since #975), but the storage transaction buffers — appends, in-place overwrites
+  and commit-time tombstones — were laid out against the old file and were re-applied at COMMIT on the new layout, over
+  rows they no longer belonged to. `Storage.DiscardTransactionBuffers` (called through
+  `Database.DiscardTransactionBuffersAfterRewrite`) drops the buffers and the batch-insert journal of the rewritten
+  file, and the indexes are rebuilt from the new file. Pinned by `AlterTableInTransactionTests` (5 cases × both layouts:
+  `ALTER`; `INSERT`+`ALTER`; `UPDATE`+`ALTER`; `DELETE`+`ALTER` then `COMMIT`; `INSERT`+`ALTER` then `ROLLBACK`, all
+  checked after a reopen); the directory repro gave `1:0` and `3:30` before the fix and matches single file / SQLite
+  after; `DdlInTransactionTests` 20/20 and `SavepointFollowupTests` 6/6 still green.
 - **The manual, the durability page, the promise ledger and the conformance table now say what the engine does for a
   transaction (issue #982, outside review §4).** `docs/manual/database.md` claimed "Full ACID" and named
   `RecoveryManager` as the crash-recovery suite; no code path of the engine constructs `RecoveryManager` (the class and

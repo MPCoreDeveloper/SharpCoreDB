@@ -1493,6 +1493,17 @@ public partial class SqlParser
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
             {
                 reshaped.RewriteRecordsForSchemaChange(rowsBeforeSchemaChange);
+
+                // Issue #1004: the rewrite swapped in a data file that already holds the transaction's own rows, so the
+                // storage buffers and the batch-insert journal of the old layout are stale — at COMMIT they were
+                // applied at the wrong offsets and committed rows were lost. Drop them and rebuild the indexes from
+                // the new file.
+                if (bytesBeforeAlter is not null && this.Database is { } rewriteDatabase)
+                {
+                    rewriteDatabase.DiscardTransactionBuffersAfterRewrite(tableName, reshaped.DataFile);
+                    reshaped.RebuildPrimaryKeyIndexFromDisk();
+                    reshaped.RebuildIndexesAfterRollback();
+                }
             }
 
             // Issue #974 (D1): ALTER TABLE … ADD COLUMN inside an open transaction joins it — ROLLBACK removes the

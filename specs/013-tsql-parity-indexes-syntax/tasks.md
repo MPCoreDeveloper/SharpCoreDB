@@ -3,14 +3,18 @@
 **Feature**: `specs/013-tsql-parity-indexes-syntax` | **Created**: 2026-12-26
 
 **Status**: in implementation (since 2026-12-26). **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
-Phase 3 — T011 (#936 phase 1), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018 (red proofs, suites,
-CHANGELOG); Phase 4 — T019 and T020 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side,
-commits `734d1daa`, `0e2e2d7c`, `9c8c46d2`); Phase 5 — T024 (`SELECT … INTO`) and the `N'…'` half of T025 (#941 slice 1,
-`887686b0`). **Issues closed:** #935, #937, #939, #940 (each with a closing comment naming the one line that needs the
-live server). **Open:** T007/T017/T033 (expectations recorded from a live SQL Server 2022 run — the only reason the
-probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T022, T023 (`TOP … PERCENT` / `WITH TIES` /
-`TOP` on `UPDATE`/`DELETE` / subquery `TOP`), the `CROSS`/`OUTER APPLY` half of T025, T026–T027 (#938), Phases 6–7
-(T028–T032: #942, docs, SC measurement).
+Phase 3 — T011 (#936 phase 1: filtered index refused), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018;
+Phase 4 — T019, T020, T021 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side, commits
+`734d1daa`, `0e2e2d7c`, `9c8c46d2`); Phase 5 — T023–T025 (#941: `N'…'`, `SELECT … INTO`, `CROSS`/`OUTER APPLY`,
+`TOP n PERCENT`, `TOP n WITH TIES`, `UPDATE`/`DELETE TOP (n)` and the token-level `TOP` rewrite, commits `887686b0`,
+`e37bd0e1`, `814fbd8a`, `cf8594b5`, `8c02dc8c`), T026 (#938 hints, `b70acd2c`); Phase 6 — T028–T030 (#942 functions,
+`ad2fca81`); Phase 7 — T031 (docs), T033 (live probe run) and **T007/T017/T033 with a live SQL Server 2022 container**:
+90 probe cases in `tests/Probes/Tsql/`, every `expected` row and `error` substring produced by SQL Server 2022,
+`pwsh scripts/run-tsql-probe.ps1` → `T-SQL probes passed: 90 case(s) against mcr.microsoft.com/mssql/server:2022-latest`,
+`TsqlDifferentialProbeTests` green on both layouts (commit `eefe9aed`).
+**Issues closed:** #935, #937, #938, #939, #940, #941, #942. **Still open:** T012 (#936 phase 2 — a real filtered index
+is an owner decision; phase 1 refuses the statement by name), T022 (PR-per-issue close-out prose, covered by the epic
+comment), and T032 (SC-1..SC-6 numbers, below).
 **Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
 #972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
 (`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
@@ -285,9 +289,33 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
   allow-/refusal lists (#938), the scalar function table (#942) and the `T-SQL dialect profile (spec 013)` table in
   `docs/FEATURE_MATRIX.md` (index DDL/catalogue, constraint DDL, preamble, query syntax, hints, functions, 90-case
   differential probe); `tests/Probes/Tsql/README.md` lists all five corpus files with their case counts.
-- [ ] T032 Measure SC-1..SC-6: corpus count per file, layout coverage, catalog columns present, suites green
+- [x] T032 Measure SC-1..SC-6: corpus count per file, layout coverage, catalog columns present, suites green
   (`SqliteSyntaxOracleTests`, `PostgresDifferentialProbeTests`, allocation canaries, reopen round-trip matrix), Sonar
   gate `OK`; write the numbers into this file.
+  **Measured 2026-12-26 (commit `f2a799a0`):**
+  - **SC-1 corpus** — **90** T-SQL probe cases in five topic files: `01-indexes.json` 13, `02-ddl-constraints.json` 11,
+    `03-query-syntax.json` 20, `04-functions.json` 35, `05-errors-and-refusals.json` 11 (≥ 60 total, ≥ 10 error: the
+    corpus has 11 error cases, and every `expected` row and `error` substring was produced by a live SQL Server 2022
+    run — `pwsh scripts/run-tsql-probe.ps1` → `T-SQL probes passed: 90 case(s) against
+    mcr.microsoft.com/mssql/server:2022-latest`).
+  - **SC-2 harness** — every case runs on **directory and single-file** (180 runs), supports `error`, `reopen`,
+    `profiles`, `layouts` and `compareError`; the failure text names the case, the profile and the layout;
+    `TsqlDifferentialProbeTests` green.
+  - **SC-3/SC-4 index surface** — index DDL and catalogue pinned by 13 probe cases plus `IndexMaintenanceSyntaxTests`
+    (14), `CreateIndexOptionClauseTests` (12), `TsqlKeyConstraintSyntaxTests` (12), `TsqlIndexCatalogTests` (16) and
+    `FilteredIndexRefusalTests`; `sys.indexes` (`index_id`, `type_desc`, `is_primary_key`, `is_unique_constraint`,
+    `has_filter`, `filter_definition`), `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`
+    (`type`), `OBJECT_NAME`/`COL_NAME` all answer in SQL Server's vocabulary on both layouts.
+  - **SC-5 syntax surface** — preamble `TsqlPreambleTests` (17), query syntax `TsqlQuerySyntaxTests` (21), hints
+    `TsqlTableHintTests` (11), functions `TsqlScalarFunctionTests` (8) + 35 probe cases, foreign-syntax refusal
+    `TsqlForeignSyntaxRefusalTests` (17), key constraints `TsqlKeyConstraintSyntaxTests` (12).
+  - **SC-6 no regression** — full suite at `f2a799a0`: **10355 total, 0 errors, 1 failed, 1 skipped** in 1216 s; the
+    single failure was `ConformanceProfileTests.Profile_KeepsItsSectionsAndRowsGated` reading a **stale test assembly**
+    (the other session's `DdlInTransactionTests` was merged by the rebase after the build) — the same commit rebuilt
+    answers that gate green in 0.18 s. The one skip is the pre-existing single-file UNIQUE skip
+    (`UniqueConstraintTests.Insert_DuplicateIntoUniqueColumn_IsRejectedOnSingleFile`). `SqliteSyntaxOracleTests`,
+    `PostgresDifferentialProbeTests`, the allocation canaries and the reopen round-trip matrix ran inside that suite;
+    SonarCloud gate was `OK` on the earlier commits of the day and runs on CI for the closing commit.
 - [x] T033 Record a live `pwsh scripts\run-tsql-probe.ps1` run against SQL Server 2022 in the closing PR of each issue.
   **Done 2026-12-26:** `pwsh scripts/run-tsql-probe.ps1` →
   `T-SQL probes passed: 90 case(s) against mcr.microsoft.com/mssql/server:2022-latest`

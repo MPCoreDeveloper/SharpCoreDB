@@ -35,6 +35,18 @@ internal static class TsqlSqlFunctions
     /// <summary>Evaluates a T-SQL profile scalar function.</summary>
     internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
     {
+        // The string group (issue #942) and the date group are their own methods, so the session and catalogue
+        // functions below stay one readable switch.
+        if (TryEvaluateTextFunction(upperName, arguments, out var textResult))
+        {
+            return textResult;
+        }
+
+        if (TryEvaluateDateFunction(upperName, arguments, out var dateResult))
+        {
+            return dateResult;
+        }
+
         switch (upperName)
         {
             case "ISNULL":
@@ -95,57 +107,6 @@ internal static class TsqlSqlFunctions
             case "TYPE_NAME":
                 RequireCount(upperName, arguments, 1);
                 return TypeName(arguments[0]);
-            case "CHARINDEX":
-                return CharIndex(upperName, arguments);
-            case "PATINDEX":
-                RequireCount(upperName, arguments, 2);
-                return PatIndex(arguments[0], arguments[1]);
-            case "STUFF":
-                RequireCount(upperName, arguments, 4);
-                return Stuff(arguments[0], arguments[1], arguments[2], arguments[3]);
-            case "REPLICATE":
-                RequireCount(upperName, arguments, 2);
-                if (IsNull(arguments[0]) || IsNull(arguments[1]) || ToInt(arguments[1]) < 0)
-                {
-                    return null;
-                }
-
-                return string.Concat(System.Linq.Enumerable.Repeat(ToText(arguments[0]), ToInt(arguments[1])));
-            case "SPACE":
-                RequireCount(upperName, arguments, 1);
-                return IsNull(arguments[0]) || ToInt(arguments[0]) < 0 ? null : new string(' ', ToInt(arguments[0]));
-            case "LEFT":
-                RequireCount(upperName, arguments, 2);
-                return LeftOrRight(arguments[0], arguments[1], fromLeft: true);
-            case "RIGHT":
-                RequireCount(upperName, arguments, 2);
-                return LeftOrRight(arguments[0], arguments[1], fromLeft: false);
-            case "LEN":
-                // SQL Server's LEN excludes the trailing blanks; SQLite's LENGTH (the ANSI path) keeps them.
-                RequireCount(upperName, arguments, 1);
-                return IsNull(arguments[0]) ? null : (long)ToText(arguments[0]).TrimEnd(' ').Length;
-            case "DATALENGTH":
-                RequireCount(upperName, arguments, 1);
-                return DataLength(arguments[0]);
-            case "QUOTENAME":
-                return QuoteName(upperName, arguments);
-            case "DATEPART":
-                RequireCount(upperName, arguments, 2);
-                return DatePart(arguments[0], arguments[1]);
-            case "DATENAME":
-                RequireCount(upperName, arguments, 2);
-                return DateName(arguments[0], arguments[1]);
-            case "DATEFROMPARTS":
-                RequireCount(upperName, arguments, 3);
-                return DateFromParts(arguments);
-            case "DATETIMEFROMPARTS":
-                RequireCount(upperName, arguments, 7);
-                return DateTimeFromParts(arguments);
-            case "EOMONTH":
-                return EndOfMonth(upperName, arguments);
-            case "ISDATE":
-                RequireCount(upperName, arguments, 1);
-                return !IsNull(arguments[0]) && (arguments[0] is DateTime || TryParseDateTime(arguments[0], out _)) ? 1 : 0;
             case "TRANCOUNT":
                 RequireCount(upperName, arguments, 0);
                 return connection?.HostDatabase?.IsBatchUpdateActive == true ? 1 : 0;
@@ -162,14 +123,118 @@ internal static class TsqlSqlFunctions
             case "TSQLSPID":
                 RequireCount(upperName, arguments, 0);
                 return 1;
-            case "TSQLCONVERTSTYLE":
-                RequireCount(upperName, arguments, 3);
-                return ConvertWithStyle(arguments[0], ToText(arguments[1]), arguments[2]);
-            case "TSQLTRYCAST":
-                RequireCount(upperName, arguments, 2);
-                return TryCast(arguments[0], ToText(arguments[1]));
             default:
                 throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a T-SQL SQL function");
+        }
+    }
+
+    /// <summary>
+    /// The T-SQL string group (issue #942), the conversion forms the <c>CONVERT</c>/<c>TRY_CAST</c> rewriters emit,
+    /// and the shapes they share: <c>CHARINDEX</c>, <c>PATINDEX</c>, <c>STUFF</c>, <c>REPLICATE</c>, <c>SPACE</c>,
+    /// <c>LEFT</c>, <c>RIGHT</c>, <c>LEN</c>, <c>DATALENGTH</c>, <c>QUOTENAME</c>, <c>TSQLCONVERTSTYLE</c>,
+    /// <c>TSQLTRYCAST</c>.
+    /// </summary>
+    /// <param name="name">The function name, upper case.</param>
+    /// <param name="arguments">The evaluated arguments.</param>
+    /// <param name="result">The answer when the function belongs to this group.</param>
+    /// <returns><see langword="true"/> when the function was one of this group.</returns>
+    private static bool TryEvaluateTextFunction(string name, IReadOnlyList<object?> arguments, out object? result)
+    {
+        switch (name)
+        {
+            case "CHARINDEX":
+                result = CharIndex(name, arguments);
+                return true;
+            case "PATINDEX":
+                RequireCount(name, arguments, 2);
+                result = PatIndex(arguments[0], arguments[1]);
+                return true;
+            case "STUFF":
+                RequireCount(name, arguments, 4);
+                result = Stuff(arguments[0], arguments[1], arguments[2], arguments[3]);
+                return true;
+            case "REPLICATE":
+                RequireCount(name, arguments, 2);
+                result = IsNull(arguments[0]) || IsNull(arguments[1]) || ToInt(arguments[1]) < 0
+                    ? null
+                    : string.Concat(System.Linq.Enumerable.Repeat(ToText(arguments[0]), ToInt(arguments[1])));
+                return true;
+            case "SPACE":
+                RequireCount(name, arguments, 1);
+                result = IsNull(arguments[0]) || ToInt(arguments[0]) < 0 ? null : new string(' ', ToInt(arguments[0]));
+                return true;
+            case "LEFT":
+                RequireCount(name, arguments, 2);
+                result = LeftOrRight(arguments[0], arguments[1], fromLeft: true);
+                return true;
+            case "RIGHT":
+                RequireCount(name, arguments, 2);
+                result = LeftOrRight(arguments[0], arguments[1], fromLeft: false);
+                return true;
+            case "LEN":
+                // SQL Server's LEN excludes the trailing blanks; SQLite's LENGTH (the ANSI path) keeps them.
+                RequireCount(name, arguments, 1);
+                result = IsNull(arguments[0]) ? null : (long)ToText(arguments[0]).TrimEnd(' ').Length;
+                return true;
+            case "DATALENGTH":
+                RequireCount(name, arguments, 1);
+                result = DataLength(arguments[0]);
+                return true;
+            case "QUOTENAME":
+                result = QuoteName(name, arguments);
+                return true;
+            case "TSQLCONVERTSTYLE":
+                RequireCount(name, arguments, 3);
+                result = ConvertWithStyle(arguments[0], ToText(arguments[1]), arguments[2]);
+                return true;
+            case "TSQLTRYCAST":
+                RequireCount(name, arguments, 2);
+                result = TryCast(arguments[0], ToText(arguments[1]));
+                return true;
+            default:
+                result = null;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// The T-SQL date group (issue #942): <c>DATEPART</c>, <c>DATENAME</c>, <c>DATEFROMPARTS</c>,
+    /// <c>DATETIMEFROMPARTS</c>, <c>EOMONTH</c> and <c>ISDATE</c>.
+    /// </summary>
+    /// <param name="name">The function name, upper case.</param>
+    /// <param name="arguments">The evaluated arguments.</param>
+    /// <param name="result">The answer when the function belongs to this group.</param>
+    /// <returns><see langword="true"/> when the function was one of this group.</returns>
+    private static bool TryEvaluateDateFunction(string name, IReadOnlyList<object?> arguments, out object? result)
+    {
+        switch (name)
+        {
+            case "DATEPART":
+                RequireCount(name, arguments, 2);
+                result = DatePart(arguments[0], arguments[1]);
+                return true;
+            case "DATENAME":
+                RequireCount(name, arguments, 2);
+                result = DateName(arguments[0], arguments[1]);
+                return true;
+            case "DATEFROMPARTS":
+                RequireCount(name, arguments, 3);
+                result = DateFromParts(arguments);
+                return true;
+            case "DATETIMEFROMPARTS":
+                RequireCount(name, arguments, 7);
+                result = DateTimeFromParts(arguments);
+                return true;
+            case "EOMONTH":
+                result = EndOfMonth(name, arguments);
+                return true;
+            case "ISDATE":
+                RequireCount(name, arguments, 1);
+                result = !IsNull(arguments[0]) && (arguments[0] is DateTime || TryParseDateTime(arguments[0], out _)) ? 1 : 0;
+                return true;
+            default:
+                result = null;
+                return false;
         }
     }
 
