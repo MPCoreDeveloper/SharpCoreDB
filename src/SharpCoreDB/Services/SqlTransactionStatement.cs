@@ -41,6 +41,12 @@ internal static class SqlTransactionStatement
     private const string SavepointKeyword = "SAVEPOINT";
     private const string TransactionKeyword = "TRANSACTION";
 
+    /// <summary>T-SQL's abbreviation of <c>TRANSACTION</c> — <c>BEGIN TRAN</c>, <c>COMMIT TRAN</c>, <c>ROLLBACK TRAN</c> (issue #942).</summary>
+    private const string TransactionAbbreviation = "TRAN";
+
+    /// <summary>Whether <paramref name="token"/> is the optional transaction word, spelled out or abbreviated.</summary>
+    private static bool IsTransactionWord(string token) => token is TransactionKeyword or TransactionAbbreviation;
+
     private enum Command
     {
         None,
@@ -182,7 +188,7 @@ internal static class SqlTransactionStatement
                 return TryReadBegin(tokens, ref command);
 
             case "START":
-                if (Upper(tokens, 1) != TransactionKeyword || !TryValidateModes(tokens, 2))
+                if (!IsTransactionWord(Upper(tokens, 1)) || !TryValidateModes(tokens, 2))
                 {
                     return false;
                 }
@@ -237,7 +243,7 @@ internal static class SqlTransactionStatement
             index++;
         }
 
-        if (Upper(tokens, index) == TransactionKeyword)
+        if (IsTransactionWord(Upper(tokens, index)))
         {
             index++;
         }
@@ -302,7 +308,7 @@ internal static class SqlTransactionStatement
             return true;
         }
 
-        return tokens.Count == index + 1 && Upper(tokens, index) is TransactionKeyword or "WORK";
+        return tokens.Count == index + 1 && (IsTransactionWord(Upper(tokens, index)) || Upper(tokens, index) == "WORK");
     }
 
     /// <summary>

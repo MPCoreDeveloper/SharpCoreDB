@@ -52,6 +52,13 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// </summary>
     internal Database? Database { get; set; }
 
+    /// <summary>
+    /// The database handle this parser serves, on either storage layout. Set by the owning database so a T-SQL
+    /// function can read the state that lives there — <c>@@TRANCOUNT</c> asks
+    /// <see cref="Interfaces.IDatabase.IsBatchUpdateActive"/> (issue #942).
+    /// </summary>
+    internal Interfaces.IDatabase? HostDatabase { get; set; }
+
     // Wraps storage in a factory so DDL can create tables without being hard-coupled to IStorage.
     // Set once in the primary constructor; the DML-only constructor leaves this null (DDL will throw).
     private readonly ITableFactory _tableFactory = new DirectoryTableFactory(storage);

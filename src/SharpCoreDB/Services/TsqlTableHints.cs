@@ -10,6 +10,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using static SharpCoreDB.Services.SqlTextScan;
 
 /// <summary>
 /// Issue #938 (spec 013 FR-7): the T-SQL table and query hints — <c>WITH (NOLOCK)</c>, the legacy
@@ -284,70 +285,6 @@ internal static class TsqlTableHints
         }
     }
 
-    /// <summary>Skips a quoted literal or a quoted/bracketed name at <paramref name="index"/>; false when none starts there.</summary>
-    private static bool TrySkipQuoted(string sql, int index, out int next)
-    {
-        next = index;
-        char c = sql[index];
-        if (c is '\'' or '"' or '`')
-        {
-            int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), index, out _);
-            if (close < 0)
-            {
-                next = sql.Length;
-                return true;
-            }
-
-            next = close + 1;
-            return true;
-        }
-
-        if (c == '[')
-        {
-            int close = sql.IndexOf(']', index + 1);
-            next = close < 0 ? sql.Length : close + 1;
-            return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>The closing parenthesis that matches <paramref name="open"/>, honouring literals and nesting.</summary>
-    private static int FindMatchingParen(string sql, int open)
-    {
-        int depth = 0;
-        for (int i = open; i < sql.Length;)
-        {
-            if (TrySkipQuoted(sql, i, out int next))
-            {
-                if (next <= i)
-                {
-                    return -1;
-                }
-
-                i = next;
-                continue;
-            }
-
-            if (sql[i] == '(')
-            {
-                depth++;
-            }
-            else if (sql[i] == ')')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    return i;
-                }
-            }
-
-            i++;
-        }
-
-        return -1;
-    }
-
     /// <summary>The identifier token that ends the built output — the table a hint is attached to.</summary>
     private static string PrecedingToken(StringBuilder builder)
     {
@@ -399,8 +336,7 @@ internal static class TsqlTableHints
         "ELSE", "CASE", "FROM", "JOIN", "WHERE", "SET", "AS", "INTO", "RETURNING",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static bool IsNameChar(char c) =>
-        char.IsLetterOrDigit(c) || c is '_' or '$' or ']' or '[' or '"' or '`' or '.';
+    private static bool IsNameChar(char c) => SqlTextScan.IsNameChar(c);
 
     /// <summary>
     /// Whether a parenthesis holds nothing but table-hint words — the legacy <c>t (NOLOCK)</c> form. A subquery, a
@@ -472,23 +408,4 @@ internal static class TsqlTableHints
             builder.Length--;
         }
     }
-
-    private static int SkipWhitespace(string sql, int index)
-    {
-        while (index < sql.Length && char.IsWhiteSpace(sql[index]))
-        {
-            index++;
-        }
-
-        return index;
-    }
-
-    /// <summary>Whether <paramref name="keyword"/> stands at <paramref name="index"/> as a whole word.</summary>
-    private static bool IsKeywordAt(string sql, int index, string keyword) =>
-        index + keyword.Length <= sql.Length
-        && sql.AsSpan(index, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase)
-        && (index == 0 || !IsWordChar(sql[index - 1]))
-        && (index + keyword.Length == sql.Length || !IsWordChar(sql[index + keyword.Length]));
-
-    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 }

@@ -9,6 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using static SharpCoreDB.Services.SqlTextScan;
 
 /// <summary>
 /// Issue #941 (spec 013 FR-9): the T-SQL query spellings the engine can answer as a quote-aware rewrite of the
@@ -633,76 +634,9 @@ internal static class TsqlQuerySyntax
         return end;
     }
 
-    /// <summary>The closing parenthesis that matches <paramref name="open"/>, honouring literals and nested pairs.</summary>
-    private static int FindMatchingParen(string sql, int open)
-    {
-        int depth = 0;
-        for (int i = open; i < sql.Length;)
-        {
-            char c = sql[i];
-            if (c is '\'' or '"')
-            {
-                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
-                if (close < 0)
-                {
-                    return -1;
-                }
-
-                i = close + 1;
-                continue;
-            }
-
-            if (c == '[')
-            {
-                int close = sql.IndexOf(']', i + 1);
-                if (close < 0)
-                {
-                    return -1;
-                }
-
-                i = close + 1;
-                continue;
-            }
-
-            if (c == '(')
-            {
-                depth++;
-            }
-            else if (c == ')')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    return i;
-                }
-            }
-
-            i++;
-        }
-
-        return -1;
-    }
-
-    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' or '@' or '#';
+    private static bool IsIdentifierChar(char c) => SqlTextScan.IsWordChar(c) || c is '$' or '@' or '#';
 
     private static char Previous(string sql, int index) => index > 0 ? sql[index - 1] : ' ';
-
-    private static int SkipWhitespace(string sql, int index)
-    {
-        while (index < sql.Length && char.IsWhiteSpace(sql[index]))
-        {
-            index++;
-        }
-
-        return index;
-    }
-
-    /// <summary>Whether <paramref name="keyword"/> stands at <paramref name="index"/> as a whole word.</summary>
-    private static bool IsKeywordAt(string sql, int index, string keyword) =>
-        index + keyword.Length <= sql.Length
-        && sql.AsSpan(index, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase)
-        && (index == 0 || !IsIdentifierChar(sql[index - 1]))
-        && (index + keyword.Length == sql.Length || !IsIdentifierChar(sql[index + keyword.Length]));
 
     /// <summary>The index just past the table name that starts at <paramref name="start"/>.</summary>
     private static int ReadNameEnd(string sql, int start)

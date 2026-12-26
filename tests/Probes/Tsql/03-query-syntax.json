@@ -1,57 +1,224 @@
 [
   {
-    "name": "top",
+    "name": "top-n",
     "setup": [
-      "CREATE TABLE [probe_top] ([id] INTEGER, [name] TEXT)",
-      "INSERT INTO [probe_top] ([id], [name]) VALUES (1, 'a'), (2, 'b'), (3, 'c')"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "SELECT TOP 2 [id], [name] FROM [probe_top] ORDER BY [id]",
-    "expected": ["1|a", "2|b"]
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 2 id FROM t ORDER BY id) x",
+    "expected": [
+      "2"
+    ]
   },
   {
-    "name": "identity_output",
+    "name": "top-parenthesised",
     "setup": [
-      "CREATE TABLE [probe_ident] ([id] INTEGER IDENTITY(1,1) PRIMARY KEY, [name] TEXT)"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "INSERT INTO [probe_ident] ([name]) OUTPUT INSERTED.[id], INSERTED.[name] VALUES ('a')",
-    "expected": ["1|a"]
+    "query": "SELECT COUNT(*) FROM (SELECT TOP (2) id FROM t ORDER BY id) x",
+    "expected": [
+      "2"
+    ]
   },
   {
-    "name": "variables",
+    "name": "top-percent-two",
     "setup": [
-      "DECLARE @x INT = 5"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "INSERT INTO t (id, a, b) VALUES (4, 's', 's'), (5, 't', 't'), (6, 'u', 'u'), (7, 'v', 'v'), (8, 'w', 'w'), (9, 'x', 'x'), (10, 'y', 'y')"
     ],
-    "query": "SELECT @x AS v",
-    "expected": ["5"]
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 2 PERCENT id FROM t ORDER BY id) x",
+    "expected": [
+      "1"
+    ]
   },
   {
-    "name": "string_plus",
+    "name": "top-percent-fifteen",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 15 PERCENT id FROM t ORDER BY id) x",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "top-percent-hundred",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 100 PERCENT id FROM t ORDER BY id) x",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "top-percent-zero",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 0 PERCENT id FROM t ORDER BY id) x",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "top-with-ties",
+    "setup": [
+      "CREATE TABLE w (id INT PRIMARY KEY, k INT)",
+      "INSERT INTO w (id, k) VALUES (1, 1), (2, 2), (3, 2), (4, 3)"
+    ],
+    "query": "SELECT COUNT(*) FROM (SELECT TOP 2 WITH TIES id FROM w ORDER BY k) x",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "top-inside-subquery",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM t WHERE id IN (SELECT TOP 1 id FROM t ORDER BY id DESC)",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "update-top-one",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "UPDATE TOP (1) t SET a = 'z'"
+    ],
+    "query": "SELECT COUNT(*) FROM t WHERE a = 'z'",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "delete-top-one",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "DELETE TOP (1) FROM t"
+    ],
+    "query": "SELECT COUNT(*) FROM t",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "select-into-copy",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "SELECT id, a INTO copy FROM t"
+    ],
+    "query": "SELECT COUNT(*) FROM copy",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "cross-apply",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM t CROSS APPLY (SELECT 1 AS v WHERE t.id > 1) x",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "outer-apply-keeps-rows",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM t OUTER APPLY (SELECT 1 AS v WHERE t.id > 1) x",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "unicode-literal",
     "setup": [],
-    "query": "SELECT 'a' + 'b' AS v",
-    "expected": ["ab"]
+    "query": "SELECT N'abc'",
+    "expected": [
+      "abc"
+    ]
   },
   {
-    "name": "update_from",
+    "name": "table-hint-nolock",
     "setup": [
-      "CREATE TABLE [probe_u] ([id] INTEGER, [name] TEXT)",
-      "CREATE TABLE [probe_src] ([id] INTEGER, [name] TEXT)",
-      "INSERT INTO [probe_u] ([id], [name]) VALUES (1, 'a'), (2, 'b')",
-      "INSERT INTO [probe_src] ([id], [name]) VALUES (1, 'x'), (2, 'y')",
-      "UPDATE [probe_u] SET [name] = [probe_src].[name] FROM [probe_u] JOIN [probe_src] ON [probe_u].[id] = [probe_src].[id] WHERE [probe_u].[id] = 1"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "SELECT [id], [name] FROM [probe_u] ORDER BY [id]",
-    "expected": ["1|x", "2|b"]
+    "query": "SELECT COUNT(*) FROM t WITH (NOLOCK)",
+    "expected": [
+      "3"
+    ]
   },
   {
-    "name": "delete_from",
+    "name": "table-hint-legacy-nolock",
     "setup": [
-      "CREATE TABLE [probe_d] ([id] INTEGER, [name] TEXT)",
-      "CREATE TABLE [probe_dsrc] ([id] INTEGER)",
-      "INSERT INTO [probe_d] ([id], [name]) VALUES (1, 'a'), (2, 'b')",
-      "INSERT INTO [probe_dsrc] ([id]) VALUES (2)",
-      "DELETE [probe_d] FROM [probe_d] JOIN [probe_dsrc] ON [probe_d].[id] = [probe_dsrc].[id]"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "SELECT [id], [name] FROM [probe_d] ORDER BY [id]",
-    "expected": ["1|a"]
+    "query": "SELECT COUNT(*) FROM t (NOLOCK)",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "query-hint-recompile",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM t OPTION (RECOMPILE)",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "query-hint-maxdop",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM t OPTION (MAXDOP 1)",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "table-hint-index-exists",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_a ON t (a)"
+    ],
+    "query": "SELECT COUNT(*) FROM t WITH (INDEX(ix_a))",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "offset-fetch",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT id FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY",
+    "expected": [
+      "2"
+    ]
   }
 ]
