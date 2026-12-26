@@ -179,6 +179,14 @@ public sealed class PersistedIndexDto
     /// <summary>Gets or sets whether the index was declared <c>UNIQUE</c>.</summary>
     public bool IsUnique { get; set; }
 
+    /// <summary>
+    /// Gets or sets the columns a covering index was declared to carry (<c>INCLUDE (...)</c>, issue #931), in
+    /// declaration order, or <see langword="null"/> when there are none. The engine's indexes store the key and a row
+    /// position only, so these columns are recorded for the catalogue and the definition's round trip, not stored with
+    /// the entry (a covering scan is issue #932).
+    /// </summary>
+    public List<string>? IncludedColumns { get; set; }
+
     /// <summary>Gets or sets the statement that declared it, so a rebuild is exact.</summary>
     public string? Sql { get; set; }
 }

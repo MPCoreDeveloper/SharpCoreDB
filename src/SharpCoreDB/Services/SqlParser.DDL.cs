@@ -920,8 +920,9 @@ public partial class SqlParser
 
     /// <summary>
     /// Executes CREATE INDEX statement.
-    /// ENHANCED: Supports BTREE and HASH index types, UNIQUE indexes, and IF NOT EXISTS clause.
-    /// Syntax: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table(column) [USING BTREE|HASH]
+    /// ENHANCED: Supports BTREE and HASH index types, UNIQUE indexes, IF NOT EXISTS and the SQL Server spelling of the
+    /// index kind and covering columns (issue #931).
+    /// Syntax: CREATE [UNIQUE] [NONCLUSTERED] INDEX [IF NOT EXISTS] idx_name ON table(column) [USING BTREE|HASH] [INCLUDE (column, ...)]
     /// </summary>
     private void ExecuteCreateIndex(string sql, string[] parts, IWAL? wal)
     {
@@ -930,7 +931,8 @@ public partial class SqlParser
             throw new ReadOnlyDatabaseException("Cannot create index in readonly mode");
         }
 
-        // Parse: CREATE [UNIQUE] INDEX [IF NOT EXISTS] idx_name ON table_name (column_name [, ...]) [USING BTREE|HASH]
+        // Parse: CREATE [UNIQUE] [NON]CLUSTERED INDEX [IF NOT EXISTS] idx_name ON table_name (column_name [, ...])
+        //        [USING BTREE|HASH] [INCLUDE (column_name [, ...])]
         // Every identifier is read from the statement text as one token and unquoted, so a quoted "ix" / "t" / "col"
         // (or a quoted name with a space) names the same object the bare spelling does, and only the bare names are
         // catalogued — the whitespace-split tokens kept the quotes (issue #778).
@@ -944,6 +946,20 @@ public partial class SqlParser
         if (isUnique)
         {
             cursor = afterUnique;
+        }
+
+        // SQL Server spells the index kind between UNIQUE and INDEX: CREATE [UNIQUE] [NON]CLUSTERED INDEX. A NONCLUSTERED
+        // index is what every index here is, so the keyword is accepted and changes nothing. A CLUSTERED index is the
+        // table's own ordering, which in SharpCoreDB is the declared primary key's — refusing it with its own message
+        // beats "Unsupported SQL statement: CREATE CLUSTERED" (issue #931).
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "CLUSTERED", out _))
+        {
+            throw new InvalidOperationException(CreateIndexInclude.ClusteredNotSupported);
+        }
+
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "NONCLUSTERED", out int afterNonClustered))
+        {
+            cursor = afterNonClustered;
         }
 
         if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, IndexKeyword, out cursor))
@@ -976,47 +992,9 @@ public partial class SqlParser
         // PostgreSQL's spelling puts the method before the column list: ON t USING btree (col).
         CreateIndexMethod.TryRead(text, cursor, out var methodBeforeColumns, out cursor);
 
-        // The column list in parentheses after the table name: the identifier of every top-level item, unquoted. A
-        // quoted identifier (which may contain a ')' of its own) is skipped as one token while looking for the matching
-        // closing parenthesis.
+        // The column list in parentheses after the table name: the identifier of every top-level item, unquoted.
         var openParen = SqlIdentifierScanner.SkipWhitespace(text, cursor);
-        int columnEnd = -1;
-        if (openParen < text.Length && text[openParen] == '(')
-        {
-            for (int scan = openParen + 1; scan < text.Length;)
-            {
-                if (text[scan] == ')')
-                {
-                    columnEnd = scan;
-                    break;
-                }
-
-                if (text[scan] is '"' or '[' or '`'
-                    && SqlIdentifierScanner.TryReadIdentifier(text, scan, out _, out int quotedEnd))
-                {
-                    scan = quotedEnd;
-                    continue;
-                }
-
-                scan++;
-            }
-        }
-
-        if (columnEnd < 0)
-        {
-            throw new InvalidOperationException("CREATE INDEX requires column name in parentheses");
-        }
-
-        var columns = new List<string>();
-        foreach (var item in SqlInPredicate.SplitTopLevelComma(sql[(openParen + 1)..columnEnd]))
-        {
-            if (TryReadDdlIdentifier(item.AsSpan(), 0, out var columnName, out _))
-            {
-                columns.Add(columnName);
-            }
-        }
-
-        if (columns.Count == 0)
+        if (!CreateIndexInclude.TryReadIdentifierList(text, openParen, out var columns, out int columnEnd) || columns.Count == 0)
         {
             throw new InvalidOperationException("CREATE INDEX requires column name in parentheses");
         }
@@ -1034,12 +1012,11 @@ public partial class SqlParser
         // column list; the engine has always accepted it after the list too — a method after the list is now read by
         // the same reader, so both positions accept and refuse the same spellings (an unsupported method is refused
         // with its name instead of silently falling back to the default).
-        string? methodAfterColumns = null;
-        var afterParenIndex = columnEnd + 1;
-        if (methodBeforeColumns is null && afterParenIndex < text.Length)
-        {
-            CreateIndexMethod.TryRead(text, afterParenIndex, out methodAfterColumns, out _);
-        }
+        // Issue #931: USING and INCLUDE are read in either order by CreateIndexInclude, the one reader both storage
+        // layouts use — a USING written after INCLUDE used to be skipped, so the index silently became a hash index.
+        CreateIndexInclude.ReadTrailingClauses(
+            text, columnEnd + 1, methodBeforeColumns is not null, out var methodAfterColumns, out var includedColumns);
+        CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
 
         // ✅ Determine index type (BTREE or HASH)
         // Default to HASH for backward compatibility, use BTREE if specified
@@ -1060,6 +1037,7 @@ public partial class SqlParser
             Columns = columns,
             Kind = indexType == IndexType.BTree ? PersistedIndexDto.BTreeKind : PersistedIndexDto.HashKind,
             IsUnique = isUnique,
+            IncludedColumns = includedColumns.Count > 0 ? includedColumns : null,
             Sql = sql,
         });
         

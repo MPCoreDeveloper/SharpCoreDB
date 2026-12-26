@@ -1542,9 +1542,16 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        // CREATE INDEX / DROP INDEX — track in-memory so IndexExists() queries work
+        // CREATE INDEX / DROP INDEX — track in-memory so IndexExists() queries work. SQL Server's index kind is part
+        // of the prefix (CREATE [UNIQUE] [NON]CLUSTERED INDEX, issue #931): without these, the statement fell through
+        // to the DML path, whose parser accepted it and registered the index on a table object this path never
+        // persisted — the index was gone after a reopen.
         if (sqlSpan.StartsWith("CREATE UNIQUE INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase))
+            || sqlSpan.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("CREATE NONCLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("CREATE UNIQUE NONCLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("CREATE CLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
+            || sqlSpan.StartsWith("CREATE UNIQUE CLUSTERED INDEX", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteCreateIndexInternal(sql);
             return;
@@ -2575,26 +2582,32 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteCreateIndexInternal(string sql)
     {
-        // CREATE [UNIQUE] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted, spaces included.
+        // SQL Server spells the index kind between UNIQUE and INDEX (CREATE [UNIQUE] [NON]CLUSTERED INDEX, issue #931):
+        // a CLUSTERED index is refused with the message the parser gives too, and NONCLUSTERED is accepted.
+        if (Regex.IsMatch(sql, @"CREATE\s+(?:UNIQUE\s+)?CLUSTERED\s+INDEX\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)))
+        {
+            throw new InvalidOperationException(CreateIndexInclude.ClusteredNotSupported);
+        }
+
+        // CREATE [UNIQUE] [NONCLUSTERED] INDEX [IF NOT EXISTS] indexName ON tableName (columns); names may be quoted,
+        // spaces included. The clauses after the column list (USING, INCLUDE) are read by CreateIndexInclude, like the
+        // parser path does.
         var m = Regex.Match(sql,
-            @"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")(?:\s+USING\s+(" + SingleFileIdentifierPattern + @"))?\s*\(([^)]+)\)(?:\s*USING\s+(" + SingleFileIdentifierPattern + @"))?",
+            @"CREATE\s+(?:UNIQUE\s+)?(?:NONCLUSTERED\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @")(?:\s+USING\s+(" + SingleFileIdentifierPattern + @"))?\s*\(([^)]+)\)",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success) return;
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
         var tableName = UnquoteSingleFileTableName(m.Groups[2].Value);
-        string? methodText = null;
-        if (m.Groups[3].Success)
-        {
-            methodText = m.Groups[3].Value;
-        }
-        else if (m.Groups[5].Success)
-        {
-            methodText = m.Groups[5].Value;
-        }
 
-        var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(UnquoteSingleFileIdentifier(methodText));
-        var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        // The character right after the closing parenthesis of the key column list: the start of the trailing clauses.
+        var afterColumns = m.Groups[4].Index + m.Groups[4].Length + 1;
+        CreateIndexInclude.ReadTrailingClauses(
+            sql.AsSpan(), afterColumns, m.Groups[3].Success, out var tailMethod, out var includedColumns);
+
+        var methodText = m.Groups[3].Success ? UnquoteSingleFileIdentifier(m.Groups[3].Value) : tailMethod;
+        var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(methodText);
+        var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+(?:NONCLUSTERED\s+)?INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         if (!_tables.TryGetValue(tableName, out var table))
         {
@@ -2624,12 +2637,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             singleFileTable.VerifyUniqueIndexCanBeCreated(columns);
         }
 
+        CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
+
         table.RegisterIndexDefinition(new PersistedIndexDto
         {
             Name = indexName,
             Columns = columns,
             Kind = kind,
             IsUnique = unique,
+            IncludedColumns = includedColumns.Count > 0 ? includedColumns : null,
             Sql = sql,
         });
 

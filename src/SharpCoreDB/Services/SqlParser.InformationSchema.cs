@@ -156,12 +156,14 @@ public partial class SqlParser
     /// <summary>
     /// Columns of <c>information_schema.indexes</c>. This view is SharpCoreDB-specific — PostgreSQL
     /// exposes indexes through <c>pg_indexes</c> instead — and is the one the vector documentation
-    /// points at for index discovery (<c>docs/Vectors/VECTOR_MIGRATION_GUIDE.md</c>).
+    /// points at for index discovery (<c>docs/Vectors/VECTOR_MIGRATION_GUIDE.md</c>). <c>included_columns</c> is the
+    /// comma-joined <c>INCLUDE (...)</c> list a covering index was declared with (issue #931), <c>NULL</c> when the
+    /// index has none.
     /// </summary>
     private static readonly string[] InformationSchemaIndexesColumns =
     [
         TableCatalogColumn, TableSchemaColumn, TableNameColumn, "index_name",
-        ColumnNameColumn, "index_type", "is_unique", "is_primary"
+        ColumnNameColumn, "index_type", "is_unique", "is_primary", "included_columns"
     ];
 
 
@@ -912,6 +914,10 @@ public partial class SqlParser
                 ? table.Columns[table.PrimaryKeyIndex]
                 : null;
 
+            // Issue #931: the columns a covering index was declared with INCLUDE (...) are part of the definition; the
+            // catalogue reports them joined in declaration order on every row of the index.
+            var includedByName = IncludedColumnsByName(table);
+
             // One reader for every layout (IndexCatalog): it reads the declared definitions, so a reopened handle
             // reports the indexes the declaring session did. The engine's live registry used to drive this view, which
             // listed the automatic per-column indexes and then lost every row on the next open.
@@ -919,17 +925,35 @@ public partial class SqlParser
             {
                 rows.Add(NewInformationSchemaIndexRow(
                     catalog, tableName, indexName, columnName, indexType, isUnique,
-                    columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase)));
+                    columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase),
+                    includedByName.GetValueOrDefault(indexName)));
             }
         }
 
         return rows;
     }
 
+    /// <summary>The declared <c>INCLUDE</c> columns per index name, joined for the catalogue (issue #931).</summary>
+    /// <param name="table">The table whose definitions are read.</param>
+    /// <returns>Index name → comma-joined included columns; an index without any is absent.</returns>
+    private static Dictionary<string, string?> IncludedColumnsByName(ITable table)
+    {
+        var byName = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in table.RegisteredIndexDefinitions)
+        {
+            if (definition is { Name: { Length: > 0 } name, IncludedColumns: { Count: > 0 } included })
+            {
+                byName[name] = string.Join(",", included);
+            }
+        }
+
+        return byName;
+    }
+
     /// <summary>One <c>information_schema.indexes</c> row.</summary>
     private static Dictionary<string, object> NewInformationSchemaIndexRow(
         string catalog, string tableName, string indexName, string columnName,
-        string indexType, bool isUnique, bool isPrimary)
+        string indexType, bool isUnique, bool isPrimary, string? includedColumns)
     {
         var row = NewInformationSchemaRow(InformationSchemaIndexesColumns);
         row[TableCatalogColumn] = catalog;
@@ -939,6 +963,7 @@ public partial class SqlParser
         row["index_type"] = indexType;
         row["is_unique"] = isUnique ? "YES" : "NO";
         row["is_primary"] = isPrimary ? "YES" : "NO";
+        row["included_columns"] = includedColumns!;
         return row;
     }
 

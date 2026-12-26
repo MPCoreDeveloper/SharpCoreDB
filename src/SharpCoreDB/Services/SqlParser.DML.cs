@@ -413,6 +413,14 @@ public partial class SqlParser
                 ExecuteCreateIndex(sql, parts, wal);
                 break;
 
+            // Issue #931: SQL Server writes the index kind between UNIQUE and INDEX — CREATE [UNIQUE] [NON]CLUSTERED INDEX.
+            // Both spellings reach ExecuteCreateIndex, which accepts NONCLUSTERED and refuses CLUSTERED with its own
+            // message instead of the dispatch's "Unsupported SQL statement: CREATE NONCLUSTERED".
+            case (SqlConstants.CREATE, "NONCLUSTERED") when parts.Length > 2:
+            case (SqlConstants.CREATE, "CLUSTERED") when parts.Length > 2:
+                ExecuteCreateIndex(sql, parts, wal);
+                break;
+
             case (SqlConstants.INSERT, SqlConstants.INTO):
                 ExecuteInsert(sql, wal);
                 break;
