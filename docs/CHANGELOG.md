@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The T-SQL script preamble is read: the `SET` options and `USE` (spec 013 FR-8, issue #940, first pass).** A T-SQL
+  script that opens the way SSMS, `dotnet ef migrations script` and DbUp write it used to die on its first line with
+  `Unsupported SQL statement: SET NOCOUNT`. Under the T-SQL profile `SET NOCOUNT` and `SET XACT_ABORT` are accepted as
+  documented no-ops (the ADO provider returns row counts; a statement error already aborts the batch), `SET STATISTICS
+  IO|TIME ON|OFF` and `SET DATEFORMAT ymd` likewise, and `SET ANSI_NULLS`, `QUOTED_IDENTIFIER`, `ANSI_PADDING`,
+  `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `NUMERIC_ROUNDABORT` are accepted when `ON` — their `OFF`
+  spelling is **refused** by name (`SET ANSI_NULLS OFF is not accepted in the T-SQL profile: …`), as is `SET DATEFORMAT
+  mdy` and any option the engine does not model, because accepting them would change an answer. `USE [db]` is accepted
+  for the current database (`DB_NAME()`) and refused otherwise (`Database 'other_db' does not exist. Make sure that the
+  name is entered correctly.`). `SET TRANSACTION ISOLATION LEVEL …` and `SET @var = …` keep their own paths, and the
+  other profiles still refuse the preamble. Pinned by `TsqlPreambleTests` (9 cases, both layouts, plus the Native
+  guard); **red proof 6/9 failed before, 9/9 green after**; T-SQL + ANSI transaction classes 102/102; full default suite
+  **10221 total, 0 failed, 1 skipped**. Still open on #940: `SET IDENTITY_INSERT` per session.
 - **`EXEC sp_helpindex 't'` under the T-SQL profile (issue #937, third pass).** SQL Server's built-in procedure is
   answered as a query with SQL Server's three columns — `index_name`, `index_description` (`clustered, unique,
   primary key located on PRIMARY` / `nonclustered, unique located on PRIMARY` / `nonclustered located on PRIMARY`) and
@@ -156,6 +169,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the change 965.5 µs vs 945.0 µs (0.98×, both shapes read the rows); after the change 515.8–621.4 µs vs
   1040.5–1202.7 µs (**1.68×–2.03×**). Pinned by `CoveringIndexRangeTests` (11 cases).
 
+- **The SQLite oracle generates statement *sequences*, not only single statements (issue #983, outside review §5.2).**
+  `SqliteSequenceOracleTests` draws a base table and a seeded sequence of DML, transactions (`BEGIN` / `COMMIT` /
+  `ROLLBACK`), DDL and a `REOPEN` step, runs it on live SQLite and on SharpCoreDB on the single-file layout, and
+  compares the whole table plus one indexed read after **every** step; a failing sequence is shortened one step at a
+  time before it is reported, with its seed (`seed NNNN: …`), so the report is a minimal reproducer. The default run is
+  the gate (8 fixed seeds, ~30 s, green); `SQLITE_SEQUENCE_SCOPE=all` widens the same generator to the directory layout
+  and the covering-index statement (`CREATE INDEX … USING BTREE INCLUDE (n)`) — the nightly hunt, which is expected to
+  keep finding the open review findings (E.12 / #975, E.14 / #976, E.13 / #979) until those are fixed.
+  `SQLITE_SEQUENCE_SEED_START`, `SQLITE_SEQUENCE_SEEDS` and `SQLITE_SEQUENCE_FILTER` move the window and re-run one
+  seed. The nightly run is `.github/workflows/sequence-oracle-nightly.yml` (gate scope with new seeds, blocking; all
+  scopes with new seeds, informational). The sequence generator would have found E.10, E.11, E.12 and E.14 without
+  being told where to look — the review's prototype did, in 12 seconds per layout; this is the same generator inside
+  the project's own oracle.
 - **The SQLite oracle runs its corpus through the ADO.NET provider too, and the outside review's 72 matching cases are
   in the gating corpus (issue #985, outside review §7 recommendation 5).** `08-outside-review-2026-12.json` holds the
   review's 72 cases that already matched SQLite on both layouts (its 7 differing cases stay out until #973–#978 are

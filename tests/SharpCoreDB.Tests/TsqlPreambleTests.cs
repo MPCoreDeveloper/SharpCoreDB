@@ -1,0 +1,132 @@
+// <copyright file="TsqlPreambleTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Tests;
+
+using System;
+using System.Linq;
+using SharpCoreDB.Interfaces;
+using Xunit;
+
+/// <summary>
+/// The T-SQL script preamble (spec 013 FR-8, issue #940): the <c>SET</c> options and <c>USE</c> that open nearly every
+/// T-SQL script. Each option is either accepted as a documented no-op or refused with a message naming the option and
+/// the profile; <c>SET TRANSACTION ISOLATION LEVEL …</c> and <c>SET @var = …</c> keep their own paths, and the other
+/// profiles are not touched.
+/// </summary>
+public sealed class TsqlPreambleTests
+{
+    private const string Profile = "T-SQL profile";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NoOpOptions_AreAccepted_AndTheScriptRuns(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            foreach (var statement in new[]
+            {
+                "SET ANSI_NULLS ON", "SET QUOTED_IDENTIFIER ON", "SET NOCOUNT ON",
+                "SET ANSI_PADDING ON", "SET ANSI_WARNINGS ON", "SET ARITHABORT ON",
+                "SET CONCAT_NULL_YIELDS_NULL ON", "SET NUMERIC_ROUNDABORT ON",
+                "SET XACT_ABORT ON", "SET STATISTICS IO ON", "SET STATISTICS TIME OFF",
+                "SET DATEFORMAT ymd", "SET NOCOUNT OFF", "SET XACT_ABORT OFF",
+            })
+            {
+                db.ExecuteSQL(statement);
+            }
+
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT 1 AS v"), "v"));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefusedOptions_NameTheOptionAndTheProfile(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            foreach (var (statement, option) in new[]
+            {
+                ("SET ANSI_NULLS OFF", "ANSI_NULLS"),
+                ("SET QUOTED_IDENTIFIER OFF", "QUOTED_IDENTIFIER"),
+                ("SET ANSI_PADDING OFF", "ANSI_PADDING"),
+                ("SET ANSI_WARNINGS OFF", "ANSI_WARNINGS"),
+                ("SET ARITHABORT OFF", "ARITHABORT"),
+                ("SET CONCAT_NULL_YIELDS_NULL OFF", "CONCAT_NULL_YIELDS_NULL"),
+                ("SET NUMERIC_ROUNDABORT OFF", "NUMERIC_ROUNDABORT"),
+                ("SET DATEFORMAT mdy", "DATEFORMAT"),
+                ("SET ROWCOUNT 10", "ROWCOUNT"),
+                ("SET IDENTITY_INSERT [t] ON", "IDENTITY_INSERT"),
+                ("SET STATISTICS XML ON", "STATISTICS"),
+            })
+            {
+                var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL(statement));
+                Assert.Contains(option, ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains(Profile, ex.Message, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Use_CurrentDatabaseIsAccepted_AnyOtherIsRefused(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            var current = Text(db.ExecuteQuery("SELECT DB_NAME() AS name"), "name")[0];
+
+            db.ExecuteSQL($"USE [{current}]");
+
+            var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("USE [other_db]"));
+            Assert.Contains("other_db", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("does not exist", ex.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SetTransactionIsolation_StillWorks_UnderTsql(bool singleFile)
+    {
+        Run(singleFile, db => db.ExecuteSQL("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"));
+    }
+
+    [Fact]
+    public void NativeProfile_DoesNotAcceptThePreamble()
+    {
+        using var host = new DialectProfileTestHost("SCDB_PreambleNative", "preamblenative");
+        var db = host.Open(SqlDialectKind.Native, singleFile: false);
+        try
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("SET NOCOUNT ON"));
+            Assert.Contains("Unsupported SQL statement", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    private static string[] Text(System.Collections.Generic.IEnumerable<System.Collections.Generic.Dictionary<string, object>> rows, string column) =>
+        [.. System.Linq.Enumerable.Select(rows, row => Convert.ToString(row[column], System.Globalization.CultureInfo.InvariantCulture) ?? "NULL")];
+
+    private static void Run(bool singleFile, Action<IDatabase> body)
+    {
+        using var host = new DialectProfileTestHost("SCDB_Preamble", "preamble");
+        var db = host.Open(SqlDialectKind.TSql, singleFile);
+        try
+        {
+            body(db);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+}
