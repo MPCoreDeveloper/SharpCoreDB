@@ -19,7 +19,8 @@ internal static class TsqlSessionPreamble
     /// <summary>The outcome of reading a preamble statement.</summary>
     /// <param name="Handled">Whether the statement is a preamble statement (the caller must not fall through).</param>
     /// <param name="Refusal">The message to throw, or <see langword="null"/> when the statement is accepted.</param>
-    internal readonly record struct Outcome(bool Handled, string? Refusal);
+    /// <param name="IdentityInsert">The <c>SET IDENTITY_INSERT &lt;table&gt; ON|OFF</c> the statement asks for, when it is one.</param>
+    internal readonly record struct Outcome(bool Handled, string? Refusal, (string Table, bool On)? IdentityInsert = null);
 
     /// <summary>
     /// Options accepted as a no-op in both spellings: <c>NOCOUNT</c> (the ADO provider returns row counts; there is no
@@ -93,6 +94,11 @@ internal static class TsqlSessionPreamble
             return new Outcome(false, null); // SET TRANSACTION ISOLATION LEVEL … stays with the ANSI path
         }
 
+        if (option == "IDENTITY_INSERT")
+        {
+            return DecideIdentityInsert(tokens);
+        }
+
         if (option == "STATISTICS")
         {
             bool known = tokens.Count >= 4
@@ -131,6 +137,23 @@ internal static class TsqlSessionPreamble
         }
 
         return new Outcome(true, $"SET {tokens[1]} is not an option this engine models; it is refused in the {Profile}.");
+    }
+
+    /// <summary>
+    /// Reads <c>SET IDENTITY_INSERT &lt;table&gt; ON|OFF</c> (issue #940): the table name may be bracketed, quoted or
+    /// schema-qualified (<c>[dbo].[Statuses]</c>), so everything between the option and the final <c>ON</c>/<c>OFF</c>
+    /// token is the name. The caller validates the table and keeps the per-session state.
+    /// </summary>
+    private static Outcome DecideIdentityInsert(List<string> tokens)
+    {
+        const string invalid = "Invalid SET IDENTITY_INSERT statement: SET IDENTITY_INSERT <table> ON|OFF.";
+        if (tokens.Count < 4 || !TryReadOnOff(tokens[^1], out bool on))
+        {
+            return new Outcome(true, invalid);
+        }
+
+        string table = string.Join(string.Empty, tokens.GetRange(2, tokens.Count - 3));
+        return table.Length == 0 ? new Outcome(true, invalid) : new Outcome(true, null, (table, on));
     }
 
     private static bool TryReadOnOff(string token, out bool on)

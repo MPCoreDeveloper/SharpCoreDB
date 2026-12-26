@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`SET IDENTITY_INSERT <table> ON|OFF` is read, with SQL Server's rules (issue #940, second pass — the statement
+  half).** Under the T-SQL profile the statement turns the flag on for a table that has an `IDENTITY` column
+  (`[Statuses]`, `[dbo].[Statuses]` and `"Statuses"` spellings alike), keeps it **per session** next to `@variables`,
+  and is refused the way SQL Server refuses it: a second `ON` for another table fails with `IDENTITY_INSERT is already
+  ON for table 'Statuses'. Cannot perform SET operation for table 'Others'.`, a table without an identity column and a
+  table that does not exist fail with `Object '…' does not exist or does not have an identity column.`, and `OFF` is
+  accepted when nothing is on. Pinned by `TsqlPreambleTests` (13 cases now: the ON/OFF rules, the schema-qualified
+  spelling, the malformed statement, and the per-session isolation via `DialectContext.Push`); **red proof 4/13 failed
+  before, 13/13 green after**; T-SQL classes 76/76. **Still open on #940:** the INSERT side — an explicit value for the
+  identity column is accepted today and must be refused unless `IDENTITY_INSERT` is ON for that table, and the counter
+  must move past an inserted value.
 - **The T-SQL script preamble is read: the `SET` options and `USE` (spec 013 FR-8, issue #940, first pass).** A T-SQL
   script that opens the way SSMS, `dotnet ef migrations script` and DbUp write it used to die on its first line with
   `Unsupported SQL statement: SET NOCOUNT`. Under the T-SQL profile `SET NOCOUNT` and `SET XACT_ABORT` are accepted as

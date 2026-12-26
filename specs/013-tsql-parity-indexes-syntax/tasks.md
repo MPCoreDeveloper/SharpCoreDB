@@ -166,9 +166,15 @@ T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
 - [ ] T020 [US4] `SET IDENTITY_INSERT t ON|OFF` honoured per session (explicit values into the identity column, counter
   advanced, second table refused); `USE [db]` current/unknown. **`USE` done 2026-12-26 (issue #940, first pass):**
   `USE [db]` accepted when it names the current database (`GetTsqlDatabaseName()`), refused with SQL Server's Msg 911
-  wording otherwise (`TsqlPreambleTests.Use_CurrentDatabaseIsAccepted_AnyOtherIsRefused`, both layouts). `SET
-  IDENTITY_INSERT` is still refused as an option this engine does not model — the per-session honouring is the next
-  pass.
+  wording otherwise (`TsqlPreambleTests.Use_CurrentDatabaseIsAccepted_AnyOtherIsRefused`, both layouts).
+  **`SET IDENTITY_INSERT` statement half done 2026-12-26 (issue #940, second pass):** `TsqlSessionPreamble` parses
+  `SET IDENTITY_INSERT <table> ON|OFF` (bare, bracketed, quoted, schema-qualified) and
+  `SqlParser.TSql.Variables` keeps the active table **per session** next to `@variables`; the table must exist and
+  have an identity column (`Object '…' does not exist or does not have an identity column.`), one table at a time
+  (Msg 8107 wording `IDENTITY_INSERT is already ON for table '…'. Cannot perform SET operation for table '…'.`),
+  `OFF` accepted when nothing is on. `TsqlPreambleTests` grew to 13 cases (red 4/13 before, 13/13 after); T-SQL
+  classes 76/76. **Still open:** the INSERT side — refuse an explicit identity value unless the flag is ON for that
+  table (SQL Server Msg 544 wording) and move the identity counter past an inserted value, on both layouts.
 - [ ] T021 [US4] The SSMS preamble script end-to-end on both layouts; `SET TRANSACTION ISOLATION LEVEL` under `TSql`
   still works; probe cases.
 - [ ] T022 [US4] Red proof, wider suite, `docs/CHANGELOG.md` entry for #940.

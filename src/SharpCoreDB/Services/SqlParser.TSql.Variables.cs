@@ -19,6 +19,95 @@ public partial class SqlParser
             DialectContext.CurrentSessionKey ?? string.Empty,
             static _ => new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase));
 
+    /// <summary>The table <c>SET IDENTITY_INSERT … ON</c> is in effect for, per session (issue #940).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _tsqlIdentityInsertSessions =
+        new(StringComparer.Ordinal);
+
+    private string? TsqlIdentityInsertTable
+    {
+        get => _tsqlIdentityInsertSessions.TryGetValue(DialectContext.CurrentSessionKey ?? string.Empty, out var table)
+            ? table
+            : null;
+        set
+        {
+            string key = DialectContext.CurrentSessionKey ?? string.Empty;
+            if (value is null)
+            {
+                _tsqlIdentityInsertSessions.TryRemove(key, out _);
+            }
+            else
+            {
+                _tsqlIdentityInsertSessions[key] = value;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <c>SET IDENTITY_INSERT &lt;table&gt; ON</c> is in effect for <paramref name="tableName"/> in this
+    /// session (issue #940).
+    /// </summary>
+    /// <param name="tableName">The table the statement writes.</param>
+    /// <returns><see langword="true"/> when explicit values may go into that table's identity column.</returns>
+    internal bool IsTsqlIdentityInsertOn(string tableName) =>
+        IsTSqlProfile
+        && TsqlIdentityInsertTable is { } active
+        && active.Equals(tableName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The ordinal of the table's identity column (T-SQL <c>IDENTITY(seed, step)</c>), or -1.</summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The column ordinal, or -1 when the table has no identity column.</returns>
+    internal static int IdentityOrdinalOf(Interfaces.ITable table)
+    {
+        for (int i = 0; i < table.ColumnGenerationKinds.Count; i++)
+        {
+            if (ColumnGenerationKind.IdentityGenerationOf(ColumnGenerationKind.At(table.ColumnGenerationKinds, i)) is not null)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Applies <c>SET IDENTITY_INSERT &lt;table&gt; ON|OFF</c> (issue #940): the table must exist and have an identity
+    /// column, one table may be ON at a time (SQL Server Msg 8107 wording), and <c>OFF</c> with nothing ON is accepted.
+    /// </summary>
+    /// <param name="requestedTable">The table name as written (optionally schema-qualified).</param>
+    /// <param name="on">Whether the statement turns it on.</param>
+    private void ApplyTsqlIdentityInsert(string requestedTable, bool on)
+    {
+        string localName = requestedTable;
+        int dot = localName.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            localName = localName[(dot + 1)..];
+        }
+
+        var table = SqlForeignKeyEnforcement.FindTable(tables, localName);
+        if (table is null || IdentityOrdinalOf(table) < 0)
+        {
+            throw new InvalidOperationException(
+                $"Object '{requestedTable}' does not exist or does not have an identity column.");
+        }
+
+        string? active = TsqlIdentityInsertTable;
+        if (active is not null && !active.Equals(table.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"IDENTITY_INSERT is already ON for table '{active}'. Cannot perform SET operation for table '{table.Name}'.");
+        }
+
+        if (!on)
+        {
+            // OFF is accepted when nothing is ON, and turns the active table off.
+            TsqlIdentityInsertTable = null;
+            return;
+        }
+
+        TsqlIdentityInsertTable = table.Name;
+    }
+
     private static readonly Regex TsqlConvertPattern = new(
         @"\bCONVERT\s*\(\s*(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*,\s*(?<expr>(?:[^()]|\([^()]*\))+?)(?:\s*,\s*(?:[^()]|\([^()]*\))+?)?\s*\)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
@@ -111,6 +200,11 @@ public partial class SqlParser
             if (preamble.Refusal is { } refusal)
             {
                 throw new InvalidOperationException(refusal);
+            }
+
+            if (preamble.IdentityInsert is { } identityInsert)
+            {
+                ApplyTsqlIdentityInsert(identityInsert.Table, identityInsert.On);
             }
 
             return true;

@@ -61,7 +61,6 @@ public sealed class TsqlPreambleTests
                 ("SET NUMERIC_ROUNDABORT OFF", "NUMERIC_ROUNDABORT"),
                 ("SET DATEFORMAT mdy", "DATEFORMAT"),
                 ("SET ROWCOUNT 10", "ROWCOUNT"),
-                ("SET IDENTITY_INSERT [t] ON", "IDENTITY_INSERT"),
                 ("SET STATISTICS XML ON", "STATISTICS"),
             })
             {
@@ -86,6 +85,72 @@ public sealed class TsqlPreambleTests
             var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("USE [other_db]"));
             Assert.Contains("other_db", ex.Message, StringComparison.Ordinal);
             Assert.Contains("does not exist", ex.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SetIdentityInsert_TurnsOnAndOff_BySqlServersRules(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [Statuses] ([Id] INT IDENTITY(1,1) PRIMARY KEY, [Name] TEXT)");
+            db.ExecuteSQL("CREATE TABLE [Others] ([Id] INT IDENTITY(1,1) PRIMARY KEY, [Name] TEXT)");
+            db.ExecuteSQL("CREATE TABLE [Plain] ([Id] INT PRIMARY KEY, [Name] TEXT)");
+
+            // OFF with nothing ON is accepted, as SQL Server accepts it.
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+
+            // ON for a table with an identity column — bare and schema-qualified spellings.
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON");
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON"); // idempotent for the same table
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+            db.ExecuteSQL("SET IDENTITY_INSERT [dbo].[Statuses] ON");
+
+            // One table at a time: a second ON for another table is refused, with SQL Server's wording.
+            var busy = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("SET IDENTITY_INSERT [Others] ON"));
+            Assert.Contains("IDENTITY_INSERT is already ON for table 'Statuses'", busy.Message, StringComparison.Ordinal);
+            Assert.Contains("Cannot perform SET operation for table 'Others'", busy.Message, StringComparison.Ordinal);
+
+            // The active table is released by its own OFF; then the other table can be turned on.
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+            db.ExecuteSQL("SET IDENTITY_INSERT [Others] ON");
+            db.ExecuteSQL("SET IDENTITY_INSERT [Others] OFF");
+
+            // A table without an identity column, and a table that does not exist, are refused.
+            var noIdentity = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("SET IDENTITY_INSERT [Plain] ON"));
+            Assert.Contains("does not have an identity column", noIdentity.Message, StringComparison.Ordinal);
+            var missing = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("SET IDENTITY_INSERT [Missing] ON"));
+            Assert.Contains("does not exist", missing.Message, StringComparison.Ordinal);
+
+            // Malformed statements are refused by name.
+            var malformed = Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] MAYBE"));
+            Assert.Contains("IDENTITY_INSERT", malformed.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SetIdentityInsert_IsPerSession(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [Statuses] ([Id] INT IDENTITY(1,1) PRIMARY KEY, [Name] TEXT)");
+
+            using (SharpCoreDB.Services.DialectContext.Push(SqlDialectKind.TSql, "identity-session-a"))
+            {
+                db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON");
+            }
+
+            // Another session does not see the flag: it can turn the same table on, and OFF is a no-op there.
+            using (SharpCoreDB.Services.DialectContext.Push(SqlDialectKind.TSql, "identity-session-b"))
+            {
+                db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+                db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON");
+                db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+            }
         });
     }
 
