@@ -569,6 +569,41 @@ public partial class Table
         return key.ToString();
     }
 
+    /// <summary>
+    /// Checks that a <c>UNIQUE</c> index can be created over the rows the table holds now, without registering
+    /// anything — the directory-layout twin of <see cref="SingleFileTable.VerifyUniqueIndexCanBeCreated"/> (issue #978,
+    /// outside review E.5). SQLite refuses the statement when the data already violates the key; registering the index
+    /// anyway left a "unique" index over duplicate rows. A NULL in any key column never conflicts, as in SQLite.
+    /// </summary>
+    /// <param name="columns">The index's columns, in declaration order.</param>
+    /// <exception cref="InvalidOperationException">A column does not exist, or the rows already contain a duplicate.</exception>
+    internal void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+
+        var keyColumns = new List<string>(columns.Count);
+        foreach (var column in columns)
+        {
+            var declared = this.Columns.Find(candidate => candidate.Equals(column, StringComparison.OrdinalIgnoreCase));
+            if (declared is null)
+            {
+                throw new InvalidOperationException($"no such column: {column}");
+            }
+
+            keyColumns.Add(declared);
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in SelectInternal(where: null, orderBy: null, asc: true, noEncrypt: false))
+        {
+            if (CompositeKey(keyColumns, row) is { } key && !seen.Add(key))
+            {
+                throw new InvalidOperationException(
+                    $"UNIQUE constraint failed: {string.Join(", ", keyColumns.Select(column => $"{Name}.{column}"))}");
+            }
+        }
+    }
+
     private static bool TouchesAnyColumn(Dictionary<string, object> updates, List<string> columns)
     {
         foreach (var column in columns)

@@ -1024,6 +1024,14 @@ public partial class SqlParser
             out var includedColumns, out var dropExisting);
         CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
 
+        // Issue #978 (outside review E.5): a UNIQUE index is only honest when the rows already in the table satisfy it.
+        // The single-file layout validated through SingleFileTable.VerifyUniqueIndexCanBeCreated; the directory layout
+        // registered the index over existing duplicates and reported success.
+        if (isUnique && table is SharpCoreDB.DataStructures.Table directoryTable)
+        {
+            directoryTable.VerifyUniqueIndexCanBeCreated(columns);
+        }
+
         // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
         // the index instead of only replacing the record.
         if (dropExisting)
