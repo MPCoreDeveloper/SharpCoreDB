@@ -3,7 +3,9 @@
 **Feature**: `specs/017-outside-review-2026-12` | **Created**: 2026-12-26
 
 **Status**: planning only. Phase 0 (intake, contract, issues) is **done**; every task below is the work of the issue it
-names and **none of it is started** by this delivery.
+names and **none of it is started** by this delivery. The phase order follows the reviewer's cover email ("if you only
+have time for three things"): the two single-file data-loss fixes (#970, #969) first, then the harness (#983, #984, and
+the rest beside them), then the remaining differences.
 
 **Issues**: epic **#971** — children **#972** (E.1), **#973** (E.2), **#974** (E.3), **#975** (E.12), **#976** (E.14),
 **#977** (E.4), **#978** (E.5), **#979** (E.13), **#980** (pgwire SQLSTATE), **#981** (swallowed failures), **#982**
@@ -28,18 +30,28 @@ sizes the convergence epic in weeks).
 - [x] T004 Record the ownership boundary against spec 013 / epic #943 in `spec.md` §6 (E.13 stays with that owner;
       nothing here touches `SqlParser.TSql*.cs`, the `Tsql*` classes or the T-SQL/Postgres probe corpora).
 
-## Phase 1 — Harness first (guards every fix in Phase 2)
+## Phase 1 — The two data-loss fixes first (reviewer priority 1)
 
-- [ ] T010 **#983** *(M)* Extend the SQLite oracle with statement sequences: `BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/
+- [ ] T020 **#970** *(M, E.11)* Single-file: after a `ROLLBACK`, the file on disk must be valid before the call returns
+      — a kill, or a second transaction closed, must not leave `Checksum mismatch for block 'table:t:data'`. Re-run
+      both measured sequences (10 of 10 unreadable on 2.3.21) and pin them with a reopen in the test. Do this one
+      first: #969 sits in the same undo path.
+- [ ] T021 **#969** *(M, E.10)* Single-file: a table created inside a transaction joins it (or the statement is
+      refused), and a failed `COMMIT`/`ROLLBACK` never leaves the connection silently inside the transaction. Test
+      **with a reopen** (the open connection shows the right values).
+
+## Phase 2 — Harness (guards every later fix)
+
+- [ ] T010 **#983** *(M, reviewer priority 2)* Extend the SQLite oracle with statement sequences: `BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/
       `ROLLBACK TO`, `CREATE TABLE`, `CREATE INDEX`, DML, `REOPEN`; compare the whole table and one indexed read after
       every step, and the error state; shorten a failing sequence and print seed + sequence. Fixed seeds in the
       default gate, new seeds nightly. Red proof: the four sequences of `spec.md` §5.2 (SC-002).
-- [ ] T011 **#984** *(S–M)* Add the 11 test projects CI never runs to the CI filter (or state "not covered by CI" in
+- [ ] T011 **#984** *(S–M, reviewer priority 3)* Add the 11 test projects CI never runs to the CI filter (or state "not covered by CI" in
       the package readme); remove the class-level `Performance` trait from `AsyncTests` and
       `BlockRegistryBatchingTests`; fix whatever the first full run reports.
 - [ ] T012 **#985** *(M)* Run the shared corpus through the engine **and** the ADO.NET provider (and EF Core where it
       applies), compare the state after a failed statement, and add `audit-oracle-cases-matching.json` as a new
-      `tests/Probes/Sqlite/` file (the 72 cases that already match). The 7 differing cases wait for Phase 2.
+      `tests/Probes/Sqlite/` file (the 72 cases that already match). The 7 differing cases wait for Phase 3.
 - [ ] T013 **#986** *(S)* Put the three appendix-G texts into the workflow: the acceptance block into the issue
       template, the sibling checklist into the fix rule (`.clinerules/00-bug-fix-duty.md`) with "answered in the commit
       message", the state checklist into the spec template; add the independent-session check to `AGENTS.md`; make
@@ -47,14 +59,8 @@ sizes the convergence epic in weeks).
 - [ ] T014 **#987** *(S)* One CI job with `TZ= Pacific/Auckland` and `LANG/LC_ALL=nl_NL.UTF-8` running the engine and
       EF Core suites (appendix G's YAML sketch); fix what it finds rather than excluding it.
 
-## Phase 2 — The measured behaviour differences (in this order)
+## Phase 3 — The remaining measured behaviour differences (in this order)
 
-- [ ] T020 **#970** *(M, E.11)* Single-file: after a `ROLLBACK`, the file on disk must be valid before the call returns
-      — a kill, or a second transaction closed, must not leave `Checksum mismatch for block 'table:t:data'`. Re-run
-      both measured sequences (10 of 10 unreadable on 2.3.21).
-- [ ] T021 **#969** *(M, E.10)* Single-file: a table created inside a transaction joins it (or the statement is
-      refused), and a failed `COMMIT`/`ROLLBACK` never leaves the connection silently inside the transaction. Test
-      **with a reopen**. Do #970 first: both sit in the same undo path.
 - [ ] T022 **#972** *(S–M, E.1)* Directory: `ROLLBACK` restores the index entries with the row state; indexed read
       and scan agree after a rollback and after a reopen; sibling index kinds on the checklist.
 - [ ] T023 **#975** *(M, E.12)* Directory: a transaction reads its own `UPDATE`/`DELETE` consistently through the
@@ -79,20 +85,20 @@ sizes the convergence epic in weeks).
       promise ledger P-003/P-009, `CONFORMANCE.md` row E; decide `RecoveryManager` (delete with its tests if the undo
       log replaces it) and note the `WalManager.LogWriteAsync` truncation trap. Comes with T026's decision.
 
-## Phase 2b — #979 (E.13), owned by spec 013 / #932
+## Phase 3b — #979 (E.13), owned by spec 013 / #932
 
 - [ ] T035 **#979** *(S, E.13)* Directory: after `ROLLBACK`, a covering B-tree index (`INCLUDE`) returns the restored
       payload, not the rolled-back value; hash and single-file pinned correct. **Not worked by a session on the other
       spec-017 items** (claim rule: the owner of #932/spec 013 takes it; coordinate the rollback hook with T022).
 
-## Phase 3 — Hygiene, weight
+## Phase 4 — Hygiene, weight
 
 - [ ] T040 **#988** *(S per step, M total)* Nullability and hiding codes out of the root `NoWarn`, project by project;
       one version property; one solution file; one reference switch. Mechanical commits only.
 - [ ] T041 **#990** *(S)* Move `Examples/Web/Orchardcore` out; no build/CI/solution reference left; the examples
       readme links to the new home.
 
-## Phase 4 — Convergence (epic #989), gated on Phase 1
+## Phase 5 — Convergence (epic #989), gated on Phase 2
 
 - [ ] T050 **#989 step 1** Predicate evaluator: route `SELECT` and DML on both layouts through `SqlWhereEvaluator`;
       the `WHERE` corpus green on both layouts; no new evaluator added.
@@ -112,8 +118,8 @@ sizes the convergence epic in weeks).
 - **T026 (#974) → T031 (#982)**: the manual sentence about DDL inside a transaction follows the decision.
 - **T029 (#980) and T030 (#981) share the typed-exception work**; one session may carry both. T030's repro (fault
   injection) does not depend on T010.
-- T011 (#984), T013 (#986), T014 (#987), T040 (#988), T041 (#990) are independent of Phase 2 and may run in any order
+- T011 (#984), T013 (#986), T014 (#987), T040 (#988), T041 (#990) are independent of Phase 3 and may run in any order
   after T010's generator shape is agreed (T011 adds suites that will use it).
-- **Every Phase 2 task closes only after its reviewer sequence is re-run in the closing session, with the version
+- **Every Phase 1 and Phase 3 task closes only after its reviewer sequence is re-run in the closing session, with the version
   named** (`.clinerules/30-issue-closure.md`); a fix on `master` but unreleased keeps the issue open.
 

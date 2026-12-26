@@ -3,9 +3,11 @@
 **Feature**: `specs/017-outside-review-2026-12/spec.md` | **Created**: 2026-12-26
 
 **Delivery rule**: this delivery is **plan, contract and issues only** — no product code. The work below is executed
-**issue by issue** (one issue, one session, claimed with a comment), in the phase order below. Phases 1 (the harness)
-come first because every later fix is judged by it, which is the review's own ordering (recommendation 2 and 3 outrank
-the individual fixes).
+**issue by issue** (one issue, one session, claimed with a comment), in the phase order below. The order is the
+reviewer's own ("if you only have time for three things", cover email of 26 December 2026): **1.** the two single-file
+data-loss fixes, *with tests that reopen the file* (#970, #969); **2.** the sequence oracle (#983); **3.** the other 11
+test projects in CI (#984) — with the rest of the harness beside them, because every later fix is judged by it; then
+the remaining measured differences, hygiene, and the convergence epic last.
 
 ## Technical context
 
@@ -47,65 +49,73 @@ the individual fixes).
       and link them to the epic (no duplicates filed).
 - [x] T003 Write `spec.md`, `plan.md`, `tasks.md`, `contracts/acceptance-matrix.md`, `checklists/requirements.md`.
 
-### Phase 1 — Harness first (guards every later fix)
-
-| Issue | What | Why first |
-|---|---|---|
-| **#983** | sequence oracle: `BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`DDL`/`REOPEN`, compare after each step, shorten a failing sequence, fixed seeds in the gate, new seeds nightly | the prototype found E.10, E.11, E.12, E.14 in 12 s per layout; it is the red proof for Phase 2 |
-| **#984** | CI runs the 11 missing test projects; retag `AsyncTests` / `BlockRegistryBatchingTests` | 626 test methods over published packages start counting |
-| **#985** | one shared corpus through engine / ADO.NET / EF Core / wire; add the 72 matching cases | 4 of the 5 SQLite diffs would have been caught by it |
-| **#986** | acceptance block, state checklist, sibling checklist, fresh-session check in the rule files | the three texts the review supplies (appendix G) are cheap and they are what Phase 2's issues already use |
-| **#987** | one CI job in a non-UTC time zone and a non-English culture | makes a whole class of defects visible to CI |
-
-Note the gate order: #983/#985 must not turn CI red on the open findings — start from the fixed case set, or gate the
-known sequences by seed — and they must turn red on the four sequences **before** Phase 2 fixes them (that is the
-proof).
-
-### Phase 2 — The measured behaviour differences
-
-Order inside the phase: the two that lose data first, then the silent wrong answers, then the decisions, then the error
-surface. Each issue is closed only after its reviewer sequence is re-run in the closing session
-(`.clinerules/30-issue-closure.md`).
+### Phase 1 — The two data-loss fixes first (reviewer priority 1)
 
 | Order | Issue | Finding | Layout | Size |
 |---|---|---|---|---|
-| 1 | **#970** | E.11 — after a `ROLLBACK` the single-file file can be unreadable | single-file | M |
+| 1 | **#970** | E.11 — after a `ROLLBACK` the single-file file can be unreadable (a process kill, or the connection closed inside the next transaction) | single-file | M |
 | 2 | **#969** | E.10 — a `CREATE TABLE` inside a transaction loses the later writes after a reopen | single-file | M |
-| 3 | **#972** | E.1 — `ROLLBACK` leaves an index stale | directory | S–M |
-| 4 | **#975** | E.12 — a transaction does not see its own `UPDATE`/`DELETE` in a scan | directory | M |
-| 5 | **#976** | E.14 — `ORDER BY` ignored when an index answers the `WHERE` | directory | S |
-| 6 | **#973** | E.2 — `CASE` in the `WHERE` of `UPDATE`/`DELETE` matches nothing | both | M |
-| 7 | **#974** | E.3 — DDL inside a transaction is not rolled back; **owner decides** D1 (join) or D2 (refuse) first | both | M |
-| 8 | **#977** | E.4 — a dangling `AND` is accepted; the layouts delete different rows | both | S |
-| 9 | **#978** | E.5 — `CREATE UNIQUE INDEX` over existing duplicates succeeds | directory | S |
-| 10 | **#980** | pgwire SQLSTATE mapping (constraint errors, missing table) | server | M |
-| 11 | **#981** | swallowed scan/sort failures (read in the code — write the repro first) | both | M |
-| 12 | **#982** | the documentation claims: manual, `DURABILITY.md`, promise ledger, `CONFORMANCE.md`; the `RecoveryManager` decision | docs | S |
 
-Dependencies inside Phase 2: **#969/#970 before #974** if D1 (DDL joins the transaction) is chosen — the single-file DDL
+Both are fixed **with a test that reopens the file** — the open connection shows the right values, the review says so
+for both findings, and the reviewer's own sequences are in the issues. No harness is needed to start these two. **#970
+first**: both sit in the same undo path, and #974 (E.3) depends on them if D1 is chosen.
+
+### Phase 2 — Harness (guards every later fix)
+
+| Issue | What | Why now |
+|---|---|---|
+| **#983** | sequence oracle: `BEGIN`/`COMMIT`/`ROLLBACK`/`SAVEPOINT`/`DDL`/`REOPEN`, compare after each step, shorten a failing sequence, fixed seeds in the gate, new seeds nightly | the reviewer's priority 2; the prototype found E.10, E.11, E.12, E.14 in 12 s per layout; it is the red proof for Phase 3 |
+| **#984** | CI runs the 11 missing test projects; retag `AsyncTests` / `BlockRegistryBatchingTests` | the reviewer's priority 3; 626 test methods over published packages start counting |
+| **#985** | one shared corpus through engine / ADO.NET / EF Core / wire; add the 72 matching cases | 4 of the 5 SQLite diffs would have been caught by it |
+| **#986** | acceptance block, state checklist, sibling checklist, fresh-session check in the rule files | the reviewer's "two cheaper habits" plus the paste-ready texts of appendix G — and Phase 3's issues already use them |
+| **#987** | one CI job in a non-UTC time zone and a non-English culture | makes a whole class of defects visible to CI |
+
+Note the gate order: #983/#985 must not turn CI red on the open findings — start from the fixed case set, or gate the
+known sequences by seed — and they must turn red on the four sequences **before** Phase 3 fixes them (that is the
+proof).
+
+### Phase 3 — The remaining measured behaviour differences
+
+Order inside the phase: the silent wrong answers first, then the decisions, then the error surface. Each issue is
+closed only after its reviewer sequence is re-run in the closing session (`.clinerules/30-issue-closure.md`).
+
+| Order | Issue | Finding | Layout | Size |
+|---|---|---|---|---|
+| 1 | **#972** | E.1 — `ROLLBACK` leaves an index stale | directory | S–M |
+| 2 | **#975** | E.12 — a transaction does not see its own `UPDATE`/`DELETE` in a scan | directory | M |
+| 3 | **#976** | E.14 — `ORDER BY` ignored when an index answers the `WHERE` | directory | S |
+| 4 | **#973** | E.2 — `CASE` in the `WHERE` of `UPDATE`/`DELETE` matches nothing | both | M |
+| 5 | **#974** | E.3 — DDL inside a transaction is not rolled back; **owner decides** D1 (join) or D2 (refuse) first | both | M |
+| 6 | **#977** | E.4 — a dangling `AND` is accepted; the layouts delete different rows | both | S |
+| 7 | **#978** | E.5 — `CREATE UNIQUE INDEX` over existing duplicates succeeds | directory | S |
+| 8 | **#980** | pgwire SQLSTATE mapping (constraint errors, missing table) | server | M |
+| 9 | **#981** | swallowed scan/sort failures (read in the code — write the repro first) | both | M |
+| 10 | **#982** | the documentation claims: manual, `DURABILITY.md`, promise ledger, `CONFORMANCE.md`; the `RecoveryManager` decision | docs | S |
+
+Dependencies: **#969/#970 (Phase 1) before #974** if D1 (DDL joins the transaction) is chosen — the single-file DDL
 path is the same code. **#972 before #979** (same rollback path, plain index first). **#974 before #982** (the manual
 sentence about DDL in a transaction follows the decision). **#981 before #980** is not required, but a typed constraint
 exception family serves both — do #981 and #980 in the same session if they share the exception work.
 
-### Phase 2b — #979 (E.13), the one overlap
+### Phase 3b — #979 (E.13), the one overlap
 
 **#979** is filed but belongs to the covering-index code of #932 / spec 012 / spec 013 (directory index maintenance on
 `ROLLBACK`). It is worked by whoever owns that code, not by a session on the other spec-017 items. If that owner takes
 it, #972's fix and #979's should share the same rollback hook — coordinate in the issue, not by editing each other's
 branch.
 
-### Phase 3 — Hygiene, weight, locale
+### Phase 4 — Hygiene, weight, locale
 
 - **#988** mechanical hygiene: nullability codes out of the root `NoWarn` (project by project), one version property,
   one solution file, one reference switch — mechanical commits, no behaviour change, bisectable.
 - **#990** move the OrchardCore example out (2,502 of 5,426 tracked files).
-- **#987** the locale/time-zone CI job (listed in Phase 1 because it is a harness gate).
+- **#987** the locale/time-zone CI job (listed in Phase 2 because it is a harness gate).
 
-### Phase 4 — Convergence (epic #989), gated
+### Phase 5 — Convergence (epic #989), gated
 
 Only after #983 (sequence oracle) and #985 (shared corpus) are in place: predicate evaluator → uniqueness → DDL →
 retire the token-based `SELECT` path → replace the 27 `is SingleFileTable` downcasts. One behaviour per step, each
-guarded by the oracle. **Not before Phase 1 is done** — the review says so explicitly.
+guarded by the oracle. **Not before Phase 2 is done** — the review says so explicitly.
 
 ## Impact map (where each issue is expected to land)
 
@@ -146,7 +156,7 @@ before editing (AGENTS.md: read the code that produces the wrong behaviour).
 | **A wrong answer is "fixed" by refusing too much.** E.2 and E.4 especially. | The reference row decides: SQLite deletes rows 2 and 3 for the `CASE` predicate (E.2) and errors for the dangling `AND` (E.4); a refusal where SQLite answers is a defect in the test. |
 | **The sequence oracle surfaces more defects than this list.** | Expected and welcome: each becomes its own issue with an acceptance row and a line in epic #971 — not a reason to narrow the generator. |
 | **The documentation issue lands before the fixes.** | #982 corrects the false claims either way (annotate while open, state the new behaviour when fixed); #974's decision comes before the DDL sentence. |
-| **The convergence epic swallows the phase.** | #989 is gated on #983/#985 and is one behaviour per step; nothing in Phase 2 waits for it. |
+| **The convergence epic swallows the phase.** | #989 is gated on #983/#985 and is one behaviour per step; nothing in Phase 1 or 3 waits for it. |
 | **Hygiene changes hide a behaviour change.** | #988 is mechanical, separate commits, no behaviour change in the same commit, CI green after each step. |
 
 ## Verification per issue (the definition of done of this set)

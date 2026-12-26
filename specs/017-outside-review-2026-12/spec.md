@@ -21,6 +21,17 @@ session's; the file:line references were re-checked on `master` at `dfc6e5c0` an
 fixes: the oracle loads every file in the folder and CI would turn red), `sequence-oracle-prototype.cs` (the random
 statement-sequence probe of report §5.2).
 
+**The cover email** (the PDF of the package: `SharpCoreDB_ some leads for the project and its harness.pdf` — Yannick
+Bazan to `posseth-software@outlook.com`, 26 December 2026 14:43, attachments `report.md`, the prototype and the two JSON
+files; read 2026-12-26, text extracted — the only image is a 72×72 sender avatar). It carries no finding that is not in
+`report.md`; it states the reviewer's own priority in its words — "if you only have time for three things": **1.** fix
+the two single-file data-loss problems, *with tests that reopen the file*; **2.** let the seeded generator also produce
+transactions, DDL and reopens and compare with SQLite after every step; **3.** run the other 11 test projects in CI.
+It also names "two cheaper habits": a short **state checklist** for each new feature (after a rollback, after a reopen,
+inside its own transaction) and a **fresh agent session** that tries to break a feature before it is called done. All
+of it is in this set: **#969/#970** (1), **#983** (2), **#984** (3), **#986** (the two habits). The phase order of
+`plan.md` follows the email: the two data-loss fixes first, then the harness.
+
 **Issues**: epic **#971**; children **#972** (E.1), **#973** (E.2), **#974** (E.3), **#975** (E.12), **#976** (E.14),
 **#977** (E.4), **#978** (E.5), **#979** (E.13), **#980** (pgwire SQLSTATE), **#981** (swallowed scan/sort failures),
 **#982** (documentation claims), **#983** (sequence oracle), **#984** (CI test projects), **#985** (shared provider

@@ -14,6 +14,9 @@
       existed beyond #969/#970)
 - [x] The one finding that is **read in the code and not run** (#981) says so in its title, its issue and its
       contract section
+- [x] The cover email of the package (the PDF, 26 December 2026 14:43) is read and cited: its "three things if time is
+      short" map to #969/#970, #983 and #984, its "two cheaper habits" to #986, and the phase order of `plan.md` and
+      `tasks.md` follows it (the two data-loss fixes first, then the harness)
 - [x] All mandatory sections completed (findings, requirements FR-001…FR-014, out of scope, success criteria SC-001…
       SC-006, decisions D1–D8, coordination, assumptions, references)
 
