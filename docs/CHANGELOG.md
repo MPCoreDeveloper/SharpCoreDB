@@ -195,6 +195,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file is one line. The ADO.NET provider readme and the EF Core readme state the coverage (EF Core is not part of the
   shared corpus yet).
 
+- **CI runs the engine and EF Core suites in a second time zone and culture (issue #987, outside review §7
+  recommendation 9).** The gate ran in one time zone and one culture — no test and no workflow set a time zone, and a
+  UTC `DateTime` read back through EF Core had just been reported as shifted by the machine's UTC offset. The
+  `test-other-locale` job now runs `SharpCoreDB.Tests` and `SharpCoreDB.EntityFrameworkCore.Tests` under
+  `TZ=Pacific/Auckland` and `LANG`/`LC_ALL=nl_NL.UTF-8`.
+
 ### Fixed
 
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
