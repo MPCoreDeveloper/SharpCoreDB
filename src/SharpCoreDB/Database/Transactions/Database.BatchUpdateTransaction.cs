@@ -222,6 +222,17 @@ public partial class Database
             RemoveInsertedRowsForRollback();
 
             storage.Rollback();
+
+            // Issue #979: the same index rebuild the SQL ROLLBACK path runs — the B-trees and their covering
+            // payloads must not keep the values the rolled-back statement wrote.
+            foreach (var table in tables.Values)
+            {
+                if (table is Table t)
+                {
+                    t.RebuildIndexesAfterRollback();
+                }
+            }
+
             DeleteBatchCommitLog();                    // issue #930: a rollback never commits, so no commit log may survive
             CloseBatchUndoJournal(deleteFile: true);   // issue #928: the inserts are tombstoned — the journal is done
             _batchUpdateActive = false;
@@ -418,6 +429,11 @@ public partial class Database
                             t.InitializeStorageEngine();
                         }
                         catch { /* Intentionally empty */ }
+
+                        // Issue #979: the in-memory index state — the B-trees with their covering payloads and the
+                        // loaded hash indexes — was maintained from the rows the transaction wrote, so it still
+                        // held the rolled-back values. Rebuild it from the storage the rollback just restored.
+                        t.RebuildIndexesAfterRollback();
                     }
                 }
 

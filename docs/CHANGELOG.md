@@ -184,6 +184,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and registry as one consistent state. Pinned by `RollbackDurabilityTests` (2 cases, both red before the fix with the
   reviewer's own message: the kill case by copying the files at the moment the rollback returned, and the
   closed-inside-the-next-transaction case).
+- **A covering index answers with the restored value after `ROLLBACK` (issue #979, outside review E.13).** On
+  directory storage the in-memory index state was maintained from the rows a transaction wrote and never rebuilt on
+  rollback: `CREATE INDEX ix ON t(a) USING BTREE INCLUDE (n)`, `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ROLLBACK;`
+  followed by the covered read `SELECT n FROM t WHERE a BETWEEN …` answered `0` instead of `10` until the database was
+  reopened (the hash covering index answered the same way). `CancelBatchUpdate` and `RollbackStorageTransaction` now
+  call `Table.RebuildIndexesAfterRollback`, which drops the B-trees and their covering payloads and the loaded hash
+  indexes and rebuilds them from the storage engine the rollback just restored — the same build `CREATE INDEX` runs.
+  Pinned by `tests/SharpCoreDB.Tests/Schema/CoveringIndexRollbackTests.cs` (B-tree range read and hash point lookup,
+  inside the transaction and after the rollback, plus a reopen); **red proof 2/2 failed before, 2/2 green after**.
 - **A filtered index (`CREATE [UNIQUE] INDEX … WHERE <pred>`) is refused instead of being created unfiltered
   (issue #936).** `CreateIndexInclude` read `USING` and `INCLUDE` after the key column list and stopped at the first
   other token, so a `WHERE` clause was dropped in silence: `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT

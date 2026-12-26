@@ -146,6 +146,55 @@ public partial class Table
     }
 
     /// <summary>
+    /// Rebuilds the in-memory index state from storage after a rollback (issue #979, outside review E.13). The
+    /// B-tree entries, their covering payloads and the loaded hash indexes are maintained from the rows a transaction
+    /// writes, so after <c>ROLLBACK</c> they still carried the rolled-back values: a covered read
+    /// (<c>SELECT n FROM t WHERE a BETWEEN …</c> on <c>CREATE INDEX … USING BTREE INCLUDE (n)</c>) answered with a
+    /// value the table no longer held until a reopen. The storage engine has just discarded the transaction, so the
+    /// B-trees are dropped and rebuilt from its records — the same build <c>CREATE INDEX</c> runs — and the hash
+    /// indexes are dropped so the next lookup rebuilds them from the restored rows.
+    /// </summary>
+    internal void RebuildIndexesAfterRollback()
+    {
+        List<string> btreeColumns = [];
+        if (this._btreeManager is not null)
+        {
+            foreach (var column in this.Columns)
+            {
+                if (this.HasBTreeIndex(column))
+                {
+                    btreeColumns.Add(column);
+                }
+            }
+        }
+
+        this.ClearBTreeIndexes();
+        List<string> hashColumns = [];
+        foreach (var column in this.hashIndexes.Keys)
+        {
+            hashColumns.Add(column);
+        }
+
+        foreach (var column in hashColumns)
+        {
+            this.DropLoadedHashIndex(column);
+        }
+
+        foreach (var column in btreeColumns)
+        {
+            // Every index is created before the rows are read, because a row is indexed into every B-tree the table
+            // has: creating them one by one and building each would insert the earlier indexes' entries twice.
+            this.GetOrCreateBTreeManager().CreateIndex(column);
+            this.AttachCoveringPayloadToBTree(column);
+        }
+
+        if (btreeColumns.Count > 0)
+        {
+            this.BuildBTreeIndexesFromExistingRows();
+        }
+    }
+
+    /// <summary>
     /// Gets the B-tree index for a column (for range scan operations).
     /// </summary>
     internal ITypeErasedIndex? GetBTreeIndex(string columnName)
