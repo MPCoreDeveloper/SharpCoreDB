@@ -208,6 +208,12 @@ public partial class DatabaseFactory(IServiceProvider services)
 internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDisposable, IUserStoreHost
 {
     private readonly IStorageProvider _storageProvider;
+
+    /// <summary>
+    /// Test seam (issue #981): the single-file storage provider of this database, so a test can locate the table's
+    /// data block and flip one of its bytes.
+    /// </summary>
+    internal IStorageProvider StorageProviderForTests => _storageProvider;
     private readonly string _dbPath;
     private readonly DatabaseOptions _options;
     private readonly Dictionary<string, ITable> _tables = new(StringComparer.OrdinalIgnoreCase);

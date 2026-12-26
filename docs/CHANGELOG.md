@@ -327,6 +327,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The PostgreSQL wire reports a constraint violation and a missing table with PostgreSQL's SQLSTATE instead of
+  42601 (issue #980, outside review §1.5).** `BinaryProtocolHandler.ErrorCode` mapped only the busy/locked/conflict
+  exceptions and answered every other statement failure with `42601` (syntax error): a duplicate primary key or unique
+  key, a `NOT NULL`, `CHECK` or foreign-key violation and a missing table all looked like a typo to the client, so
+  retry logic keyed on `23505`/`42P01` never fired. New `PgSqlState.From(Exception)` (Server.Core) walks the
+  exception chain: the three existing types keep their codes (`PgTransactionBusyException`/`PgRowLockedException` →
+  `55P03`, `MvccWriteConflictException` → `40001`), `SqlSyntaxException` and the default stay `42601`, and the engine's
+  constraint wordings map to PostgreSQL 18's values — `UNIQUE constraint failed` / `violates unique constraint` →
+  `23505`, `cannot be NULL` → `23502`, `CHECK constraint violation` → `23514`, `violates foreign key constraint` →
+  `23503`, `no such table:` / `relation "x" does not exist` / `Table 'x' does not exist` → `42P01`. Every pgwire error
+  path that reports a statement failure uses that one function (`ErrorCode(ex)` at the simple, extended and EXPLAIN
+  handlers); the dialect startup check keeps `42601` (it is a syntax error in the startup parameter). Pinned by
+  `PgWireSqlStateTests` — the seven reference rows through Npgsql on **both** storage layouts, the extended protocol
+  with bound parameters, a statement failing inside an explicit transaction (the block rolls back, the session stays
+  usable), and the gRPC sibling (still `RpcException`/`Internal` with the constraint message). Red on master: the same
+  18 wire checks with the message mapping disabled give `42601` — 16 of 18 failed; after the fix 19/19 green, canaries
+  `PgWireAdvisoryLockTests` / `PgWireMvccRowLockTests` / `ErrorHandlingTests` 40/40.
 - **`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction are undone by `ROLLBACK` (issue #974 follow-up,
   decision D1).** The DDL transaction log covered `CREATE TABLE`, `DROP TABLE` and `ALTER TABLE … ADD COLUMN`, but an
   index or a view created inside `BEGIN` survived the rollback and a dropped one stayed gone — SQLite undoes those
@@ -355,6 +372,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ALTER`; `INSERT`+`ALTER`; `UPDATE`+`ALTER`; `DELETE`+`ALTER` then `COMMIT`; `INSERT`+`ALTER` then `ROLLBACK`, all
   checked after a reopen); the directory repro gave `1:0` and `3:30` before the fix and matches single file / SQLite
   after; `DdlInTransactionTests` 20/20 and `SavepointFollowupTests` 6/6 still green.
+- **A read that cannot decode a record fails the statement instead of returning a shorter or empty row set; a sort
+  that throws fails the statement instead of returning rows in insertion order (issue #981, outside review §1.5).**
+  On the directory layout the page-based scan (`Table.PageBasedScan.cs`) skipped an undecodable record and returned
+  what it had when the scan threw, the parallel scan skipped the same records, `Table.Scanning.cs`'s columnar scan
+  dropped them, and `Table.QueryHelpers.cs`'s `ApplyOrdering` answered a failed comparison with the rows unsorted; the
+  fixed-width codec (`FixedWidthCodec.DeserializeRow`) turned a truncated record into a row with the columns decoded
+  so far. A detected fault had become a wrong answer. Now a record that cannot be decoded throws
+  `InvalidDataException` naming the record/table, a failed sort throws `InvalidOperationException` naming the ORDER BY
+  column, and the sort comparer of `ApplyOrdering` has an internal test seam (`Table.OrderingComparerOverride`) plus
+  `Table.EngineForTests` / `Database.StorageProviderForTests` / `SingleFileDatabase.StorageProviderForTests` to inject
+  a corrupt record in a test. Pinned by `SwallowedScanFailureTests` — the four reference rows of the acceptance table:
+  `Scan_UndecodableRecord_FailsStatement` (a raw record inserted through the page-based engine: red on master — it
+  answered 4 rows, one of them empty), `Scan_UndecodableRecord_FailsStatement_SingleFile` (a flipped byte in the
+  table's `table:t:data` block: already refused by the block checksum, now pinned), `OrderBy_ComparisonFails_FailsStatement`
+  (red on master: returned the rows in insertion order), `Aggregate_UndecodableRow_FailsStatement` (red on master:
+  `SELECT SUM(n)` answered over the shortened row set). Canaries: `AggregateQueryTests` 84/84, FixedWidth / legacy
+  migration / StructRowQuery 97/97.
 - **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
   behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
   directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,

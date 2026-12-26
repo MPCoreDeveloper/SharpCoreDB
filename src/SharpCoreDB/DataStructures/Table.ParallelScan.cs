@@ -9,6 +9,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -250,37 +251,37 @@ public partial class Table
                 int dataOffset = localFilePosition + 4;
                 ReadOnlySpan<byte> recordData = partitionData.Slice(dataOffset, recordLength);
 
-                // Parse the record
-                var row = DeserializeRowWithSimd(recordData);
-                if (row != null)
+                // Issue #981: a record that cannot be decoded fails the statement (`row != null` dropped it).
+                var row = DeserializeRowWithSimd(recordData)
+                    ?? throw new InvalidDataException(
+                        $"Record at offset {currentRecordPosition} of table '{Name}' could not be decoded. The statement fails instead of returning a partial result (issue #981).");
+
+                bool isCurrentVersion = true;
+
+                // Check if this row is the current version by verifying PK index points to this position
+                if (this.PrimaryKeyIndex >= 0)
                 {
-                    bool isCurrentVersion = true;
-
-                    // Check if this row is the current version by verifying PK index points to this position
-                    if (this.PrimaryKeyIndex >= 0)
+                    var pkCol = this.Columns[this.PrimaryKeyIndex];
+                    if (row.TryGetValue(pkCol, out var pkValue) && pkValue != null)
                     {
-                        var pkCol = this.Columns[this.PrimaryKeyIndex];
-                        if (row.TryGetValue(pkCol, out var pkValue) && pkValue != null)
-                        {
-                            var pkStr = pkValue.ToString() ?? string.Empty;
-                            var searchResult = this.Index.Search(pkStr);
+                        var pkStr = pkValue.ToString() ?? string.Empty;
+                        var searchResult = this.Index.Search(pkStr);
 
-                            // Row is current version only if PK index points to THIS position
-                            isCurrentVersion = searchResult.Found && searchResult.Value == currentRecordPosition;
-                        }
+                        // Row is current version only if PK index points to THIS position
+                        isCurrentVersion = searchResult.Found && searchResult.Value == currentRecordPosition;
                     }
+                }
 
-                    bool matchesWhere = string.IsNullOrEmpty(where) || EvaluateWhere(row, where);
+                bool matchesWhere = string.IsNullOrEmpty(where) || EvaluateWhere(row, where);
 
-                    if (isCurrentVersion && matchesWhere)
-                    {
-                        results.Add(row);
-                    }
-                    else
-                    {
-                        // Return unused row to pool
-                        _dictPool.Return(row);
-                    }
+                if (isCurrentVersion && matchesWhere)
+                {
+                    results.Add(row);
+                }
+                else
+                {
+                    // Return unused row to pool
+                    _dictPool.Return(row);
                 }
 
                 localFilePosition += 4 + recordLength;
@@ -326,26 +327,24 @@ public partial class Table
             {
                 var data = allRecords[i].data;
 
-                try
+                // Issue #981: a record that cannot be decoded fails the statement. `continue` and the empty catch
+                // dropped the row and answered the read with a shorter result set.
+                var row = DeserializeRowFromSpan(data);
+                if (row == null)
                 {
-                    // Deserialize to row
-                    var row = DeserializeRowFromSpan(data);
-                    if (row == null) continue;
-
-                    // Apply WHERE filter
-                    if (string.IsNullOrEmpty(where) || EvaluateSimpleWhere(row, where))
-                    {
-                        results.Add(row);
-                    }
-                    else
-                    {
-                        // Return unused row to pool
-                        _dictPool.Return(row);
-                    }
+                    throw new InvalidDataException(
+                        $"Record #{i + 1} of table '{Name}' could not be decoded ({data?.Length ?? 0} bytes). The statement fails instead of returning a partial result (issue #981).");
                 }
-                catch
+
+                // Apply WHERE filter
+                if (string.IsNullOrEmpty(where) || EvaluateSimpleWhere(row, where))
                 {
-                    // Skip corrupted records
+                    results.Add(row);
+                }
+                else
+                {
+                    // Return unused row to pool
+                    _dictPool.Return(row);
                 }
             }
         });

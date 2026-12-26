@@ -74,6 +74,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     // Non-null when using modern SCDB single-file storage
     private readonly IStorageProvider? _storageProvider;
 
+    /// <summary>
+    /// Test seam (issue #981): the single-file storage provider of this database, so a test can locate the table's
+    /// data block and flip one of its bytes.
+    /// </summary>
+    internal IStorageProvider? StorageProviderForTests => _storageProvider;
+
     // Issue #767: master password (for crash-safe directory suite migration), the directory .crypto bootstrap
     // when present and the active crypto policy.
     private readonly string _masterPassword;
