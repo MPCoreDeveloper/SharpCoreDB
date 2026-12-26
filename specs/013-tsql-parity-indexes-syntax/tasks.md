@@ -143,8 +143,21 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
 - [ ] T019 [US4] `SET` option parser beside `TryExecuteTsqlDeclaration`: `NOCOUNT`, `ANSI_NULLS`, `QUOTED_IDENTIFIER`,
   `ANSI_PADDING`/`ANSI_WARNINGS`/`ARITHABORT`/`CONCAT_NULL_YIELDS_NULL`/`NUMERIC_ROUNDABORT`, `XACT_ABORT`,
   `DATEFORMAT`, `STATISTICS IO|TIME`; honoured / no-op / refused per the spec table; unknown option refused by name.
+  **Done 2026-12-26 (issue #940, first pass):** `Services/TsqlSessionPreamble.Decide` (quote-aware tokenizer + decision
+  table), called from `TryExecuteTsqlDeclaration` so every parse path (`ExecuteQueryInternal`, `Execute`, the directory
+  `ExecuteSQL`) answers alike. No-ops: `NOCOUNT`, `XACT_ABORT`, `STATISTICS IO|TIME`, `DATEFORMAT ymd`; `ON` only:
+  `ANSI_NULLS`, `QUOTED_IDENTIFIER`, `ANSI_PADDING`, `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`,
+  `NUMERIC_ROUNDABORT`; every `OFF` of those, `DATEFORMAT mdy` and an unknown option are refused naming the option and
+  the T-SQL profile; `SET TRANSACTION ISOLATION LEVEL …` returns not-handled so the ANSI path keeps it.
+  `tests/SharpCoreDB.Tests/TsqlPreambleTests.cs` — 9 cases (no-op preamble + a query, 11 refusals × option name and
+  profile, `USE`, isolation under TSql, the Native guard), **red 6/9 before, 9/9 green after**; T-SQL + `AnsiPhase5`
+  102/102.
 - [ ] T020 [US4] `SET IDENTITY_INSERT t ON|OFF` honoured per session (explicit values into the identity column, counter
-  advanced, second table refused); `USE [db]` current/unknown.
+  advanced, second table refused); `USE [db]` current/unknown. **`USE` done 2026-12-26 (issue #940, first pass):**
+  `USE [db]` accepted when it names the current database (`GetTsqlDatabaseName()`), refused with SQL Server's Msg 911
+  wording otherwise (`TsqlPreambleTests.Use_CurrentDatabaseIsAccepted_AnyOtherIsRefused`, both layouts). `SET
+  IDENTITY_INSERT` is still refused as an option this engine does not model — the per-session honouring is the next
+  pass.
 - [ ] T021 [US4] The SSMS preamble script end-to-end on both layouts; `SET TRANSACTION ISOLATION LEVEL` under `TSql`
   still works; probe cases.
 - [ ] T022 [US4] Red proof, wider suite, `docs/CHANGELOG.md` entry for #940.

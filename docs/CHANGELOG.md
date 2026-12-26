@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The T-SQL script preamble is read: the `SET` options and `USE` (spec 013 FR-8, issue #940, first pass).** A T-SQL
+  script that opens the way SSMS, `dotnet ef migrations script` and DbUp write it used to die on its first line with
+  `Unsupported SQL statement: SET NOCOUNT`. Under the T-SQL profile `SET NOCOUNT` and `SET XACT_ABORT` are accepted as
+  documented no-ops (the ADO provider returns row counts; a statement error already aborts the batch), `SET STATISTICS
+  IO|TIME ON|OFF` and `SET DATEFORMAT ymd` likewise, and `SET ANSI_NULLS`, `QUOTED_IDENTIFIER`, `ANSI_PADDING`,
+  `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `NUMERIC_ROUNDABORT` are accepted when `ON` — their `OFF`
+  spelling is **refused** by name (`SET ANSI_NULLS OFF is not accepted in the T-SQL profile: …`), as is `SET DATEFORMAT
+  mdy` and any option the engine does not model, because accepting them would change an answer. `USE [db]` is accepted
+  for the current database (`DB_NAME()`) and refused otherwise (`Database 'other_db' does not exist. Make sure that the
+  name is entered correctly.`). `SET TRANSACTION ISOLATION LEVEL …` and `SET @var = …` keep their own paths, and the
+  other profiles still refuse the preamble. Pinned by `TsqlPreambleTests` (9 cases, both layouts, plus the Native
+  guard); **red proof 6/9 failed before, 9/9 green after**; T-SQL + ANSI transaction classes 102/102. Still open on
+  #940: `SET IDENTITY_INSERT` per session.
 - **`EXEC sp_helpindex 't'` under the T-SQL profile (issue #937, third pass).** SQL Server's built-in procedure is
   answered as a query with SQL Server's three columns — `index_name`, `index_description` (`clustered, unique,
   primary key located on PRIMARY` / `nonclustered, unique located on PRIMARY` / `nonclustered located on PRIMARY`) and
