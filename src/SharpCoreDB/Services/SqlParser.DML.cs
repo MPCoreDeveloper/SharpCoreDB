@@ -564,6 +564,13 @@ public partial class SqlParser
             return [];
         }
 
+        // Issue #937: SQL Server's built-in EXEC sp_helpindex 't' returns a row set; under the T-SQL profile it is
+        // answered here, on every route a query takes (the cached-plan route included).
+        if (IsTSqlProfile && TryExecuteTsqlHelpIndex(sql) is { } helpIndexRows)
+        {
+            return helpIndexRows;
+        }
+
         string pgSql = PreprocessPostgresSql(sql);
         if (IsTSqlProfile)
         {
