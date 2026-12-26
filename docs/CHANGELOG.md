@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`EXEC sp_helpindex 't'` under the T-SQL profile (issue #937, third pass).** SQL Server's built-in procedure is
+  answered as a query with SQL Server's three columns — `index_name`, `index_description` (`clustered, unique,
+  primary key located on PRIMARY` / `nonclustered, unique located on PRIMARY` / `nonclustered located on PRIMARY`) and
+  `index_keys` — read from the same index entries `sys.indexes` reports, so `EXEC sp_helpindex 't'` and
+  `SELECT … FROM sys.indexes` describe one table the same way. `EXECUTE dbo.sp_helpindex N't'` works too, a heap
+  returns no rows, an unknown table is refused (`The object '…' does not exist in database '…' or is invalid for this
+  operation.`), and any other `EXEC` keeps its own stored-procedure path. `TsqlIndexCatalogTests` grew to 16 cases
+  (**red 2/16 before, 16/16 green after**); T-SQL and procedure classes 63/63.
 - **`sys.index_columns`, `sys.key_constraints` and `JOIN sys.<view>` (issue #937, second pass).** `sys.index_columns`
   lists one row per key column of an index (`key_ordinal` 1.., `is_included_column` 0) and per `INCLUDE` column
   (`key_ordinal` 0, `is_included_column` 1) with `column_id` numbered as `sys.columns` numbers it, so the T-SQL

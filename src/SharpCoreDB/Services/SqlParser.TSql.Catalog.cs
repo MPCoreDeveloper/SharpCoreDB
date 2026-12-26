@@ -465,6 +465,137 @@ public partial class SqlParser
     /// <param name="tableName">The table the index belongs to (<c>table_name</c>, an engine extra column).</param>
     /// <param name="objectId">The <c>object_id</c> of that table.</param>
     /// <param name="entry">The index the row describes.</param>
+    /// <summary>
+    /// Answers SQL Server's built-in <c>EXEC sp_helpindex 'table'</c> under the T-SQL profile (issue #937): SQL
+    /// Server's three columns <c>index_name</c>, <c>index_description</c> and <c>index_keys</c>, read from the same
+    /// index entries <c>sys.indexes</c> reports. <see langword="null"/> when the statement is not that call, so every
+    /// other <c>EXEC</c> keeps its own path.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The rows, or <see langword="null"/> when the statement is not <c>sp_helpindex</c>.</returns>
+    internal List<Dictionary<string, object>>? TryExecuteTsqlHelpIndex(string sql)
+    {
+        if (DialectContext.Effective(config?.SqlDialect ?? SqlDialectKind.Native) != SqlDialectKind.TSql)
+        {
+            return null;
+        }
+
+        var text = sql.AsSpan();
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "EXEC", out int cursor)
+            && !SqlIdentifierScanner.TrySkipKeyword(text, 0, "EXECUTE", out cursor))
+        {
+            return null;
+        }
+
+        if (!TryReadDdlIdentifier(text, cursor, out string procedure, out int afterName))
+        {
+            return null;
+        }
+
+        // `dbo.sp_helpindex` and `sp_helpindex` name the same procedure.
+        int dot = procedure.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            procedure = procedure[(dot + 1)..];
+        }
+
+        if (!procedure.Equals("sp_helpindex", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string tableName = ReadTsqlHelpIndexTableName(text, afterName);
+        var table = SqlForeignKeyEnforcement.FindTable(tables, tableName)
+            ?? throw new InvalidOperationException(
+                $"The object '{tableName}' does not exist in database '{GetTsqlDatabaseName()}' or is invalid for this operation.");
+
+        List<Dictionary<string, object>> rows = [];
+        foreach (var entry in ReadTsqlIndexEntries(table))
+        {
+            if (entry.IsHeap || entry.Name is null)
+            {
+                continue; // a heap has no index to describe
+            }
+
+            rows.Add(new Dictionary<string, object>
+            {
+                ["index_name"] = entry.Name,
+                ["index_description"] = TsqlIndexDescription(entry),
+                ["index_keys"] = string.Join(", ", TsqlIndexKeyColumns(table, entry)),
+            });
+        }
+
+        return rows;
+    }
+
+    /// <summary>The <c>index_description</c> <c>sp_helpindex</c> reports for an index, in SQL Server's vocabulary.</summary>
+    private static string TsqlIndexDescription(TsqlIndexEntry entry)
+    {
+        List<string> parts = [entry.IsPrimaryKey ? "clustered" : "nonclustered"];
+        if (entry.IsUnique)
+        {
+            parts.Add("unique");
+        }
+
+        if (entry.IsPrimaryKey)
+        {
+            parts.Add("primary key");
+        }
+        else if (entry.IsUniqueConstraint)
+        {
+            parts.Add("unique constraint");
+        }
+
+        // SQL Server joins the kind words with commas and appends the filegroup without one.
+        return string.Join(", ", parts) + " located on PRIMARY";
+    }
+
+    /// <summary>Reads the table argument of <c>sp_helpindex</c>: a string literal (<c>'t'</c>, <c>N't'</c>) or an identifier.</summary>
+    private static string ReadTsqlHelpIndexTableName(ReadOnlySpan<char> text, int cursor)
+    {
+        cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+        if (cursor + 1 < text.Length && text[cursor] is 'N' or 'n' && text[cursor + 1] == '\'')
+        {
+            cursor++;
+        }
+
+        if (cursor < text.Length && text[cursor] == '\'')
+        {
+            return ReadTsqlStringLiteral(text, cursor);
+        }
+
+        return TryReadDdlIdentifier(text, cursor, out string name, out _)
+            ? name
+            : throw new InvalidOperationException("sp_helpindex requires a table name");
+    }
+
+    /// <summary>The text of the <c>'…'</c> literal that starts at <paramref name="start"/>; a doubled quote is one character.</summary>
+    private static string ReadTsqlStringLiteral(ReadOnlySpan<char> text, int start)
+    {
+        var value = new System.Text.StringBuilder();
+        int i = start + 1;
+        while (i < text.Length)
+        {
+            if (text[i] != '\'')
+            {
+                value.Append(text[i]);
+                i++;
+                continue;
+            }
+
+            if (i + 1 < text.Length && text[i + 1] == '\'')
+            {
+                value.Append('\'');
+                i += 2;
+                continue;
+            }
+
+            return value.ToString();
+        }
+
+        throw new InvalidOperationException("sp_helpindex requires a table name");
+    }
+
     private static string BuildTsqlIndexRow(string tableName, int objectId, TsqlIndexEntry entry)
     {
         (string typeDesc, int type) = entry switch

@@ -127,8 +127,13 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
   grew to 14 cases (JOIN form, composite key in key order, constraint names, reopen on both layouts) — **red 8/14
   before, 14/14 green after**; targeted classes 113/113. Also cleared the SonarCloud code smells this work introduced
   (`S107` 9-parameter row builder, `S127` loop-counter updates in `TableConstraintClause`, `S3776` cognitive complexity
-  in `TsqlForeignSyntax.Refuse` and `CreateIndexInclude.ReadTrailingClauses` / `ReadWithOptionList`). **Still open:**
-  `sp_helpindex`, and T017's SQL Server-recorded probe rows.
+  in `TsqlForeignSyntax.Refuse` and `CreateIndexInclude.ReadTrailingClauses` / `ReadWithOptionList`). **Pass 3 done
+  2026-12-26:** `EXEC sp_helpindex 't'` answered as a query (`TryExecuteTsqlHelpIndex` in
+  `SqlParser.TSql.Catalog.cs`, hooked in `ExecuteQueryInternal` so the cached-plan route answers too), with SQL Server's
+  `index_name` / `index_description` / `index_keys`, the `EXECUTE dbo.sp_helpindex N't'` spelling, no rows for a heap
+  and a named refusal for an unknown table; the single-file `ExecuteQuery` gate lets the call reach the parser.
+  `TsqlIndexCatalogTests` 16 cases (**red 2/16 before**), T-SQL + procedure classes 63/63. **Still open:** T017's SQL
+  Server-recorded probe rows (live SQL Server 2022 run) and the `docs/manual/query.md` vocabulary table (T031).
 - [ ] T017 [US3] #937: probe cases whose rows come from a SQL Server 2022 run; check `information_schema.indexes` and the
   PostgreSQL catalog views agree (D5).
 - [ ] T018 [US1–US3] Red proofs, wider suite and `docs/CHANGELOG.md` entries for #934/#936/#937/#939.

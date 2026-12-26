@@ -845,7 +845,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (sqlSpan.Contains("SELECT", StringComparison.OrdinalIgnoreCase) ||
             sqlSpan.Contains("RETURNING", StringComparison.OrdinalIgnoreCase) ||
             (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql &&
-             sqlSpan.Contains("OUTPUT", StringComparison.OrdinalIgnoreCase)) ||
+             (sqlSpan.Contains("OUTPUT", StringComparison.OrdinalIgnoreCase) ||
+              sqlSpan.Contains("sp_helpindex", StringComparison.OrdinalIgnoreCase))) ||
             trimmedSql.StartsWith("VALUES", StringComparison.OrdinalIgnoreCase) ||
             trimmedSql.StartsWith('('))
         {

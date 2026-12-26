@@ -194,6 +194,39 @@ public sealed class TsqlIndexCatalogTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void SpHelpindex_DescribesTheTablesIndexes(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER PRIMARY KEY, [name] TEXT, [code] TEXT)");
+            db.ExecuteSQL("CREATE UNIQUE INDEX ix_t_code ON [t] ([code])");
+            db.ExecuteSQL("CREATE INDEX ix_t_name ON [t] ([name])");
+
+            Assert.Equal(
+            [
+                "id|clustered, unique, primary key located on PRIMARY|id",
+                "ix_t_code|nonclustered, unique located on PRIMARY|code",
+                "ix_t_name|nonclustered located on PRIMARY|name",
+            ],
+            db.ExecuteQuery("EXEC sp_helpindex 't'")
+                .Select(static r => $"{Text(r["index_name"])}|{Text(r["index_description"])}|{Text(r["index_keys"])}"));
+
+            // The other EXEC spellings name the same procedure.
+            Assert.Equal(3, db.ExecuteQuery("EXECUTE dbo.sp_helpindex N't'").Count);
+
+            // A heap has no index to describe.
+            db.ExecuteSQL("CREATE TABLE [h] ([a] INT)");
+            Assert.Empty(db.ExecuteQuery("EXEC sp_helpindex 'h'"));
+
+            // A table the database does not have is refused, in SQL Server's words.
+            var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteQuery("EXEC sp_helpindex 'missing'"));
+            Assert.Contains("does not exist in database", ex.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void SysIndexCatalog_SurvivesAReopen(bool singleFile)
     {
         using var host = new DialectProfileTestHost("SCDB_TsqlIndexCatalogReopen", "indexcatalogreopen");
