@@ -907,6 +907,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             _storageProvider.BeginTransaction();
             _isBatchUpdateActive = true;
+            Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
         }
     }
 
@@ -951,11 +952,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     }
                 }
 
+                Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the schema changes committed with the rows
                 _isBatchUpdateActive = false;
             }
             catch
             {
                 WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: ERROR during commit, rolling back\n");
+                Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): the commit did not happen, so neither does its DDL
 
                 // Rollback all tables. Issue #969: a table that is not in the transaction is skipped — a throw here
                 // stopped the loop before the storage rollback and left the connection inside the transaction, so
@@ -1036,6 +1039,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             try
             {
+                // Issue #974 (D1): the transaction's DDL is undone first — a table dropped since the transaction began
+                // is back in the catalogue before its cache and the file are restored below, and a table created since
+                // then leaves it before the row restore runs over the tables.
+                Services.DdlTransactionLog.For(this).RollbackAll();
+
                 // ✅ CRITICAL FIX: Rollback all tables BEFORE rolling back storage transaction
                 // This restores the cache to pre-transaction state. Issue #969: a table that is not in the
                 // transaction is skipped — a throw from one table stopped the whole rollback and left the
@@ -2162,6 +2170,56 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // A table-level CHECK has no slot in the table directory, so it is catalog data in single-file mode; the same
         // entry now also carries the declared index definitions.
         PersistTableCatalog(tableName, table);
+
+        // Issue #974 (D1): a CREATE TABLE inside an open transaction joins it — ROLLBACK removes the table again, as
+        // SQLite undoes it. Outside a transaction there is nothing to undo.
+        if (_isBatchUpdateActive)
+        {
+            Services.DdlTransactionLog.For(this).Record(undo: () => this.RemoveCreatedSingleFileTable(tableName, table));
+        }
+    }
+
+    /// <summary>
+    /// Removes a table whose CREATE TABLE was rolled back: the catalogue entry, the table directory entry, the
+    /// name-keyed blocks and the catalog record (issue #974, decision D1) — the same teardown DROP TABLE performs.
+    /// </summary>
+    /// <param name="tableName">The table's name.</param>
+    /// <param name="table">The table object the rolled-back statement created.</param>
+    private void RemoveCreatedSingleFileTable(string tableName, ITable table)
+    {
+        if (_tables.TryGetValue(tableName, out var current) && ReferenceEquals(current, table))
+        {
+            _tables.Remove(tableName);
+        }
+
+        this.DeleteSingleFileTableArtifacts(tableName);
+    }
+
+    /// <summary>
+    /// Removes a table's single-file artifacts: its directory entry, its name-keyed blocks and its catalog record.
+    /// </summary>
+    /// <param name="tableName">The table's name.</param>
+    private void DeleteSingleFileTableArtifacts(string tableName)
+    {
+        _tableDirectoryManager.DeleteTable(tableName);
+        _tableDirectoryManager.Flush();
+
+        // Issue #919: the table's name-keyed blocks are the table. Deleting only the directory entry and the
+        // catalog left `table:<name>:data` (and the overflow, column and index blocks) in the file, so a table
+        // created again under the same name read the dropped rows back. Deleted after the directory is flushed,
+        // so a crash between the two cannot leave the directory pointing at a deleted block.
+        foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
+        {
+            var blockName = BlockNames.Table(tableName, suffix);
+            if (_storageProvider.BlockExists(blockName))
+            {
+                _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+            }
+        }
+
+        // The table's table-level CHECK expressions go with it; a view that referenced it stays, as in SQLite.
+        _catalog.RemoveTable(tableName);
+        _catalog.Save();
     }
 
     /// <summary>
@@ -2636,32 +2694,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
             }
 
+            // Issue #974 (D1): a DROP TABLE inside an open transaction joins it. The table leaves the catalogue now
+            // (every later statement of the transaction sees it gone, as SQLite does), while its data, directory entry
+            // and catalog record stay until COMMIT: a ROLLBACK puts the table back, a COMMIT removes them.
+            if (_isBatchUpdateActive)
+            {
+                _tables.Remove(tableName);
+                Services.DdlTransactionLog.For(this).Record(
+                    undo: () => _tables[tableName] = table,
+                    commit: () => this.DeleteSingleFileTableArtifacts(tableName));
+                return;
+            }
+
             if (table is SingleFileTable sft)
             {
                 sft.FlushCache(); // Ensure pending data is flushed before removal
             }
             _tables.Remove(tableName);
-            _tableDirectoryManager.DeleteTable(tableName);
-            _tableDirectoryManager.Flush();
-
-            // Issue #919: the table's name-keyed blocks are the table. Deleting only the directory entry and the
-            // catalog left `table:<name>:data` (and the overflow, column and index blocks) in the file, so a table
-            // created again under the same name read the dropped rows back — SELECT COUNT(*) answered 1 and the first
-            // insert was refused with "UNIQUE constraint failed" — and inherited the dropped table's indexes and
-            // columns. Deleted after the directory is flushed, so a crash between the two cannot leave the directory
-            // pointing at a deleted block. The same blocks the RENAME path drops for the old name.
-            foreach (var suffix in new[] { "data", "overflow", "columns", "indexes" })
-            {
-                var blockName = BlockNames.Table(tableName, suffix);
-                if (_storageProvider.BlockExists(blockName))
-                {
-                    _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
-                }
-            }
-
-            // The table's table-level CHECK expressions go with it; a view that referenced it stays, as in SQLite.
-            _catalog.RemoveTable(tableName);
-            _catalog.Save();
+            this.DeleteSingleFileTableArtifacts(tableName);
         }
     }
 
@@ -2997,10 +3047,26 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var tableName = UnquoteSingleFileIdentifier(addCol.Groups[1].Value);
             if (_tables.TryGetValue(tableName, out var tbl))
             {
-                tbl.AddColumn(ParseAddedColumn(addCol.Groups["definition"].Value));
+                var addedColumn = ParseAddedColumn(addCol.Groups["definition"].Value);
+                tbl.AddColumn(addedColumn);
                 if (tbl is SingleFileTable singleFile)
                 {
                     PersistSingleFileSchema(singleFile);
+                }
+
+                // Issue #974 (D1): ALTER TABLE … ADD COLUMN inside an open transaction joins it — ROLLBACK removes
+                // the column from the schema, the cached rows and the persisted columns again, as SQLite undoes it.
+                if (_isBatchUpdateActive)
+                {
+                    Services.DdlTransactionLog.For(this).Record(undo: () =>
+                    {
+                        tbl.DropColumn(addedColumn.Name);
+                        DeclaredConstraintNames.Synchronize(tbl);
+                        if (tbl is SingleFileTable undoneTable)
+                        {
+                            PersistSingleFileSchema(undoneTable);
+                        }
+                    });
                 }
             }
             return;

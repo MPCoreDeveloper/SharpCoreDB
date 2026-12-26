@@ -87,7 +87,12 @@ public sealed class CreateTableInTransactionTests : IDisposable
 
         using var reopened = Open(path);
         Assert.Equal(27L, Scalar(reopened, "SELECT SUM(n) FROM t"));
-        Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM u"));
+
+        // Issue #974 (D1): the rolled-back CREATE TABLE is undone, as in SQLite — u no longer exists. #969 pinned the
+        // old behaviour (the table stayed as an empty table) before the owner decided D1: DDL joins the transaction.
+        Assert.Equal(
+            0L,
+            Scalar(reopened, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'u'"));
     }
 
     [Theory]

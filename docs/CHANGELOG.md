@@ -233,6 +233,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
+  behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
+  directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,
+  `BEGIN; CREATE TABLE u …; ROLLBACK` kept it), and the single-file layout did the same — #969 only stopped
+  `COMMIT`/`ROLLBACK` from failing. New `DdlTransactionLog` (one per database, like `SqlSavepointManager`) records an
+  undo action — and, where the work must wait for the commit point, a commit action — for every DDL statement of the
+  open transaction; `ROLLBACK` runs them newest first, `COMMIT` runs the commit actions, `ROLLBACK TO SAVEPOINT`
+  unwinds to the mark the savepoint took. `CREATE TABLE` in a transaction is removed again on rollback (catalogue,
+  object, data file); `DROP TABLE` leaves the catalogue at once, as SQLite reports it, while its object and file live
+  until `COMMIT` and a rollback puts the table back with its rows; `ALTER TABLE … ADD COLUMN` is undone by dropping the
+  column again and rewriting the records to the old layout (directory: `DropColumn` + `RewriteRecordsForSchemaChange`;
+  single file: `DropColumn` + persisted schema). Pinned by `DdlInTransactionTests` (8 cases × both layouts: rollback
+  after DROP TABLE restores the table and its rows, rollback after CREATE TABLE removes it, commit keeps it after a
+  reopen, rollback after ALTER TABLE removes the column, commit after DROP TABLE removes the table after a reopen,
+  `ROLLBACK TO SAVEPOINT` undoes DDL after the savepoint, CREATE + ALTER + DROP in one transaction, a second
+  transaction after the rollback); **red proof 11 of 16 failed before the fix, 16/16 green after**; the #969 case that
+  pinned the old behaviour (a rolled-back table staying as an empty table) is updated to D1. `CONFORMANCE.md` row E and
+  `docs/manual/database.md` §3.2 state the rule. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
+  TransactionCrashAtomicity|DropTable|AlterTable|CreateTable|DdlInTransactionTests` 357/357.
 - **GraphRAG declares a real HNSW vector index again (issue #984).** `VectorSearchIntegration.CreateEmbeddingTableAsync`
   built its index with `CREATE INDEX … WITH (index_type='hnsw', m=16, ef_construction=200)` — a spelling the engine
   never honoured (the options were dropped in silence and a plain index was registered on the `VECTOR` column). The

@@ -27,7 +27,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | D11 | Schemas (CREATE/DROP SCHEMA, schema-qualified names) | Supported | AnsiPhase4iTests |
 | D12 | Sequence objects (CREATE/DROP SEQUENCE, NEXT VALUE FOR) | Supported | AnsiPhase4fTests |
 | D13 | INSERT DEFAULT VALUES and ON CONFLICT upserts | Supported | AnsiPhase4aTests, OnConflictUpsertTests |
-| E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests |
+| E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests, DdlInTransactionTests |
 | E2 | Savepoints (SAVEPOINT, RELEASE SAVEPOINT, ROLLBACK TO SAVEPOINT) | Supported | AnsiPhase5SavepointTests |
 
 ## Declared optional packages
@@ -53,5 +53,8 @@ are `Partial` (SQL `SYSTEM_TIME` clauses unsupported, EF Core period mappings su
 
 Savepoints run inside an active transaction through per-layout snapshots: the directory layout snapshots its
 write-behind storage transaction buffers (`Storage.CaptureTransactionSavepoint`), single-file storage snapshots the
-tables' rows. `SAVEPOINT` without an active transaction is rejected. `DEFERRABLE INITIALLY DEFERRED` foreign keys are
-accepted and their checks run at statement time.
+tables' rows. `SAVEPOINT` without an active transaction is rejected. DDL joins the transaction (issue #974, decision
+D1, as in SQLite): a `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside an active transaction is undone
+by `ROLLBACK` and by `ROLLBACK TO SAVEPOINT` past it, and kept by `COMMIT`, the same way on both storage layouts (a
+dropped table leaves the catalogue at once and its data file is removed at the commit point). `DEFERRABLE INITIALLY
+DEFERRED` foreign keys are accepted and their checks run at statement time.
