@@ -526,6 +526,15 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         if (!this.tables.TryGetValue(simple.TableName, out var table))
             return false;
 
+        // Issue #976 (outside review E.14): a plan with an ORDER BY belongs to the general path. The indexed
+        // point-lookup branch below returns its rows in index order and never applied the plan's ordering (the
+        // WHERE-string fallback sorted with the machine's culture instead of SQLite's comparison), so the same
+        // statement came back in a different order with an index than without one, and in a different order for
+        // `SELECT *` / one column than for two columns. Ordering is a correctness promise: the general path sorts
+        // with SQLite's comparison for every shape.
+        if (simple.OrderByColumn is not null)
+            return false;
+
         // A WHERE name that is not one of the table's columns as written (a typo, another case, rowid) is the general
         // path's: it raises SQLite's "no such column" or resolves the name, where this path matched no row.
         if (simple.WhereColumn is not null && !table.Columns.Contains(simple.WhereColumn))
@@ -772,6 +781,15 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
         if (plan.SimpleSelect is not null)
         {
+            // Issue #976 (E.14): the StructRow path has no ordering, so an ORDER BY plan is refused here instead of
+            // answered unsorted — the same statement returned a different order through this reader than through
+            // ExecuteQuery. Its contract already says an unsupported shape throws.
+            if (plan.SimpleSelect.OrderByColumn is not null)
+            {
+                throw new NotSupportedException(
+                    "ExecuteQueryStruct does not apply ORDER BY. Use ExecuteQuery for queries that sort.");
+            }
+
             if (!this.tables.TryGetValue(plan.SimpleSelect.TableName, out var table) || table is not Table concrete)
             {
                 return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
