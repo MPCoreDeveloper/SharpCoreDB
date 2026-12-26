@@ -1,8 +1,282 @@
 [
   {
-    "name": "functions",
+    "name": "len-trailing-blanks",
     "setup": [],
-    "query": "SELECT LEN('abc') AS l, ISNULL(NULL, 'x') AS i, CONVERT(INT, '42') AS c, DATEDIFF(day, '2026-01-01', DATEADD(day, 1, '2026-01-01')) AS d",
-    "expected": ["3|x|42|1"]
+    "query": "SELECT LEN('abc  ')",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "len-plain",
+    "setup": [],
+    "query": "SELECT LEN('abc')",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "charindex-found",
+    "setup": [],
+    "query": "SELECT CHARINDEX('b', 'abc')",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "charindex-missing",
+    "setup": [],
+    "query": "SELECT CHARINDEX('x', 'abc')",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "charindex-empty-needle",
+    "setup": [],
+    "query": "SELECT CHARINDEX('', 'abc')",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "charindex-start-argument",
+    "setup": [],
+    "query": "SELECT CHARINDEX('b', 'abc', 3)",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "patindex-wildcard-found",
+    "setup": [],
+    "query": "SELECT PATINDEX('%b%', 'abc')",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "patindex-wildcard-missing",
+    "setup": [],
+    "query": "SELECT PATINDEX('%z%', 'abc')",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "patindex-anchored-tail",
+    "setup": [],
+    "query": "SELECT PATINDEX('%b', 'abc')",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "stuff-insert",
+    "setup": [],
+    "query": "SELECT STUFF('abcdef', 2, 3, 'X')",
+    "expected": [
+      "aXef"
+    ]
+  },
+  {
+    "name": "replicate-repeat",
+    "setup": [],
+    "query": "SELECT REPLICATE('ab', 3)",
+    "expected": [
+      "ababab"
+    ]
+  },
+  {
+    "name": "space-blanks",
+    "setup": [],
+    "query": "SELECT '[' + SPACE(3) + ']'",
+    "expected": [
+      "[   ]"
+    ]
+  },
+  {
+    "name": "left-and-right",
+    "setup": [],
+    "query": "SELECT LEFT('abcdef', 2), RIGHT('abcdef', 2)",
+    "expected": [
+      "ab|ef"
+    ]
+  },
+  {
+    "name": "datalength-text",
+    "setup": [],
+    "query": "SELECT DATALENGTH('abc')",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "quotename-brackets",
+    "setup": [],
+    "query": "SELECT QUOTENAME('abc')",
+    "expected": [
+      "[abc]"
+    ]
+  },
+  {
+    "name": "isnull-fallback",
+    "setup": [],
+    "query": "SELECT ISNULL(NULL, 'x')",
+    "expected": [
+      "x"
+    ]
+  },
+  {
+    "name": "convert-int",
+    "setup": [],
+    "query": "SELECT CONVERT(INT, '42')",
+    "expected": [
+      "42"
+    ]
+  },
+  {
+    "name": "convert-style-120",
+    "setup": [],
+    "query": "SELECT CONVERT(VARCHAR, DATETIMEFROMPARTS(2026, 12, 26, 10, 11, 12, 0), 120)",
+    "expected": [
+      "2026-12-26 10:11:12"
+    ]
+  },
+  {
+    "name": "convert-style-112",
+    "setup": [],
+    "query": "SELECT CONVERT(VARCHAR, DATETIMEFROMPARTS(2026, 12, 26, 10, 11, 12, 0), 112)",
+    "expected": [
+      "20261226"
+    ]
+  },
+  {
+    "name": "convert-style-23",
+    "setup": [],
+    "query": "SELECT CONVERT(VARCHAR, DATETIMEFROMPARTS(2026, 12, 26, 10, 11, 12, 0), 23)",
+    "expected": [
+      "2026-12-26"
+    ]
+  },
+  {
+    "name": "try-cast-failure-null",
+    "setup": [],
+    "query": "SELECT TRY_CAST('x' AS INT)",
+    "expected": [
+      "NULL"
+    ]
+  },
+  {
+    "name": "try-convert-value",
+    "setup": [],
+    "query": "SELECT TRY_CONVERT(INT, '42')",
+    "expected": [
+      "42"
+    ]
+  },
+  {
+    "name": "datepart-year-month-day",
+    "setup": [],
+    "query": "SELECT DATEPART(year, '2026-12-26'), DATEPART(month, '2026-12-26'), DATEPART(day, '2026-12-26')",
+    "expected": [
+      "2026|12|26"
+    ]
+  },
+  {
+    "name": "datepart-quarter-dayofyear",
+    "setup": [],
+    "query": "SELECT DATEPART(quarter, '2026-12-26'), DATEPART(dayofyear, '2026-12-26')",
+    "expected": [
+      "4|360"
+    ]
+  },
+  {
+    "name": "datepart-weekday-and-week",
+    "setup": [],
+    "query": "SELECT DATEPART(weekday, '2026-12-26'), DATEPART(week, '2026-12-26')",
+    "expected": [
+      "7|52"
+    ]
+  },
+  {
+    "name": "datename-month",
+    "setup": [],
+    "query": "SELECT DATENAME(month, '2026-12-26')",
+    "expected": [
+      "December"
+    ]
+  },
+  {
+    "name": "datename-weekday",
+    "setup": [],
+    "query": "SELECT DATENAME(weekday, '2026-12-26')",
+    "expected": [
+      "Saturday"
+    ]
+  },
+  {
+    "name": "datefromparts-month",
+    "setup": [],
+    "query": "SELECT DATEPART(month, DATEFROMPARTS(2026, 12, 26))",
+    "expected": [
+      "12"
+    ]
+  },
+  {
+    "name": "eomonth-last-day",
+    "setup": [],
+    "query": "SELECT DATEPART(day, EOMONTH('2026-12-10'))",
+    "expected": [
+      "31"
+    ]
+  },
+  {
+    "name": "isdate-true-and-false",
+    "setup": [],
+    "query": "SELECT ISDATE('2026-12-26'), ISDATE('nope')",
+    "expected": [
+      "1|0"
+    ]
+  },
+  {
+    "name": "dateadd-one-day",
+    "setup": [],
+    "query": "SELECT DATEPART(day, DATEADD(day, 1, '2026-12-26'))",
+    "expected": [
+      "27"
+    ]
+  },
+  {
+    "name": "datediff-days",
+    "setup": [],
+    "query": "SELECT DATEDIFF(day, '2026-01-01', '2026-01-31')",
+    "expected": [
+      "30"
+    ]
+  },
+  {
+    "name": "trancount-outside-transaction",
+    "setup": [],
+    "query": "SELECT @@TRANCOUNT",
+    "expected": [
+      "0"
+    ]
+  },
+  {
+    "name": "version-not-empty",
+    "setup": [],
+    "query": "SELECT CASE WHEN @@VERSION <> '' THEN 1 ELSE 0 END",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "spid-positive",
+    "setup": [],
+    "query": "SELECT CASE WHEN @@SPID > 0 THEN 1 ELSE 0 END",
+    "expected": [
+      "1"
+    ]
   }
 ]

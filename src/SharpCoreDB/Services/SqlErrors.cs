@@ -36,7 +36,25 @@ internal static class SqlErrors
         }
 
         return SqlScalarExpression.IsTSqlProfileActive
-            ? $"Invalid column name '{column}'."
+            ? $"Invalid column name '{BareColumnName(column)}'."
             : $"no such column: {column}";
+    }
+
+    /// <summary>
+    /// SQL Server prints a missing column's own name without the qualifier the statement wrote — verified against a
+    /// live SQL Server 2022: <c>SELECT t.nope FROM t</c> is <c>Invalid column name 'nope'.</c> (issue #942 probes).
+    /// </summary>
+    /// <param name="column">The column as the statement wrote it.</param>
+    /// <returns>The bare column name.</returns>
+    private static string BareColumnName(string column)
+    {
+        int dot = column.LastIndexOf('.');
+        if (dot < 0 || dot == column.Length - 1)
+        {
+            return column;
+        }
+
+        string bare = column[(dot + 1)..].Trim('[', ']', '"', '`');
+        return bare.Length == 0 ? column : bare;
     }
 }

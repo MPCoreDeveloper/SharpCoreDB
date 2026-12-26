@@ -58,7 +58,10 @@ function Invoke-ProbeBatch {
         throw "sqlcmd failed (exit $exit) for: $Sql"
     }
 
-    return @{ Lines = $lines; ExitCode = $exit }
+    # sqlcmd answers exit code 0 even when the batch failed, so a failed batch is also read from the message header
+    # ("Msg 208, Level 16, …") — the error cases assert that header's text.
+    $failed = $exit -ne 0 -or (($lines -join "`n") -match 'Msg \d+,')
+    return @{ Lines = $lines; ExitCode = $exit; Failed = $failed }
 }
 
 function Join-ProbeStatements {
@@ -127,7 +130,7 @@ try {
             if ($case.PSObject.Properties['error']) {
                 $expectedError = [string]$case.error
                 $result = Invoke-ProbeBatch -Sql $batch -AllowFailure
-                if ($result.ExitCode -eq 0) {
+                if (-not $result.Failed) {
                     $failures.Add("$name`: expected an error containing '$expectedError', but SQL Server succeeded")
                     continue
                 }

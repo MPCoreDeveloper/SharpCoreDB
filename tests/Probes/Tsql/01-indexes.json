@@ -1,0 +1,153 @@
+[
+  {
+    "name": "index-create-and-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_a ON t (a)"
+    ],
+    "query": "SELECT COUNT(*) FROM t",
+    "expected": [
+      "3"
+    ]
+  },
+  {
+    "name": "index-unique-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE UNIQUE INDEX ux_a ON t (b)"
+    ],
+    "query": "SELECT COUNT(*) FROM t WHERE b = 'q'",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "index-composite-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_ab ON t (a, b)"
+    ],
+    "query": "SELECT COUNT(*) FROM t WHERE a = 'x' AND b = 'p'",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "index-include-columns",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_inc ON t (a) INCLUDE (b)"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.index_columns WHERE object_id = OBJECT_ID('t') AND is_included_column = 1",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "sys-indexes-row-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_a ON t (a)"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID('t') AND name IS NOT NULL",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "sys-indexes-primary-key",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT type_desc, is_primary_key FROM sys.indexes WHERE object_id = OBJECT_ID('t') AND is_primary_key = 1",
+    "expected": [
+      "CLUSTERED|1"
+    ]
+  },
+  {
+    "name": "sys-index-columns-key-ordinal",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.index_columns WHERE object_id = OBJECT_ID('t') AND key_ordinal = 1",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "sys-key-constraints-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('t')",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "sys-key-constraints-type",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT type FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('t')",
+    "expected": [
+      "PK"
+    ]
+  },
+  {
+    "name": "object-name-roundtrip",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT OBJECT_NAME(OBJECT_ID('t'))",
+    "expected": [
+      "t"
+    ]
+  },
+  {
+    "name": "col-name-first-column",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT COL_NAME(OBJECT_ID('t'), 1)",
+    "expected": [
+      "id"
+    ]
+  },
+  {
+    "name": "index-named-in-catalog",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_a ON t (a)"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.indexes WHERE name = 'ix_a'",
+    "expected": [
+      "1"
+    ]
+  },
+  {
+    "name": "index-drop-then-count",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')",
+      "CREATE INDEX ix_a ON t (a)",
+      "DROP INDEX ix_a ON t"
+    ],
+    "query": "SELECT COUNT(*) FROM sys.indexes WHERE name = 'ix_a'",
+    "expected": [
+      "0"
+    ]
+  }
+]

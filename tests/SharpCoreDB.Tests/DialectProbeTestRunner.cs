@@ -184,7 +184,18 @@ internal static class DialectProbeTestRunner
     {
         try
         {
-            db.ExecuteQuery(query);
+            // A preamble or DML statement is run as a statement: the single-file ExecuteQuery path refuses anything
+            // that is not a SELECT ("Query not supported in single-file mode"), which would hide the profile's own
+            // message for `SET IDENTITY_INSERT` or `USE` (issue #942 probes).
+            if (IsQueryStatement(query))
+            {
+                db.ExecuteQuery(query);
+            }
+            else
+            {
+                db.ExecuteSQL(query);
+            }
+
             failures.Add($"{label}: expected an error containing '{error}', but the query succeeded");
         }
         catch (Exception ex) when (compareError && !ex.Message.Contains(error, StringComparison.Ordinal))
@@ -195,6 +206,21 @@ internal static class DialectProbeTestRunner
         {
             // The statement failed with the expected message (or, with compareError: false, with any message).
         }
+    }
+
+    /// <summary>Whether the statement is a query (answered by ExecuteQuery on both layouts).</summary>
+    private static bool IsQueryStatement(string sql)
+    {
+        string trimmed = sql.TrimStart();
+        foreach (string verb in new[] { "SELECT", "WITH", "VALUES", "EXPLAIN", "PRAGMA" })
+        {
+            if (trimmed.StartsWith(verb, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string Sanitize(string value)
