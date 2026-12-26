@@ -198,20 +198,48 @@ public partial class SqlParser
         return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
     }
 
+    /// <summary>
+    /// <c>sys.indexes</c> in SQL Server's shape (issue #937): the primary key's index as <c>index_id</c> 1 with
+    /// <c>type_desc</c> <c>CLUSTERED</c> and <c>is_primary_key</c> 1, every declared index from <c>index_id</c> 2 with
+    /// <c>NONCLUSTERED</c>, and the <c>index_id</c> 0 <c>HEAP</c> row SQL Server reports for a table that has no
+    /// primary key. The rows come from <see cref="IndexCatalog.DistinctDefinitions"/> — the same source
+    /// <c>information_schema.indexes</c> reads — so the two views agree on which indexes exist, over which columns and
+    /// whether they are unique; the engine kind (HASH, BTREE, a vector algorithm) stays on
+    /// <c>information_schema.indexes.index_type</c> and in <c>sqlite_master.sql</c>.
+    /// </summary>
     private string BuildTsqlIndexRows()
     {
         var rows = new List<string>();
         int objectId = 1;
         foreach (var pair in tables)
         {
-            int indexId = 1;
-            foreach (var index in pair.Value.RegisteredIndexDefinitions)
+            bool hasPrimaryKey = false;
+            int nextIndexId = 2; // 0 is the heap, 1 the clustered index: SQL Server numbers nonclustered indexes from 2
+            foreach (var (indexName, _, _, isUnique, isPrimaryKey) in IndexCatalog.DistinctDefinitions(pair.Value))
             {
-                rows.Add(
-                    $"SELECT {ParameterBinder.FormatParameter(index.Name)} AS name, {objectId} AS object_id, " +
-                    $"{indexId} AS index_id, {ParameterBinder.FormatParameter(index.Kind ?? "HASH")} AS type_desc, " +
-                    $"{(index.IsUnique ? 1 : 0)} AS is_unique, {ParameterBinder.FormatParameter(pair.Key)} AS table_name");
-                indexId++;
+                if (isPrimaryKey)
+                {
+                    // A keyless table's hidden `_rowid` is the engine's storage key, not a key the user declared:
+                    // SQL Server reports such a table as a heap (index_id 0), so the internal row is not an index row.
+                    if (Constants.PersistenceConstants.IsHiddenInternalColumnName(indexName))
+                    {
+                        continue;
+                    }
+
+                    hasPrimaryKey = true;
+                    rows.Add(BuildTsqlIndexRow(pair.Key, objectId, 1, indexName, 1, "CLUSTERED", isUnique, 1, 0));
+                    continue;
+                }
+
+                int uniqueConstraint = IsTsqlUniqueConstraint(pair.Value, indexName) ? 1 : 0;
+                rows.Add(BuildTsqlIndexRow(
+                    pair.Key, objectId, nextIndexId++, indexName, 2, "NONCLUSTERED", isUnique, 0, uniqueConstraint));
+            }
+
+            if (!hasPrimaryKey)
+            {
+                // SQL Server reports a table without a clustered index as a heap: one row, index_id 0, no name.
+                rows.Add(BuildTsqlIndexRow(pair.Key, objectId, 0, null, 0, "HEAP", isUnique: false, 0, 0));
             }
 
             objectId++;
@@ -219,6 +247,32 @@ public partial class SqlParser
 
         return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
     }
+
+    private static string BuildTsqlIndexRow(
+        string tableName,
+        int objectId,
+        int indexId,
+        string? indexName,
+        int type,
+        string typeDesc,
+        bool isUnique,
+        int isPrimaryKey,
+        int isUniqueConstraint)
+    {
+        // The heap row has no name: NULL, as SQL Server reports it.
+        string name = indexName is null ? "NULL" : ParameterBinder.FormatParameter(indexName);
+        return $"SELECT {name} AS name, {objectId} AS object_id, {indexId} AS index_id, {type} AS type, " +
+               $"{ParameterBinder.FormatParameter(typeDesc)} AS type_desc, {(isUnique ? 1 : 0)} AS is_unique, " +
+               $"{isPrimaryKey} AS is_primary_key, {isUniqueConstraint} AS is_unique_constraint, 0 AS has_filter, " +
+               "NULL AS filter_definition, 0 AS is_disabled, 0 AS fill_factor, " +
+               $"{ParameterBinder.FormatParameter(tableName)} AS table_name";
+    }
+
+    /// <summary>Whether <paramref name="indexName"/> is the name a <c>CREATE TABLE</c> declared for a UNIQUE constraint.</summary>
+    private static bool IsTsqlUniqueConstraint(Interfaces.ITable table, string indexName) =>
+        DeclaredConstraintNames.TryGet(table) is { Count: > 0 } names
+        && names.Any(pair => pair.Key.StartsWith("UNIQUE:", StringComparison.OrdinalIgnoreCase)
+            && pair.Value.Equals(indexName, StringComparison.OrdinalIgnoreCase));
 
     private string BuildTsqlProcedureRows()
     {
@@ -271,6 +325,82 @@ public partial class SqlParser
             if (procedure.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase))
             {
                 return id;
+            }
+
+            id++;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The name of the object a <c>sys.*</c> row was assigned — the inverse of <see cref="GetTsqlObjectId"/>, for
+    /// T-SQL <c>OBJECT_NAME(object_id)</c> (issue #937): the join that turns <c>sys.index_columns</c> rows back into
+    /// names. <see langword="null"/> for an id no object carries.
+    /// </summary>
+    internal string? GetTsqlObjectName(long objectId)
+    {
+        long id = 1;
+        foreach (var pair in tables)
+        {
+            if (id == objectId)
+            {
+                return pair.Key;
+            }
+
+            id++;
+        }
+
+        foreach (var view in GetRegisteredViews())
+        {
+            if (id == objectId)
+            {
+                return view.Name;
+            }
+
+            id++;
+        }
+
+        foreach (var procedure in GetRegisteredProcedures())
+        {
+            if (id == objectId)
+            {
+                return procedure.Name;
+            }
+
+            id++;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The name of the column at a 1-based <paramref name="columnId"/> of the table an object id names — T-SQL
+    /// <c>COL_NAME(object_id, column_id)</c> (issue #937). The numbering skips the hidden internal columns, as
+    /// <c>sys.columns.column_id</c> does; <see langword="null"/> when the table or the column does not exist.
+    /// </summary>
+    internal string? GetTsqlColumnName(long objectId, long columnId)
+    {
+        long id = 1;
+        foreach (var pair in tables)
+        {
+            if (id == objectId)
+            {
+                long columnNumber = 0;
+                foreach (var column in pair.Value.Columns)
+                {
+                    if (Constants.PersistenceConstants.IsHiddenInternalColumnName(column))
+                    {
+                        continue;
+                    }
+
+                    if (++columnNumber == columnId)
+                    {
+                        return column;
+                    }
+                }
+
+                return null;
             }
 
             id++;

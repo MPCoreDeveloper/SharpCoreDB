@@ -19,7 +19,7 @@ internal static class TsqlSqlFunctions
     /// <summary>Whether <paramref name="upperName"/> is a T-SQL profile function.</summary>
     internal static bool IsTsqlFunction(string upperName) => upperName is
         "ISNULL" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SCOPE_IDENTITY" or "DATEADD" or "DATEDIFF"
-        or "OBJECT_ID" or "DB_NAME" or "SCHEMA_NAME" or "TYPE_NAME";
+        or "OBJECT_ID" or "OBJECT_NAME" or "COL_NAME" or "DB_NAME" or "SCHEMA_NAME" or "TYPE_NAME";
 
     /// <summary>Evaluates a T-SQL profile scalar function.</summary>
     internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
@@ -48,6 +48,24 @@ internal static class TsqlSqlFunctions
                 }
 
                 return connection?.GetTsqlObjectId(arguments[0]!.ToString() ?? string.Empty);
+            case "OBJECT_NAME":
+                // The inverse of OBJECT_ID(): the name behind a sys.* object_id (issue #937).
+                if (arguments.Count != 1 || IsNull(arguments[0]))
+                {
+                    return null;
+                }
+
+                return connection?.GetTsqlObjectName(Convert.ToInt64(arguments[0], CultureInfo.InvariantCulture));
+            case "COL_NAME":
+                // The name behind a (object_id, column_id) pair, as sys.columns.column_id numbers it (issue #937).
+                if (arguments.Count != 2 || IsNull(arguments[0]) || IsNull(arguments[1]))
+                {
+                    return null;
+                }
+
+                return connection?.GetTsqlColumnName(
+                    Convert.ToInt64(arguments[0], CultureInfo.InvariantCulture),
+                    Convert.ToInt64(arguments[1], CultureInfo.InvariantCulture));
             case "DB_NAME":
                 if (arguments.Count > 1)
                 {

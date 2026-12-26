@@ -8946,6 +8946,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             if (SqlScalarExpression.TryInvokeScalarFunction(name, args, out var shared))
                 return shared;
 
+            // The dialect profile functions answer from the connection (OBJECT_ID, OBJECT_NAME, COL_NAME, DB_NAME, …):
+            // a row-level expression that reads them — `WHERE object_id = OBJECT_ID('t')`, the way a T-SQL client
+            // filters sys.* (issue #937) — used to fail with "no such function" because only the SELECT list was
+            // routed to them.
+            if (SqlScalarExpression.IsTSqlProfileActive && TsqlSqlFunctions.IsTsqlFunction(name))
+                return TsqlSqlFunctions.Evaluate(name, args, SqlScalarExpression.CurrentConnection);
+
             if (SqlFunctionNames.IsKnown(name))
                 return null;
 

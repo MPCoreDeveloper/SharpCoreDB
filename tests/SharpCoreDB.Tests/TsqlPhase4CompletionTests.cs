@@ -73,7 +73,10 @@ public sealed class TsqlPhase4CompletionTests : IDisposable
             Assert.Equal(["id:1", "name:0"], db.ExecuteQuery(
                 "SELECT name, is_identity FROM sys.columns WHERE table_name = 't' ORDER BY column_id")
                 .Select(static r => $"{r["name"]}:{r["is_identity"]}"));
-            Assert.Equal(["idx_t_name"], db.ExecuteQuery("SELECT name FROM sys.indexes WHERE table_name = 't'")
+            // Issue #937: the primary key's index is a row of sys.indexes (index_id 1, CLUSTERED) beside the
+            // declared index (index_id 2), so the key is reported first.
+            Assert.Equal(["id", "idx_t_name"], db.ExecuteQuery(
+                    "SELECT name FROM sys.indexes WHERE table_name = 't' ORDER BY index_id")
                 .Select(static r => Text(r["name"])));
 
             var tableId = Text(db.ExecuteQuery("SELECT object_id FROM sys.tables WHERE name = 't'").Single()["object_id"]);

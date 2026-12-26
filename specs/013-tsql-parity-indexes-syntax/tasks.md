@@ -4,7 +4,8 @@
 
 **Status**: in implementation (since 2026-12-26). Phase 1 (the plan and the issues) is done; Phase 2 (#935) is done
 except the live-SQL-Server expectations of T007 and the corpus growth; Phase 3 has #936 phase 1, #934 pass 1–2 (T013,
-T014) and #939 (T015) done — #937 (T016/T017) is next; Phases 4–7 are not started.
+T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`COL_NAME`) done — #937's
+`sys.index_columns` / `sys.key_constraints` / `sp_helpindex` and T017 are next; Phases 4–7 are not started.
 
 ## Phase 1 — Plan and issues (done, no product code)
 
@@ -108,7 +109,18 @@ T014) and #939 (T015) done — #937 (T016/T017) is next; Phases 4–7 are not st
   after pass 2.
 - [ ] T016 [US3] #937: `sys.indexes` from `IndexCatalog.DescribeWithKey` (SQL Server vocabulary, PK row, heap row),
   `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `sp_helpindex`,
-  `OBJECT_NAME`/`COL_NAME`.
+  `OBJECT_NAME`/`COL_NAME`. **Pass 1 done 2026-12-26:** new `IndexCatalog.DistinctDefinitions` (name, leading column,
+  kind, unique, primary key — the row set `information_schema.indexes` already reads);
+  `BuildTsqlIndexRows` rewritten to SQL Server's shape (key index `index_id` 1 / `type` 1 / `CLUSTERED` /
+  `is_primary_key` 1, declared indexes from `index_id` 2 / `NONCLUSTERED`, the `index_id` 0 `HEAP` row with a NULL name
+  for a keyless table — the hidden `_rowid` is not an index row — plus `is_unique_constraint`, `has_filter`,
+  `filter_definition`, `is_disabled`, `fill_factor`); `OBJECT_NAME` / `COL_NAME` added to `TsqlSqlFunctions` over
+  `GetTsqlObjectName` / `GetTsqlColumnName`; a row-level expression now reaches the profile functions, so
+  `WHERE object_id = OBJECT_ID('t')` no longer fails with `no such function: OBJECT_ID`
+  (`SqlParser.DML.cs` `EvalFallback`). `tests/SharpCoreDB.Tests/TsqlIndexCatalogTests.cs` — 6 cases, **red 6/6
+  before, 6/6 green after**; `TsqlPhase4CompletionTests` updated for the new PK row (`["id", "idx_t_name"]`); all
+  `~Tsql*` classes 53/53. **Still open:** `sys.index_columns`, `sys.key_constraints`, `sp_helpindex`, and T017's
+  SQL Server-recorded probe rows.
 - [ ] T017 [US3] #937: probe cases whose rows come from a SQL Server 2022 run; check `information_schema.indexes` and the
   PostgreSQL catalog views agree (D5).
 - [ ] T018 [US1–US3] Red proofs, wider suite and `docs/CHANGELOG.md` entries for #934/#936/#937/#939.

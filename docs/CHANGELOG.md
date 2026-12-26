@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`sys.indexes` reports SQL Server's rows and vocabulary, and `OBJECT_NAME` / `COL_NAME` answer from the same
+  catalog (issue #937, first pass).** The T-SQL view used to list the declared definitions only, in the engine's kinds
+  (`HASH`/`BTREE`/`VECTOR`), so the primary key's index had no row at all. It now reads
+  `IndexCatalog.DistinctDefinitions` — the source `information_schema.indexes` reads — and reports the key's index as
+  `index_id` 1 with `type` 1 / `type_desc` `CLUSTERED` / `is_primary_key` 1, each declared index from `index_id` 2
+  with `NONCLUSTERED`, and the `index_id` 0 `HEAP` row (name `NULL`) SQL Server gives a table that has no primary key
+  (the engine's hidden `_rowid` storage key is not reported as an index). The rows also carry `is_unique`,
+  `is_unique_constraint`, `has_filter`, `filter_definition`, `is_disabled` and `fill_factor` — the engine's kind stays
+  on `information_schema.indexes.index_type` and in `sqlite_master.sql`. `OBJECT_NAME(object_id)` and
+  `COL_NAME(object_id, column_id)` are the inverse of `OBJECT_ID()` (object ids and 1-based column ids as `sys.columns`
+  numbers them), and — because a T-SQL client filters with them — `OBJECT_ID()` and its sibling profile functions now
+  evaluate in a row-level expression (`WHERE object_id = OBJECT_ID('t')`) instead of failing with
+  `no such function: OBJECT_ID`. Pinned by `TsqlIndexCatalogTests` (6 cases: PK + declared indexes with ids/types on
+  both layouts, the heap row of a keyless table and its numbering from 2, `OBJECT_NAME`/`COL_NAME` including the
+  misses); **red proof 6/6 failed before**. Still open on #937: `sys.index_columns`, `sys.key_constraints`,
+  `sp_helpindex`, and the probe cases whose rows are recorded from a live SQL Server 2022 run.
 - **`CREATE TABLE` reads the T-SQL spelling of a key constraint (issue #939).**
   `CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([Id] ASC) WITH (PAD_INDEX = OFF, …) ON [PRIMARY]` and
   `UNIQUE NONCLUSTERED ([Email] ASC)` — the layout keyword, the per-column `ASC`/`DESC` and the storage clauses after

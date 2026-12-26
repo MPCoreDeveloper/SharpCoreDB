@@ -66,15 +66,34 @@ public static class IndexCatalog
     internal static List<(string IndexName, string ColumnName, string IndexType, bool IsPrimaryKey)> DistinctIndexes(ITable? table)
     {
         var indexes = new List<(string IndexName, string ColumnName, string IndexType, bool IsPrimaryKey)>();
+        foreach (var (indexName, columnName, indexType, _, isPrimaryKey) in DistinctDefinitions(table))
+        {
+            indexes.Add((indexName, columnName, indexType, isPrimaryKey));
+        }
+
+        return indexes;
+    }
+
+    /// <summary>
+    /// One entry per catalogue index name, keeping its uniqueness: the row set of <c>sys.indexes</c> under the T-SQL
+    /// profile (issue #937) — the key's index first, then the declared definitions. The T-SQL view reports these rows
+    /// in SQL Server's vocabulary, so it reads its rows from here and cannot disagree with
+    /// <c>information_schema.indexes</c> about which indexes exist, over which columns or whether they are unique.
+    /// </summary>
+    /// <param name="table">The table to describe; <see langword="null"/> yields an empty list.</param>
+    /// <returns>Index name, leading key column, index type, uniqueness and whether the row belongs to the key's index.</returns>
+    internal static List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)> DistinctDefinitions(ITable? table)
+    {
+        var indexes = new List<(string IndexName, string ColumnName, string IndexType, bool IsUnique, bool IsPrimaryKey)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (indexName, columnName, indexType, _, isPrimaryKey) in DescribeWithKey(table))
+        foreach (var (indexName, columnName, indexType, isUnique, isPrimaryKey) in DescribeWithKey(table))
         {
             if (string.IsNullOrWhiteSpace(indexName) || !seen.Add(indexName))
             {
                 continue;
             }
 
-            indexes.Add((indexName, columnName, indexType, isPrimaryKey));
+            indexes.Add((indexName, columnName, indexType, isUnique, isPrimaryKey));
         }
 
         return indexes;
