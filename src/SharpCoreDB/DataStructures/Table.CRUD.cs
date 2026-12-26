@@ -1610,9 +1610,11 @@ public partial class Table
                     if (key is not null)
                     {
                         var positions = hashIndex.LookupPositions(key);
+                        this.RecordIndexSeek(simpleWhereColumn, positions.Count);
                         bool skipRowId = canSkipInternalRowId && positions.Count == 1;
                         foreach (var pos in positions)
                         {
+                            this.RecordIndexRowRead();
                             var data = engine.Read(Name, pos);
                             if (data != null)
                             {
@@ -1635,6 +1637,8 @@ public partial class Table
                 var searchResult = this.Index.Search(pkVal);
                 if (searchResult.Found)
                 {
+                    this.RecordPrimaryKeySeek(1);
+                    this.RecordIndexRowRead();
                     var data = engine.Read(Name, searchResult.Value);
                     if (data != null)
                     {
@@ -2086,12 +2090,13 @@ public partial class Table
 
         if (updates.IsSingle)
         {
-            return this.hashIndexes.ContainsKey(updates.SingleColumn!);
+            var singleColumn = updates.SingleColumn!;
+            return this.hashIndexes.ContainsKey(singleColumn) || this.UpdateTouchesCoveringPayload(singleColumn);
         }
 
         foreach (var (column, _) in updates)
         {
-            if (this.hashIndexes.ContainsKey(column))
+            if (this.hashIndexes.ContainsKey(column) || this.UpdateTouchesCoveringPayload(column))
             {
                 return true;
             }
@@ -2401,6 +2406,10 @@ public partial class Table
 
             kvp.Value.Add(row, position);
         }
+
+        // Issue #932: an in-place update keeps the position, so the B-tree covering payloads of the row are refreshed
+        // from the updated values in the same step.
+        this.RefreshBTreeCoveringPayloads(row, position);
     }
 
     /// <summary>
@@ -3966,6 +3975,12 @@ public partial class Table
 
                 kvp.Value.RemoveBatchKeys(keys, positions);
             }
+        }
+        else
+        {
+            // Issue #932: the covering payload of a deleted row is dropped right away — a payload must never answer for
+            // a tombstoned record, however long the index maintenance itself is deferred.
+            this.DropDeletedCoveringPayloads(recordsToDelete);
         }
 
         WritePathProfiler.Add(WritePathProfiler.Stage.IndexMaintenance, indexStart);
@@ -6283,6 +6298,7 @@ public partial class Table
             return results;
 
         var positions = hashIndex.LookupPositions(key);
+        this.RecordIndexSeek(column, positions.Count);
         foreach (var pos in positions)
         {
             if (IsPendingTombstone(pos))
@@ -6290,6 +6306,7 @@ public partial class Table
                 continue; // deleted in the open transaction: its marker is applied at commit
             }
 
+            this.RecordIndexRowRead();
             var data = engine.Read(Name, pos);
             if (data != null)
             {
@@ -6351,6 +6368,8 @@ public partial class Table
             }
 
             var pkEngine = GetOrCreateStorageEngine();
+            this.RecordPrimaryKeySeek(1);
+            this.RecordIndexRowRead();
             var pkData = pkEngine.Read(Name, pkSearch.Value);
             if (pkData == null)
             {
@@ -6414,9 +6433,11 @@ public partial class Table
 
             var engine = GetOrCreateStorageEngine();
             var positions = hashIndex.LookupPositionsUnsafe(key);
+            this.RecordIndexSeek(column, positions.Count);
             bool skipRowId = !includeInternalRowId && HasInternalRowId && positions.Count == 1;
             foreach (var pos in positions)
             {
+                this.RecordIndexRowRead();
                 var data = engine.Read(Name, pos);
                 if (data != null)
                 {

@@ -64,6 +64,7 @@ public partial class Table
             this.RebuildCompositeUniqueDefinitionColumns();
         }
 
+        this.InvalidateIndexUsageMap();
         this.ApplyIndexDefinition(definition);
     }
 
@@ -86,6 +87,8 @@ public partial class Table
             this.registeredIndexDefinitions.Remove(removed);
             this.RebuildCompositeUniqueDefinitionColumns();
         }
+
+        this.InvalidateIndexUsageMap();
 
         if (removed.Kind == PersistedIndexDto.VectorKind)
         {
@@ -180,6 +183,9 @@ public partial class Table
             case PersistedIndexDto.BTreeKind:
                 if (!this.HasIndex(definition.Name!))
                 {
+                    // Issue #932: a covering definition registers its payload before the index is built from the rows,
+                    // so the build captures it for every row.
+                    this.AttachCoveringPayload(definition, column);
                     this.CreateBTreeIndex(definition.Name!, column, definition.IsUnique);
                 }
 
@@ -201,6 +207,9 @@ public partial class Table
                     this.CreateHashIndex(definition.Name!, column, definition.IsUnique);
                 }
 
+                // Issue #932: a definition that lists INCLUDE columns registers its covering payload on the hash index
+                // of its leading key column, so a covered point lookup answers from the index entry.
+                this.AttachCoveringPayload(definition, column);
                 break;
         }
     }

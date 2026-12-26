@@ -180,6 +180,13 @@ public partial class Table
         // Build index WITHOUT holding write lock (parallel work allowed)
         // ✅ COLLATE Phase 4: Pass collation to HashIndex constructor
         var index = new HashIndex(this.Name, columnName, collation, metadata.IsUnique, UseUnsafeEqualityIndex);
+
+        // Issue #932: the covering-index payloads of this column ride on the index that is built here, so the payload is
+        // captured by the same build that fills the positions.
+        foreach (var payload in this.CoveringPayloadsFor(columnName))
+        {
+            index.RegisterPayload(payload);
+        }
         
         if (StorageMode == SharpCoreDB.Storage.Hybrid.StorageMode.PageBased)
         {
@@ -566,6 +573,7 @@ public partial class Table
                 removed = true;
             
             this.staleIndexes.Remove(targetColumn);
+            this.RemoveCoveringPayloads(targetColumn);
             
             // ✅ NEW: Also remove B-tree index if it exists
             if (RemoveBTreeIndexInternal(targetColumn))
@@ -600,6 +608,11 @@ public partial class Table
             this.loadedIndexes.Clear();
             this.staleIndexes.Clear();
             this.indexNameToColumn.Clear(); // 🔥 CRITICAL: Also clear name→column mapping
+            lock (this.coveringPayloadLock)
+            {
+                this.coveringPayloadsByColumn.Clear();
+            }
+
             
             // ✅ NEW: Clear B-tree indexes too
             ClearBTreeIndexes();

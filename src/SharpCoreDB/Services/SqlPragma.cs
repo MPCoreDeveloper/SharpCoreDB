@@ -142,7 +142,8 @@ internal static class SqlPragma
     /// SQLite's <c>index_list</c> rows for a table: <c>seq, name, unique, origin, partial</c>, newest index first. The
     /// automatic indexes of its PRIMARY KEY (<c>origin = 'pk'</c>, not for an INTEGER PRIMARY KEY, which is the rowid)
     /// and UNIQUE constraints (<c>'u'</c>) are named <c>sqlite_autoindex_&lt;table&gt;_&lt;n&gt;</c> as SQLite names them;
-    /// a CREATE INDEX is <c>'c'</c>, and one with a WHERE clause is partial.
+    /// a CREATE INDEX is <c>'c'</c>. No index is partial: a <c>CREATE INDEX … WHERE</c> is refused (issue #936), so
+    /// <c>partial</c> is always 0.
     /// </summary>
     /// <param name="table">The table.</param>
     /// <param name="tableName">The table's name.</param>
@@ -161,6 +162,35 @@ internal static class SqlPragma
                 ["unique"] = index.Unique ? 1 : 0,
                 ["origin"] = index.Origin,
                 ["partial"] = index.Partial ? 1 : 0,
+            });
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// <c>PRAGMA index_usage('table')</c> / <c>pragma_index_usage('table')</c> rows for one table (issue #933):
+    /// <c>index_name, index_type, is_primary, seeks, scans, rows_returned, last_used</c> — one row per catalogue index,
+    /// including the never-used ones (zeros and a <c>NULL</c> <c>last_used</c>). The counters are in-memory per handle
+    /// and reset when the database is opened; this pragma is SharpCoreDB's, not SQLite's.
+    /// </summary>
+    /// <param name="table">The table whose catalogue indexes are reported.</param>
+    /// <returns>The rows, in catalogue order.</returns>
+    internal static List<Dictionary<string, object>> BuildIndexUsage(ITable table)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var (indexName, _, indexType, isPrimaryKey) in IndexCatalog.DistinctIndexes(table))
+        {
+            var usage = table.GetIndexUsage(indexName);
+            rows.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["index_name"] = indexName,
+                ["index_type"] = indexType,
+                ["is_primary"] = isPrimaryKey ? "YES" : "NO",
+                ["seeks"] = usage.Seeks,
+                ["scans"] = usage.Scans,
+                ["rows_returned"] = usage.RowsReturned,
+                ["last_used"] = usage.LastUsedUtc?.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture)!,
             });
         }
 
@@ -267,8 +297,10 @@ internal static class SqlPragma
             }
 
             var sql = SqliteSchemaText.Normalize(definition.Sql) ?? definition.Sql;
-            bool partial = sql is not null && sql.Contains(" WHERE ", StringComparison.OrdinalIgnoreCase);
-            indexes.Add(new SchemaIndex(name, definition.Columns, definition.IsUnique, "c", partial, sql));
+            // Issue #936: a CREATE INDEX … WHERE is refused, so no index this engine declares is partial. A definition
+            // that still carries a WHERE clause was registered before the refusal and its filter is not honoured —
+            // reporting partial = 1 for it described an index that does not exist.
+            indexes.Add(new SchemaIndex(name, definition.Columns, definition.IsUnique, "c", false, sql));
         }
 
         return indexes;

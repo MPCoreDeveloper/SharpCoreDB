@@ -179,13 +179,26 @@ the same metadata. `sqlite_master` and `PRAGMA` are untouched — this is additi
 | `information_schema.schemata` | `public`, `information_schema`, `pg_catalog`, then every created schema and every schema a table or view name implies | |
 | `information_schema.views` | registered views | `view_definition` holds the SELECT text |
 | `information_schema.triggers` | registered triggers | timing, event, table and body |
-| `information_schema.indexes` | hash, B-tree and vector indexes | SharpCoreDB-specific (PostgreSQL uses `pg_indexes`); `index_type` is `HASH`, `BTREE`, `FLAT`, `HNSW` or `DISKANN` |
+| `information_schema.indexes` | hash, B-tree and vector indexes | SharpCoreDB-specific (PostgreSQL uses `pg_indexes`); `index_type` is `HASH`, `BTREE`, `FLAT`, `HNSW` or `DISKANN`; `is_primary` is `YES` only on the key's own index rows (a user index on the key column is `NO`); `included_columns` is the comma-joined `INCLUDE (…)` list, `NULL` when there is none |
+| `information_schema.index_usage` | one row per catalogue index | `seeks`, `scans`, `rows_returned`, `last_used`: in-memory counters since the database was opened (never persisted, reset on open). `last_used` is UTC ISO-8601 or `NULL` when the index was never used. A lookup is credited to every catalogue index whose leading key column is the looked-up column — the engine's access paths are per column (issue #933) |
+| `information_schema.index_redundancy` | one advice row per redundant index | `index_name`, `index_columns`, `redundant_with`, `reason` (`PRIMARY KEY`, `DUPLICATE`, `LEADING PREFIX`, `SUBSET`). Advice only — nothing is dropped; a `UNIQUE` index is only redundant with an index that already enforces the same key columns (issue #933) |
 
 ```sql
 SELECT table_schema, table_name FROM information_schema.tables LIMIT 5;
 SELECT index_name, column_name, index_type FROM information_schema.indexes WHERE table_name = 'documents';
 SELECT COUNT(*) FROM information_schema.tables;
+SELECT index_name, seeks, scans, rows_returned, last_used FROM information_schema.index_usage WHERE table_name = 'documents';
+SELECT index_name, redundant_with, reason FROM information_schema.index_redundancy WHERE table_name = 'documents';
+PRAGMA index_usage('documents');
 ```
+
+A declared index with `INCLUDE` columns is a **covering** index: the included values are stored in the index entry, so a
+statement whose predicate and projection are covered is answered from the index without reading the row (issue #932) —
+an equality on the leading key column of a `HASH` index (point lookup) and a range on the indexed column of a `BTREE`
+index (`BETWEEN`, `>=`, `>`, `<=`, `<`). The measured effect on a 20,000-row table with a 200-char payload is 1.7–2.0× on
+a 100-row range (`docs/benchmarks/2026-12-26-covering-range/README.md`). Everything the covered path does not own —
+a non-covered projection, `SELECT *`, `ORDER BY`, `DISTINCT`, an alias or expression in the select list, a non-range
+predicate — falls back to the normal index + row-read path with identical results.
 
 Supported statement shapes: explicit column lists with `AS` aliases, `*`, `WHERE` (`=`, `<>`, `!=`,
 `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `IN`, `NOT IN`, `IS [NOT] NULL`, `AND`/`OR`, parentheses),

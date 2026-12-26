@@ -2603,7 +2603,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // The character right after the closing parenthesis of the key column list: the start of the trailing clauses.
         var afterColumns = m.Groups[4].Index + m.Groups[4].Length + 1;
         CreateIndexInclude.ReadTrailingClauses(
-            sql.AsSpan(), afterColumns, m.Groups[3].Success, out var tailMethod, out var includedColumns);
+            sql.AsSpan(), afterColumns, m.Groups[3].Success, indexName, out var tailMethod, out var includedColumns);
 
         var methodText = m.Groups[3].Success ? UnquoteSingleFileIdentifier(m.Groups[3].Value) : tailMethod;
         var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(methodText);

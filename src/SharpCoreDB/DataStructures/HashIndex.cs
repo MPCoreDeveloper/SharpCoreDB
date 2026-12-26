@@ -35,6 +35,86 @@ public class HashIndex : IDisposable
     private bool _disposed;
 
     /// <summary>
+    /// The covering-index payloads carried beside this index's entries (issue #932) — one per declared index on this
+    /// column that lists <c>INCLUDE</c> columns. Empty for a column without one, so the write paths pay nothing.
+    /// </summary>
+    private readonly CoveringPayloadSet _payloads = new();
+
+    /// <summary>Gets whether this index carries a covering-index payload.</summary>
+    internal bool HasCoveringPayload => !_payloads.IsEmpty;
+
+    /// <summary>
+    /// Registers a covering payload on this index (issue #932). Called when the hash index is built, before any row is
+    /// added, so the payload is populated by the same build that fills the positions.
+    /// </summary>
+    /// <param name="payload">The payload of one declared index on this column.</param>
+    internal void RegisterPayload(CoveringPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        _lock.EnterWriteLock();
+        try
+        {
+            _payloads.Add(payload);
+        }
+        finally
+        {
+            _lock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
+    /// Builds the rows of a covered lookup from this index's payload (issue #932).
+    /// </summary>
+    /// <param name="positions">The positions the index returned for the key.</param>
+    /// <param name="requiredColumns">The columns the statement asks for.</param>
+    /// <param name="rows">The answered rows when the method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when a payload covered the projection and every position had an entry.</returns>
+    internal bool TryGetCoveredRows(
+        IReadOnlyList<long> positions,
+        IReadOnlyList<string> requiredColumns,
+        out List<Dictionary<string, object>> rows)
+    {
+        rows = [];
+        return !_payloads.IsEmpty && _payloads.TryBuildRows(positions, requiredColumns, out rows);
+    }
+
+    /// <summary>Captures the payload of one row in every payload this index carries.</summary>
+    private void AddPayload(Dictionary<string, object> row, long position)
+    {
+        if (!_payloads.IsEmpty)
+        {
+            _payloads.AddRow(row, position);
+        }
+    }
+
+    /// <summary>Drops the payload entries of the positions a key held (the whole key left the index).</summary>
+    private void RemovePayload(IReadOnlyList<long> positions)
+    {
+        if (_payloads.IsEmpty)
+        {
+            return;
+        }
+
+        for (int i = 0; i < positions.Count; i++)
+        {
+            _payloads.DropRow(positions[i]);
+        }
+    }
+
+    /// <summary>
+    /// Drops the payload entry of one position even when the index maintenance itself is deferred (issue #932): a
+    /// covering payload must never answer for a row whose record is tombstoned or superseded.
+    /// </summary>
+    /// <param name="position">The row's storage position.</param>
+    internal void DropCoveringPayload(long position)
+    {
+        if (!_payloads.IsEmpty)
+        {
+            _payloads.DropRow(position);
+        }
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="HashIndex"/> class.
     /// ✅ COLLATE Phase 4: Now accepts collation type for key normalization.
     /// </summary>
@@ -79,6 +159,7 @@ public class HashIndex : IDisposable
             return;
 
         Add(key, position);
+        this.AddPayload(row, position);
     }
 
     /// <summary>
@@ -211,16 +292,34 @@ public class HashIndex : IDisposable
                     }
                 }
 
-                return;
+                this.RemovePayload(positions);
             }
-
-            _index.Remove(normalizedKey);
-            _duplicates?.Remove(normalizedKey);
+            else
+            {
+                var positions = this.PositionsFor(normalizedKey);
+                _index.Remove(normalizedKey);
+                _duplicates?.Remove(normalizedKey);
+                this.RemovePayload(positions);
+            }
         }
         finally
         {
             _lock.ExitWriteLock();
         }
+    }
+
+    /// <summary>
+    /// The positions this key currently holds, read under the caller's write lock (used to drop the covering payload
+    /// entries of a whole key before the key is removed).
+    /// </summary>
+    private List<long> PositionsFor(object normalizedKey)
+    {
+        if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
+        {
+            return many;
+        }
+
+        return _index.TryGetValue(normalizedKey, out var single) ? new List<long>(1) { single } : [];
     }
 
     /// <summary>
@@ -258,11 +357,8 @@ public class HashIndex : IDisposable
                 {
                     _unsafeTotalRows--;
                 }
-
-                return;
             }
-
-            if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
+            else if (_duplicates is not null && _duplicates.TryGetValue(normalizedKey, out var many))
             {
                 if (many.Remove(position) && many.Count == 0)
                 {
@@ -273,6 +369,8 @@ public class HashIndex : IDisposable
             {
                 _index.Remove(normalizedKey);
             }
+
+            this.DropCoveringPayload(position);
         }
         finally
         {
@@ -335,6 +433,11 @@ public class HashIndex : IDisposable
                 }
 
                 var normalizedKey = NormalizeKey(key);
+
+                if (!_payloads.IsEmpty)
+                {
+                    this.DropCoveringPayload(positions[i]);
+                }
 
                 if (_useUnsafeEqualityIndex)
                 {
@@ -822,11 +925,14 @@ public class HashIndex : IDisposable
             {
                 _unsafeIndex.Clear();
                 _unsafeTotalRows = 0;
-                return;
+            }
+            else
+            {
+                _index.Clear();
+                _duplicates?.Clear();
             }
 
-            _index.Clear();
-            _duplicates?.Clear();
+            _payloads.Clear();
         }
         finally
         {
@@ -845,6 +951,8 @@ public class HashIndex : IDisposable
         _lock.EnterWriteLock();
         try
         {
+            _payloads.Clear();
+
             if (_useUnsafeEqualityIndex)
             {
                 _unsafeIndex.Clear();
@@ -858,21 +966,23 @@ public class HashIndex : IDisposable
                         var keyBytes = BuildUnsafeKey(normalizedKey);
                         _unsafeIndex.Add(keyBytes, i);
                         _unsafeTotalRows++;
+                        this.AddPayload(rows[i], i);
                     }
                 }
-
-                return;
             }
-
-            _index.Clear();
-            _duplicates?.Clear();
-            for (int i = 0; i < rows.Count; i++)
+            else
             {
-                if (rows[i].TryGetValue(_columnName, out var key) && key is not null)
+                _index.Clear();
+                _duplicates?.Clear();
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    // ✅ COLLATE Phase 4: Normalize string keys based on collation
-                    var normalizedKey = NormalizeKey(key);
-                    AddLocked(normalizedKey, i, key, enforceUnique: false);
+                    if (rows[i].TryGetValue(_columnName, out var key) && key is not null)
+                    {
+                        // ✅ COLLATE Phase 4: Normalize string keys based on collation
+                        var normalizedKey = NormalizeKey(key);
+                        AddLocked(normalizedKey, i, key, enforceUnique: false);
+                        this.AddPayload(rows[i], i);
+                    }
                 }
             }
         }

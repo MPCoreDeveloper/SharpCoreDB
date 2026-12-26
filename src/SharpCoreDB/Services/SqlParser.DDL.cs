@@ -1015,7 +1015,7 @@ public partial class SqlParser
         // Issue #931: USING and INCLUDE are read in either order by CreateIndexInclude, the one reader both storage
         // layouts use — a USING written after INCLUDE used to be skipped, so the index silently became a hash index.
         CreateIndexInclude.ReadTrailingClauses(
-            text, columnEnd + 1, methodBeforeColumns is not null, out var methodAfterColumns, out var includedColumns);
+            text, columnEnd + 1, methodBeforeColumns is not null, indexName, out var methodAfterColumns, out var includedColumns);
         CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
 
         // ✅ Determine index type (BTREE or HASH)

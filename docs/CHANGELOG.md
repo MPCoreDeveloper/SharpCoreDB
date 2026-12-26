@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Index usage statistics and a redundancy report (issue #933).** `information_schema.index_usage` lists every
+  catalogue index with its in-memory usage since the database was opened — `seeks` (point lookups: hash equality
+  lookup, primary-key lookup, `FindByIndex`, the simple-SELECT point lookups), `scans` (B-tree range scans),
+  `rows_returned` and `last_used` (UTC, `NULL` when never used, and zeros for an index that is never used). The
+  SQLite-shaped `PRAGMA index_usage('table')` / `pragma_index_usage('table')` answers the same columns for one table.
+  `information_schema.index_redundancy` reports an index whose key columns are a leading prefix of another index's (or
+  of the primary key's), whose key columns are a subset of another index's with the same leading column, or that
+  duplicates another index's key columns: `index_name`, `index_columns`, `redundant_with` and `reason`
+  (`PRIMARY KEY`, `DUPLICATE`, `LEADING PREFIX`, `SUBSET`) — advice only, nothing is dropped, and a `UNIQUE` index is
+  only redundant with an index that already enforces the same key columns. The counters live on the table handle (never
+  persisted, reset on open) and a lookup is credited to every catalogue index whose leading key column is the looked-up
+  column, because the engine's access paths are per column. Fixed in the same pass: `information_schema.indexes.is_primary`
+  was `YES` for **any** index whose column is the primary key column, so a user index declared on the key column
+  (`CREATE INDEX ix_plain ON test (id)`) was reported exactly like the key's own index; it is now `YES` only on the key's
+  own rows (and on every key column of a composite key). Pinned by `IndexUsageAndRedundancyTests` (12 cases, all three
+  layouts for the view's reopen behaviour).
+- **Covering index payload: a covered point lookup no longer reads the row (issue #932, phase 1).** A declared index
+  with `INCLUDE` columns (issue #931) now stores the included values beside the row position in its index entry, so
+  `SELECT classification1 FROM t WHERE id = 7` on `CREATE NONCLUSTERED INDEX ix ON t (id) INCLUDE (classification1,
+  classification2)` is answered from the index — measured by the per-table `CoveredIndexReads` / `IndexRowReads`
+  counter pair (internal, used by the tests): 1 covered read and 0 row reads, where the same query projecting a
+  non-covered column reads the row. The payload rides on the existing hash index of the definition's leading key column
+  (`HashIndex.Add(row, position)` captures it, every remove/clear/rebuild drops it), so it is populated by the same build
+  that fills the positions, follows in-place updates (an update naming an included column is an index-touching update),
+  batch inserts, deletes (the payload of a tombstoned row is dropped even when the delete's index maintenance is
+  deferred) and a reopen. A covered read never answers from a stale entry: every returned position needs a payload entry
+  (otherwise the row-reading path decides) and the entry must be the row's current version (the primary-key pointer is
+  the witness, and a stale primary-key index — deferred deletes — makes the covered path decline). Everything the covered
+  path does not own (non-covered projection, `SELECT *`, `ORDER BY`, non-equality predicate, non-binary collation, a
+  definition without `INCLUDE`) falls back to the existing path with identical results. B-tree covered range scans and
+  the benchmark are phase 2 of `specs/012-covering-index-payload`. Pinned by `CoveringIndexPayloadTests` (6 cases).
+- **Covering index phase 2: a covered range scan on a B-tree index no longer reads the rows (issue #932).** The payload
+  moved to one shape for both engine indexes — keyed by the row's storage position, which is what `HashIndex`'s
+  `LookupPositions` and the B-tree's `FindRange` both return — and now carries the index's key column and the primary key
+  column(s) beside the `INCLUDE` columns, so a `CREATE INDEX … USING BTREE INCLUDE (…)` index covers a range query too:
+  `SELECT classification1 FROM t WHERE k BETWEEN 15 AND 35` is answered from the index entries (one covered read, zero
+  row reads on the `CoveredIndexReads` / `IndexRowReads` counters), in index order, with `EvaluateWhere` still applied to
+  the covered row and the pending-tombstone / current-version guards unchanged. A bare column select list over a range
+  predicate (`BETWEEN`, `>=`, `>`, `<=`, `<`) takes the covered path; `ORDER BY`, `DISTINCT`, `SELECT *`, aliases,
+  expressions and non-covered columns keep the row-reading path. The payload follows the writes: captured on the B-tree
+  insert paths (the column-ordered batch rows build a dictionary only when a B-tree of the table carries a payload),
+  attached before the index build, refreshed by an in-place UPDATE (an UPDATE naming an included column is an
+  index-touching update) and dropped on DELETE. Measured per the issue's "measure first"
+  (`docs/benchmarks/2026-12-26-covering-range/README.md`): 20,000 rows, 200-char payload, 100-row range — control run
+  before the change 965.5 µs vs 945.0 µs (0.98×, both shapes read the rows); after the change 515.8–621.4 µs vs
+  1040.5–1202.7 µs (**1.68×–2.03×**). Pinned by `CoveringIndexRangeTests` (11 cases).
+
+### Fixed
+
+- **A filtered index (`CREATE [UNIQUE] INDEX … WHERE <pred>`) is refused instead of being created unfiltered
+  (issue #936).** `CreateIndexInclude` read `USING` and `INCLUDE` after the key column list and stopped at the first
+  other token, so a `WHERE` clause was dropped in silence: `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT
+  NULL` registered an unfiltered unique index and then rejected rows the predicate excludes (two NULL emails could not
+  coexist), and `PRAGMA index_list` reported `partial = 1` for an index that was not partial. The statement now fails
+  on both storage layouts and under every dialect profile with `Filtered indexes are not supported: index '…' was
+  declared with WHERE; drop the WHERE clause or create the index over all rows.`, and nothing is registered (after a
+  reopen too). The shared trailing-clause reader keeps accepting `USING`/`INCLUDE` beside it, and `PRAGMA index_list`
+  now reports `partial = 0` for every index — a definition that still carries a `WHERE` from before the refusal is
+  loaded from the catalogue but its filter is not honoured, so claiming a partial index described one that does not
+  exist. Pinned by `FilteredIndexRefusalTests` (15 cases: the three layouts, the three dialect profiles, the reopen,
+  the legacy-definition `partial = 0` row, and a guard that an unfiltered index with `INCLUDE` still works); the
+  schema-introspection corpus lost the row that asserted the `partial = 1` report for such an index. Filtered-index
+  support itself is the second half of #936 (owner decision): `PersistedIndexDto.FilterExpression`, filter-aware index
+  maintenance and `sys.indexes.has_filter`/`filter_definition`.
+
 ## [2.3.21] - 2026-12-26
 
 ### Added

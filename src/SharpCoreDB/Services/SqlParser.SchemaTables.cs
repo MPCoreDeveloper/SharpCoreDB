@@ -33,12 +33,13 @@ public partial class SqlParser
         [TableInfoKeyword] = ["cid", "name", "type", "notnull", "dflt_value", "pk"],
         ["index_list"] = ["seq", "name", "unique", "origin", "partial"],
         ["index_info"] = ["seqno", "cid", "name"],
+        ["index_usage"] = ["index_name", "index_type", "is_primary", "seeks", "scans", "rows_returned", "last_used"],
         ["foreign_key_list"] = ["id", "seq", "table", "from", "to", "on_update", "on_delete", "match"],
     };
 
     /// <summary>A schema pragma statement: <c>PRAGMA [main.]name(arg)</c> or <c>PRAGMA name = arg</c>.</summary>
     private static readonly Regex SchemaPragmaRegex = new(
-        @"^\s*PRAGMA\s+(?:(?:main|temp)\.)?(?<name>table_info|index_list|index_info|foreign_key_list)\s*" +
+        @"^\s*PRAGMA\s+(?:(?:main|temp)\.)?(?<name>table_info|index_list|index_info|index_usage|foreign_key_list)\s*" +
         @"(?:\(\s*(?<paren>[^)]*?)\s*\)|=\s*(?<equals>[^\s;]+))\s*;?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
@@ -49,7 +50,7 @@ public partial class SqlParser
     /// </summary>
     private static readonly Regex SchemaSourceRegex = new(
         @"(?<lead>\bFROM\b|\bJOIN\b|,)\s*(?:(?:main|temp)\.)?" +
-        @"(?<name>sqlite_master|sqlite_schema|pragma_(?:table_info|index_list|index_info|foreign_key_list))\b" +
+        @"(?<name>sqlite_master|sqlite_schema|pragma_(?:table_info|index_list|index_info|index_usage|foreign_key_list))\b" +
         @"(?:\s*\(\s*(?<arg>[^()]*?)\s*\))?" +
         @"(?:\s+(?:AS\s+)?(?<alias>(?!(?:WHERE|ORDER|GROUP|HAVING|LIMIT|OFFSET|JOIN|LEFT|RIGHT|FULL|INNER|OUTER|CROSS|NATURAL|UNION|EXCEPT|INTERSECT|ON|USING|WINDOW)\b)[A-Za-z_][A-Za-z0-9_]*))?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
@@ -194,6 +195,7 @@ public partial class SqlParser
         {
             TableInfoKeyword => SqlPragma.BuildTableInfo(table, objectName),
             "index_list" => SqlPragma.BuildIndexList(table, TableNameOf(table, objectName)),
+            "index_usage" => SqlPragma.BuildIndexUsage(table),
             _ => SqlPragma.BuildForeignKeyList(table),
         };
     }

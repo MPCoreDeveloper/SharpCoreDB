@@ -582,6 +582,24 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                 whereValue is not null &&
                 table is DataStructures.Table concrete)
             {
+                // Issue #932: a covering index answers the lookup from its payload — no storage row is read when the
+                // projection is covered by the index's INCLUDE columns. The covered path declines (and the row-reading
+                // branch below answers) for every shape it does not own, and for an ORDER BY it does not apply.
+                if (simple.OrderByColumn is null &&
+                    simple.SelectColumn is { Length: > 0 } coveredColumn &&
+                    concrete.TrySelectCoveredPointLookup(
+                        simple.WhereColumn, whereValue, coveredColumn, out var coveredRows))
+                {
+                    if (simple.Offset.HasValue && simple.Offset.Value > 0)
+                        coveredRows = [.. coveredRows.Skip(simple.Offset.Value)];
+
+                    if (simple.Limit.HasValue && simple.Limit.Value > 0)
+                        coveredRows = [.. coveredRows.Take(simple.Limit.Value)];
+
+                    results = coveredRows;
+                    return true;
+                }
+
                 bool includeInternalRowId = !simple.IsSelectAll &&
                     string.Equals(simple.SelectColumn, Constants.PersistenceConstants.InternalRowIdColumnName, StringComparison.OrdinalIgnoreCase);
                 if (concrete.TrySelectIndexedPointLookup(

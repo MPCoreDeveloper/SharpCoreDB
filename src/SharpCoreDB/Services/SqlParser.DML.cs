@@ -2099,16 +2099,34 @@ public partial class SqlParser
         bool requestsRowId = MentionsHiddenColumn(sql);
 
         var scanOrderBy = orderTerms is null ? orderBy : null;
-        var results = requestsRowId
-            ? tableObj switch
-            {
-                Table tableWithRowId when tableWithRowId.HasInternalRowId =>
-                    tableWithRowId.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
-                SingleFileTable singleFileTable =>
-                    singleFileTable.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
-                _ => tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt),
-            }
-            : tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt);
+        List<Dictionary<string, object>> results;
+
+        // Issue #932: a range predicate on a covering index whose INCLUDE columns answer the whole select list is
+        // answered from the index entries — no storage row is read. Anything this route does not own (a non-covered
+        // select list, ORDER BY, DISTINCT, a hidden column, a non-range predicate) falls through to the scan below with
+        // identical results.
+        if (!requestsRowId &&
+            orderTerms is null &&
+            !StartsWithDistinct(selectClause.Trim()) &&
+            tableObj is Table coveringTable &&
+            TryParseBareSelectColumns(selectClause, out var coveredColumns) &&
+            coveringTable.TrySelectCoveredRangeScan(whereStr, coveredColumns, out var coveredResults))
+        {
+            results = coveredResults;
+        }
+        else
+        {
+            results = requestsRowId
+                ? tableObj switch
+                {
+                    Table tableWithRowId when tableWithRowId.HasInternalRowId =>
+                        tableWithRowId.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
+                    SingleFileTable singleFileTable =>
+                        singleFileTable.SelectIncludingRowId(whereStr, scanOrderBy, asc, noEncrypt),
+                    _ => tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt),
+                }
+                : tableObj.Select(whereStr, scanOrderBy, asc, noEncrypt);
+        }
 
         // Sorted here, before OFFSET/LIMIT, with SQLite's comparison: NULLs first ascending, BINARY text unless a
         // COLLATE or the column's declared collation says otherwise. The scan's own sort compared text with the
@@ -4257,6 +4275,48 @@ public partial class SqlParser
     /// <summary>Whether a select list starts with the word DISTINCT.</summary>
     internal static bool StartsWithDistinct(string selectClause) =>
         selectClause.Length > 8 && selectClause.StartsWith(DistinctKeyword, StringComparison.OrdinalIgnoreCase) && char.IsWhiteSpace(selectClause[8]);
+
+    /// <summary>
+    /// The columns of a select list that names only bare column references (issue #932): <c>a</c>, <c>t.a</c>,
+    /// <c>a, b</c>. A list that holds <c>*</c>, an alias, a function call, a quoted or expression item, or anything else
+    /// is not a bare column list and yields <see langword="false"/> — the covered read then leaves the statement to the
+    /// general projection.
+    /// </summary>
+    /// <param name="selectClause">The text between SELECT and FROM.</param>
+    /// <param name="columns">The column names, in select-list order, when the method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when every select item is a bare column name.</returns>
+    private static bool TryParseBareSelectColumns(string selectClause, out List<string> columns)
+    {
+        columns = [];
+        if (string.IsNullOrWhiteSpace(selectClause))
+        {
+            return false;
+        }
+
+        foreach (var item in SqlInPredicate.SplitTopLevelComma(selectClause))
+        {
+            var token = item.Trim();
+            if (token.Length == 0)
+            {
+                return false;
+            }
+
+            var dot = token.LastIndexOf('.');
+            if (dot >= 0)
+            {
+                token = token[(dot + 1)..].Trim();
+            }
+
+            if (!DataStructures.SimpleSelectPlan.IsSimpleIdentifier(token))
+            {
+                return false;
+            }
+
+            columns.Add(token);
+        }
+
+        return columns.Count > 0;
+    }
 
     /// <summary>A key equal for two projected rows that SELECT DISTINCT counts as the same: NULLs equal, 1 and '1' not.</summary>
     internal static string DistinctRowKey(Dictionary<string, object> row) =>

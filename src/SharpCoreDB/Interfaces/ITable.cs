@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.Interfaces;
 
+using SharpCoreDB.DataStructures;
 using SharpCoreDB.Storage.Hybrid;
 
 /// <summary>
@@ -210,6 +211,19 @@ public interface ITable
     /// </para>
     /// </summary>
     IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions { get => []; }
+
+    /// <summary>
+    /// Gets the in-memory usage counters of one catalogue index since the database was opened (issue #933):
+    /// point lookups, range scans, the index positions they returned and the last UTC use.
+    /// <para>
+    /// The counters are per handle and never persisted, so an index that has not been used records
+    /// <see cref="IndexUsageSnapshot.None"/>. Implementations without a secondary-index access path (single-file
+    /// storage, MVCC tables) answer the zero snapshot.
+    /// </para>
+    /// </summary>
+    /// <param name="indexName">The catalogue index name.</param>
+    /// <returns>The counters, or <see cref="IndexUsageSnapshot.None"/> when the index was not used.</returns>
+    IndexUsageSnapshot GetIndexUsage(string indexName) => IndexUsageSnapshot.None;
 
     /// <summary>
     /// Records an index definition and registers it with the storage engine. Called by the DDL that declares an index

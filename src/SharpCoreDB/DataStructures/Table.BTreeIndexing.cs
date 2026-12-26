@@ -56,6 +56,10 @@ public partial class Table
 
         var manager = GetOrCreateBTreeManager();
         manager.CreateIndex(columnName);
+
+        // Issue #932: a covering payload registered on this column rides on the fresh index, before the rows are added,
+        // so the build captures it for every row.
+        AttachCoveringPayloadToBTree(columnName);
         BuildBTreeIndexesFromExistingRows();
 
 #if DEBUG
@@ -138,6 +142,7 @@ public partial class Table
 #endif
 
         _btreeManager?.Clear();
+        this.hasBTreeCoveringPayload = false;
     }
 
     /// <summary>
@@ -285,6 +290,7 @@ public partial class Table
             foreach (var pos in positions)
             {
                 positionCount++;
+                this.RecordIndexRowRead();
                 var data = engine.Read(this.Name, pos);
                 if (data != null)
                 {
@@ -324,6 +330,8 @@ public partial class Table
                     }
                 }
             }
+
+            this.RecordIndexScan(col, positionCount);
 
 #if DEBUG
             Console.WriteLine($"[BTREE] ✅ B-tree scan completed:");
@@ -437,7 +445,7 @@ public partial class Table
             if (!row.TryGetValue(col, out var value) || value == null)
                 continue;
 
-            IndexColumnValueInBTree(i, col, value, position);
+            IndexColumnValueInBTree(i, col, value, position, row);
         }
     }
 
@@ -454,6 +462,10 @@ public partial class Table
         if (_btreeManager == null)
             return;
 
+        // Issue #932: a covering payload needs the row's columns by name. The dictionary is built only when a B-tree of
+        // this table actually carries a payload, so the plain batch INSERT path pays nothing.
+        Dictionary<string, object>? coveringRow = null;
+
         for (int i = 0; i < this.Columns.Count; i++)
         {
             if (!HasBTreeIndex(this.Columns[i]))
@@ -463,8 +475,27 @@ public partial class Table
             if (value == null)
                 continue;
 
-            IndexColumnValueInBTree(i, this.Columns[i], value, position);
+            if (this.hasBTreeCoveringPayload)
+            {
+                coveringRow ??= BuildCoveringRow(row);
+            }
+
+            IndexColumnValueInBTree(i, this.Columns[i], value, position, coveringRow);
         }
+    }
+
+    /// <summary>Builds the column-keyed view of a column-ordered row for the covering-payload capture.</summary>
+    /// <param name="row">The column-ordered row.</param>
+    /// <returns>The row keyed by column name.</returns>
+    private Dictionary<string, object> BuildCoveringRow(object[] row)
+    {
+        var coveringRow = new Dictionary<string, object>(this.Columns.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < this.Columns.Count && i < row.Length; i++)
+        {
+            coveringRow[this.Columns[i]] = row[i];
+        }
+
+        return coveringRow;
     }
 
     /// <summary>
@@ -472,7 +503,8 @@ public partial class Table
     /// shared tail of the dictionary- and array-based row indexers (same conversion, same error contract:
     /// a failed conversion skips the column, like the previous inline try/catch).
     /// </summary>
-    private void IndexColumnValueInBTree(int columnIndex, string column, object value, long position)
+    private void IndexColumnValueInBTree(
+        int columnIndex, string column, object value, long position, Dictionary<string, object>? row = null)
     {
         try
         {
@@ -486,6 +518,13 @@ public partial class Table
             if (convertedValue != null)
             {
                 index.Add(convertedValue, position);
+
+                // Issue #932: the covering payload of this index entry is captured in the same step, so an entry without
+                // a payload exists only where the row itself was unavailable.
+                if (row is not null && index is ICoveringIndex { HasCoveringPayload: true } host)
+                {
+                    host.AddCoveringPayload(row, position);
+                }
             }
         }
         catch (Exception)

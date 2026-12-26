@@ -56,6 +56,30 @@ public static class IndexCatalog
         return snapshot;
     }
 
+    /// <summary>
+    /// One entry per catalogue index name — the index's leading row — in catalogue order: the key's index first, then
+    /// the declared definitions. The usage view, <c>PRAGMA index_usage</c> and the per-column attribution map all read
+    /// this list (issue #933), so they agree on an index's name, its leading key column and its kind.
+    /// </summary>
+    /// <param name="table">The table to describe; <see langword="null"/> yields an empty list.</param>
+    /// <returns>Index name, leading key column, index type and whether the row belongs to the key's own index.</returns>
+    internal static List<(string IndexName, string ColumnName, string IndexType, bool IsPrimaryKey)> DistinctIndexes(ITable? table)
+    {
+        var indexes = new List<(string IndexName, string ColumnName, string IndexType, bool IsPrimaryKey)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (indexName, columnName, indexType, _, isPrimaryKey) in DescribeWithKey(table))
+        {
+            if (string.IsNullOrWhiteSpace(indexName) || !seen.Add(indexName))
+            {
+                continue;
+            }
+
+            indexes.Add((indexName, columnName, indexType, isPrimaryKey));
+        }
+
+        return indexes;
+    }
+
     /// <summary>Reports the primary key's index rows: the composite key's one index, or the single key column's.</summary>
     /// <param name="snapshot">The rows collected so far.</param>
     /// <param name="table">The table.</param>

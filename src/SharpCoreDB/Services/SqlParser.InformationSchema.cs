@@ -166,6 +166,28 @@ public partial class SqlParser
         ColumnNameColumn, "index_type", "is_unique", "is_primary", "included_columns"
     ];
 
+    /// <summary>
+    /// Columns of <c>information_schema.index_usage</c> (issue #933): one row per catalogue index with its in-memory
+    /// usage since the database was opened. The counters are per handle and never persisted, so they reset on open;
+    /// <c>last_used</c> is the UTC timestamp of the last recorded use and <c>NULL</c> when the index was never used.
+    /// </summary>
+    private static readonly string[] InformationSchemaIndexUsageColumns =
+    [
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "index_name", "index_type", "is_primary",
+        "seeks", "scans", "rows_returned", "last_used"
+    ];
+
+    /// <summary>
+    /// Columns of <c>information_schema.index_redundancy</c> (issue #933): one advice row per redundant index. The
+    /// advice never drops an index — it names the catalogue index (<c>redundant_with</c>) that already serves the same
+    /// access path and the rule that matched (<c>reason</c>).
+    /// </summary>
+    private static readonly string[] InformationSchemaIndexRedundancyColumns =
+    [
+        TableCatalogColumn, TableSchemaColumn, TableNameColumn, "index_name", "index_columns",
+        "redundant_with", "reason"
+    ];
+
 
 
     /// <summary>Columns of <c>information_schema.table_constraints</c> (PostgreSQL-compatible).</summary>
@@ -323,6 +345,8 @@ public partial class SqlParser
             "columns" => InformationSchemaColumnsColumns,
             "schemata" => InformationSchemaSchemataColumns,
             "indexes" => InformationSchemaIndexesColumns,
+            "index_usage" => InformationSchemaIndexUsageColumns,
+            "index_redundancy" => InformationSchemaIndexRedundancyColumns,
             "triggers" => InformationSchemaTriggersColumns,
             "table_constraints" => InformationSchemaTableConstraintsColumns,
             "key_column_usage" => InformationSchemaKeyColumnUsageColumns,
@@ -343,6 +367,8 @@ public partial class SqlParser
             "columns" => (BuildInformationSchemaColumnsRows(catalog), InformationSchemaColumnsColumns),
             "schemata" => (BuildInformationSchemaSchemataRows(catalog), InformationSchemaSchemataColumns),
             "indexes" => (BuildInformationSchemaIndexesRows(catalog), InformationSchemaIndexesColumns),
+            "index_usage" => (BuildInformationSchemaIndexUsageRows(catalog), InformationSchemaIndexUsageColumns),
+            "index_redundancy" => (BuildInformationSchemaIndexRedundancyRows(catalog), InformationSchemaIndexRedundancyColumns),
             "triggers" => (BuildInformationSchemaTriggersRows(catalog), InformationSchemaTriggersColumns),
             "table_constraints" => (BuildInformationSchemaTableConstraintsRows(catalog), InformationSchemaTableConstraintsColumns),
             "key_column_usage" => (BuildInformationSchemaKeyColumnUsageRows(catalog), InformationSchemaKeyColumnUsageColumns),
@@ -910,9 +936,6 @@ public partial class SqlParser
         foreach (var tableName in this.tables.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
         {
             var table = this.tables[tableName];
-            var primaryKeyColumn = table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count
-                ? table.Columns[table.PrimaryKeyIndex]
-                : null;
 
             // Issue #931: the columns a covering index was declared with INCLUDE (...) are part of the definition; the
             // catalogue reports them joined in declaration order on every row of the index.
@@ -921,11 +944,13 @@ public partial class SqlParser
             // One reader for every layout (IndexCatalog): it reads the declared definitions, so a reopened handle
             // reports the indexes the declaring session did. The engine's live registry used to drive this view, which
             // listed the automatic per-column indexes and then lost every row on the next open.
-            foreach (var (indexName, columnName, indexType, isUnique) in IndexCatalog.Describe(table))
+            foreach (var (indexName, columnName, indexType, isUnique, isPrimaryKey) in IndexCatalog.DescribeWithKey(table))
             {
+                // Issue #933: is_primary marks the key's own index rows. The view used to compare the reported column
+                // with the key column, so a user index declared on the key column was reported exactly like the key.
                 rows.Add(NewInformationSchemaIndexRow(
                     catalog, tableName, indexName, columnName, indexType, isUnique,
-                    columnName.Equals(primaryKeyColumn, StringComparison.OrdinalIgnoreCase),
+                    isPrimaryKey,
                     includedByName.GetValueOrDefault(indexName)));
             }
         }
@@ -965,6 +990,82 @@ public partial class SqlParser
         row["is_primary"] = isPrimary ? "YES" : "NO";
         row["included_columns"] = includedColumns!;
         return row;
+    }
+
+    /// <summary>
+    /// <c>information_schema.index_usage</c> (issue #933): one row per catalogue index with its in-memory counters.
+    /// The rows come from the catalogue (<see cref="IndexCatalog.DescribeWithKey"/>), so an index that was never used
+    /// still has a row (zeros and a <c>NULL</c> <c>last_used</c>) and a reopened handle answers the same catalogue.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaIndexUsageRows(string catalog)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var tableName in this.tables.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            var table = this.tables[tableName];
+            foreach (var (indexName, indexType, isPrimaryKey) in CatalogueIndexes(table))
+            {
+                var row = NewInformationSchemaRow(InformationSchemaIndexUsageColumns);
+                row[TableCatalogColumn] = catalog;
+                SetInformationSchemaObjectName(row, tableName);
+                FillIndexUsageRow(row, table, indexName, indexType, isPrimaryKey);
+                rows.Add(row);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// <c>information_schema.index_redundancy</c> (issue #933): one advice row per redundant index, from
+    /// <see cref="IndexRedundancy.Analyze"/>. Advice only — nothing is dropped.
+    /// </summary>
+    private List<Dictionary<string, object>> BuildInformationSchemaIndexRedundancyRows(string catalog)
+    {
+        var rows = new List<Dictionary<string, object>>();
+        foreach (var tableName in this.tables.Keys.OrderBy(static name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var advice in IndexRedundancy.Analyze(this.tables[tableName]))
+            {
+                var row = NewInformationSchemaRow(InformationSchemaIndexRedundancyColumns);
+                row[TableCatalogColumn] = catalog;
+                SetInformationSchemaObjectName(row, tableName);
+                row["index_name"] = advice.IndexName;
+                row["index_columns"] = advice.IndexColumns;
+                row["redundant_with"] = advice.RedundantWith;
+                row["reason"] = advice.Reason;
+                rows.Add(row);
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// The catalogue indexes of one table, one entry per index name in catalogue order (the key's rows first, then the
+    /// declared definitions). The usage view reads the one catalogue helper, so it names and types an index exactly as
+    /// <c>information_schema.indexes</c> and <c>PRAGMA index_usage</c> do.
+    /// </summary>
+    /// <param name="table">The table whose catalogue is read.</param>
+    /// <returns>Index name, index type and whether the row belongs to the key's own index.</returns>
+    private static IEnumerable<(string IndexName, string IndexType, bool IsPrimaryKey)> CatalogueIndexes(ITable table) =>
+        IndexCatalog.DistinctIndexes(table).Select(static index => (index.IndexName, index.IndexType, index.IsPrimaryKey));
+
+    /// <summary>
+    /// Fills the usage columns of one row from the table's in-memory counters: <c>seeks</c>, <c>scans</c>,
+    /// <c>rows_returned</c> and <c>last_used</c> (UTC ISO-8601, or <c>NULL</c> when never used).
+    /// </summary>
+    private static void FillIndexUsageRow(
+        Dictionary<string, object> row, ITable table, string indexName, string indexType, bool isPrimaryKey)
+    {
+        var usage = table.GetIndexUsage(indexName);
+        row["index_name"] = indexName;
+        row["index_type"] = indexType;
+        row["is_primary"] = isPrimaryKey ? "YES" : "NO";
+        row["seeks"] = usage.Seeks;
+        row["scans"] = usage.Scans;
+        row["rows_returned"] = usage.RowsReturned;
+        row["last_used"] = usage.LastUsedUtc?.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture)!;
     }
 
     /// <summary>Registered triggers with their timing, event and body.</summary>

@@ -27,11 +27,40 @@ using System.Runtime.CompilerServices;
 /// </summary>
 /// <typeparam name="TKey">The type of the index key (must be comparable).</typeparam>
 /// <param name="columnName">The column name this index is for.</param>
-public sealed class BTreeIndex<TKey>(string columnName) : IGenericIndex<TKey>, ITypeErasedIndex
+public sealed class BTreeIndex<TKey>(string columnName) : IGenericIndex<TKey>, ITypeErasedIndex, ICoveringIndex
     where TKey : notnull, IComparable<TKey>, IEquatable<TKey>
 {
     private readonly BTree<TKey, List<long>> _btree = new();
+    private readonly CoveringPayloadSet _coveringPayloads = new();
     private int _totalEntries;
+
+    /// <summary>
+    /// Gets whether this index carries a covering-index payload (issue #932): <c>false</c> unless a declared
+    /// <c>CREATE INDEX … INCLUDE (…)</c> lives on this column, so the write paths pay nothing otherwise.
+    /// </summary>
+    internal bool HasCoveringPayload => !_coveringPayloads.IsEmpty;
+
+    /// <summary>Gets whether any covering payload of this index stores <paramref name="column"/>.</summary>
+    /// <param name="column">The column an UPDATE sets.</param>
+    /// <returns><see langword="true"/> when a payload carries the column.</returns>
+    internal bool CoveringCarries(string column) => _coveringPayloads.Carries(column);
+
+    bool ICoveringIndex.HasCoveringPayload => this.HasCoveringPayload;
+
+    void ICoveringIndex.RegisterCoveringPayload(CoveringPayload payload) => _coveringPayloads.Add(payload);
+
+    void ICoveringIndex.AddCoveringPayload(Dictionary<string, object> row, long position) =>
+        _coveringPayloads.AddRow(row, position);
+
+    void ICoveringIndex.DropCoveringPayload(long position) => _coveringPayloads.DropRow(position);
+
+    void ICoveringIndex.ClearCoveringPayloads() => _coveringPayloads.Clear();
+
+    bool ICoveringIndex.TryGetCoveringRows(
+        IReadOnlyList<long> positions,
+        IReadOnlyList<string> requiredColumns,
+        out List<Dictionary<string, object>> rows) =>
+        _coveringPayloads.TryBuildRows(positions, requiredColumns, out rows);
 
     /// <inheritdoc/>
     public string ColumnName { get; } = columnName;
@@ -116,6 +145,7 @@ public sealed class BTreeIndex<TKey>(string columnName) : IGenericIndex<TKey>, I
         if (removed)
         {
             _totalEntries--;
+            _coveringPayloads.DropRow(position);
             
             // If list is now empty, remove the entire key
             if (positions.Count == 0)
@@ -180,6 +210,7 @@ public sealed class BTreeIndex<TKey>(string columnName) : IGenericIndex<TKey>, I
     public void Clear()
     {
         _btree.Clear();
+        _coveringPayloads.Clear();
         _totalEntries = 0;
     }
 }
