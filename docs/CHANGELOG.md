@@ -156,6 +156,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the change 965.5 µs vs 945.0 µs (0.98×, both shapes read the rows); after the change 515.8–621.4 µs vs
   1040.5–1202.7 µs (**1.68×–2.03×**). Pinned by `CoveringIndexRangeTests` (11 cases).
 
+- **The SQLite oracle runs its corpus through the ADO.NET provider too, and the outside review's 72 matching cases are
+  in the gating corpus (issue #985, outside review §7 recommendation 5).** `08-outside-review-2026-12.json` holds the
+  review's 72 cases that already matched SQLite on both layouts (its 7 differing cases stay out until #973–#978 are
+  fixed). `SqliteSyntaxOracleTests` runs every case through `SharpCoreDBConnection` as well as through the engine's
+  `IDatabase` surface — same setup, same query, same profile, both layouts; the provider's error is compared by its
+  innermost message, which is the engine's — and `IsNonQuery` now knows the transaction statements (`BEGIN`, `COMMIT`,
+  `ROLLBACK`, `SAVEPOINT`, `RELEASE`), which the provider refuses through a data reader but runs through
+  `ExecuteNonQuery`. `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves
+  (duplicate key, `NOT NULL`, `CHECK`, unique, foreign key, a multi-row insert with one bad row) instead of only the
+  happy path. The provider pass runs the review's file, which keeps the gate inside its budget; widening it to every
+  file is one line. The ADO.NET provider readme and the EF Core readme state the coverage (EF Core is not part of the
+  shared corpus yet).
+
 ### Fixed
 
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
