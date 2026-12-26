@@ -50,12 +50,56 @@ public partial class SqlParser
         sql = TsqlQuerySyntax.RewriteSelectInto(sql);
         sql = TsqlQuerySyntax.RewriteApply(sql);
         sql = TsqlQuerySyntax.RewriteTopOnDml(sql);
+
+        // Issue #938 (FR-7): table hints (`WITH (NOLOCK)`, the legacy `FROM t (NOLOCK)`, `WITH (INDEX(ix))`) and
+        // `OPTION ( … )` query hints are validated and stripped before the statement reaches the evaluator.
+        sql = TsqlTableHints.Rewrite(sql, TsqlHintTableIndexes);
         sql = RewriteTsqlUpdateDeleteFrom(sql);
         sql = RewriteTsqlOutput(sql);
         sql = RewriteTsqlDatePartArguments(sql);
         sql = RewriteTsqlConvert(sql);
         sql = RewriteTsqlSystemVariables(sql);
         return RewriteTsqlSystemCatalogs(sql);
+    }
+
+    /// <summary>
+    /// The index names declared on the table a hint names, for the <c>INDEX( … )</c> hint validation (issue #938), or
+    /// <see langword="null"/> when the token is not a table of this database (an alias, or a table the statement itself
+    /// reports).
+    /// </summary>
+    /// <param name="tableName">The table token before the hint, as written.</param>
+    /// <returns>The declared index names, or <see langword="null"/>.</returns>
+    private List<string>? TsqlHintTableIndexes(string tableName)
+    {
+        string local = tableName.Trim();
+        int dot = local.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            local = local[(dot + 1)..];
+        }
+
+        local = local.Trim('[', ']', '"', '`', '\'');
+        if (local.Length == 0)
+        {
+            return null;
+        }
+
+        var table = SqlForeignKeyEnforcement.FindTable(tables, local);
+        if (table is null)
+        {
+            return null;
+        }
+
+        var names = new List<string>();
+        foreach (var definition in IndexCatalog.DistinctDefinitions(table))
+        {
+            if (!string.IsNullOrEmpty(definition.IndexName))
+            {
+                names.Add(definition.IndexName);
+            }
+        }
+
+        return names;
     }
 
     private static string RewriteTsqlOutput(string sql)
