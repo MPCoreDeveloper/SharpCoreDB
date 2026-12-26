@@ -162,13 +162,7 @@ internal static class CreateIndexInclude
                 }
 
                 seenInclude = true;
-                var openParen = SqlIdentifierScanner.SkipWhitespace(text, afterInclude);
-                if (!TryReadIdentifierList(text, openParen, out includedColumns, out int closeParen) || includedColumns.Count == 0)
-                {
-                    throw new InvalidOperationException("CREATE INDEX INCLUDE requires a column list in parentheses");
-                }
-
-                cursor = closeParen + 1;
+                cursor = ReadIncludeColumns(text, afterInclude, out includedColumns);
                 continue;
             }
 
@@ -217,7 +211,8 @@ internal static class CreateIndexInclude
             throw new InvalidOperationException("CREATE INDEX WITH requires an option list in parentheses");
         }
 
-        for (int cursor = openParen + 1; cursor < text.Length;)
+        int cursor = openParen + 1;
+        while (true)
         {
             cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor);
             if (cursor < text.Length && text[cursor] == ')')
@@ -225,43 +220,19 @@ internal static class CreateIndexInclude
                 return cursor + 1;
             }
 
-            if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int nameStart, out int nameEnd))
+            cursor = SqlIdentifierScanner.SkipWhitespace(text, ReadOptionAssignment(text, cursor, ref dropExisting));
+            if (cursor >= text.Length)
             {
-                throw new InvalidOperationException("CREATE INDEX WITH has an unreadable option");
+                throw new InvalidOperationException("CREATE INDEX WITH option list is not closed");
             }
 
-            string option = SqlIdentifierScanner.IdentifierText(text[nameStart..nameEnd]).ToUpperInvariant();
-            if (!IndexOptionNames.Contains(option))
-            {
-                throw WithOptionNotSupported(option);
-            }
-
-            cursor = SqlIdentifierScanner.SkipWhitespace(text, nameEnd);
-            if (cursor >= text.Length || text[cursor] != '=')
-            {
-                throw new InvalidOperationException($"CREATE INDEX option {option} requires a value (=)");
-            }
-
-            cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor + 1);
-            if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int valueStart, out int valueEnd))
-            {
-                throw new InvalidOperationException($"CREATE INDEX option {option} has no value");
-            }
-
-            string value = SqlIdentifierScanner.IdentifierText(text[valueStart..valueEnd]);
-            if (option == "DROP_EXISTING" && value.Equals("ON", StringComparison.OrdinalIgnoreCase))
-            {
-                dropExisting = true;
-            }
-
-            cursor = SqlIdentifierScanner.SkipWhitespace(text, valueEnd);
-            if (cursor < text.Length && text[cursor] == ',')
+            if (text[cursor] == ',')
             {
                 cursor++;
                 continue;
             }
 
-            if (cursor < text.Length && text[cursor] == ')')
+            if (text[cursor] == ')')
             {
                 return cursor + 1;
             }
@@ -269,8 +240,61 @@ internal static class CreateIndexInclude
             throw new InvalidOperationException(
                 "CREATE INDEX WITH options are not separated by commas or the list is not closed");
         }
+    }
 
-        throw new InvalidOperationException("CREATE INDEX WITH option list is not closed");
+    /// <summary>Reads one <c>option = value</c> of the <c>WITH</c> list; returns the position just past the value.</summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="cursor">The position of the option name.</param>
+    /// <param name="dropExisting">Set to <see langword="true"/> when <c>DROP_EXISTING = ON</c> was read.</param>
+    /// <returns>The position just past the option's value.</returns>
+    private static int ReadOptionAssignment(ReadOnlySpan<char> text, int cursor, ref bool dropExisting)
+    {
+        if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int nameStart, out int nameEnd))
+        {
+            throw new InvalidOperationException("CREATE INDEX WITH has an unreadable option");
+        }
+
+        string option = SqlIdentifierScanner.IdentifierText(text[nameStart..nameEnd]).ToUpperInvariant();
+        if (!IndexOptionNames.Contains(option))
+        {
+            throw WithOptionNotSupported(option);
+        }
+
+        cursor = SqlIdentifierScanner.SkipWhitespace(text, nameEnd);
+        if (cursor >= text.Length || text[cursor] != '=')
+        {
+            throw new InvalidOperationException($"CREATE INDEX option {option} requires a value (=)");
+        }
+
+        cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor + 1);
+        if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int valueStart, out int valueEnd))
+        {
+            throw new InvalidOperationException($"CREATE INDEX option {option} has no value");
+        }
+
+        string value = SqlIdentifierScanner.IdentifierText(text[valueStart..valueEnd]);
+        if (option == "DROP_EXISTING" && value.Equals("ON", StringComparison.OrdinalIgnoreCase))
+        {
+            dropExisting = true;
+        }
+
+        return valueEnd;
+    }
+
+    /// <summary>Reads the parenthesized column list of an <c>INCLUDE</c> clause; returns the position just past it.</summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="afterInclude">The position just past the <c>INCLUDE</c> keyword.</param>
+    /// <param name="columns">The included columns in declaration order.</param>
+    /// <returns>The position just past the closing parenthesis.</returns>
+    private static int ReadIncludeColumns(ReadOnlySpan<char> text, int afterInclude, out List<string> columns)
+    {
+        var openParen = SqlIdentifierScanner.SkipWhitespace(text, afterInclude);
+        if (!TryReadIdentifierList(text, openParen, out columns, out int closeParen) || columns.Count == 0)
+        {
+            throw new InvalidOperationException("CREATE INDEX INCLUDE requires a column list in parentheses");
+        }
+
+        return closeParen + 1;
     }
 
     /// <summary>

@@ -119,8 +119,16 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
   `WHERE object_id = OBJECT_ID('t')` no longer fails with `no such function: OBJECT_ID`
   (`SqlParser.DML.cs` `EvalFallback`). `tests/SharpCoreDB.Tests/TsqlIndexCatalogTests.cs` — 6 cases, **red 6/6
   before, 6/6 green after**; `TsqlPhase4CompletionTests` updated for the new PK row (`["id", "idx_t_name"]`); all
-  `~Tsql*` classes 53/53. **Still open:** `sys.index_columns`, `sys.key_constraints`, `sp_helpindex`, and T017's
-  SQL Server-recorded probe rows.
+  `~Tsql*` classes 53/53. **Pass 2 done 2026-12-26:** `sys.index_columns` (key columns `key_ordinal` 1.. then `INCLUDE`
+  columns `key_ordinal` 0 / `is_included_column` 1, `column_id` as `sys.columns` numbers it) and `sys.key_constraints`
+  (`PK`/`UQ`, declared or deterministic name, `unique_index_id`, `is_system_named`) built from one shared
+  `ReadTsqlIndexEntries` list so all three views number an index alike; the `sys.*` rewrite answers a view after `JOIN`
+  too (`(?<prefix>FROM|JOIN)`), so `sys.index_columns ic JOIN sys.columns c ON …` resolves. `TsqlIndexCatalogTests`
+  grew to 14 cases (JOIN form, composite key in key order, constraint names, reopen on both layouts) — **red 8/14
+  before, 14/14 green after**; targeted classes 113/113. Also cleared the SonarCloud code smells this work introduced
+  (`S107` 9-parameter row builder, `S127` loop-counter updates in `TableConstraintClause`, `S3776` cognitive complexity
+  in `TsqlForeignSyntax.Refuse` and `CreateIndexInclude.ReadTrailingClauses` / `ReadWithOptionList`). **Still open:**
+  `sp_helpindex`, and T017's SQL Server-recorded probe rows.
 - [ ] T017 [US3] #937: probe cases whose rows come from a SQL Server 2022 run; check `information_schema.indexes` and the
   PostgreSQL catalog views agree (D5).
 - [ ] T018 [US1–US3] Red proofs, wider suite and `docs/CHANGELOG.md` entries for #934/#936/#937/#939.

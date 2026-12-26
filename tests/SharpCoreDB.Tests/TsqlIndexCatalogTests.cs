@@ -100,7 +100,139 @@ public sealed class TsqlIndexCatalogTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SysIndexColumns_ListsKeyColumnsThenTheIncludedOnes(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER PRIMARY KEY, [name] TEXT, [code] TEXT, [note] TEXT)");
+            db.ExecuteSQL("CREATE INDEX ix_t_name ON [t] ([name]) INCLUDE ([code])");
+
+            // The acceptance shape: the view joined back to sys.columns for the names.
+            Assert.Equal(
+                ["name|1|0|2|1", "code|0|1|3|2"],
+                db.ExecuteQuery(
+                    "SELECT c.name, ic.key_ordinal, ic.is_included_column, ic.column_id, ic.index_column_id " +
+                    "FROM sys.index_columns ic JOIN sys.columns c " +
+                    "ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
+                    "WHERE ic.object_id = OBJECT_ID('t') AND ic.index_id = 2 ORDER BY ic.index_column_id")
+                    .Select(static r => string.Join("|", new[]
+                    {
+                        Text(r["name"]), Text(r["key_ordinal"]), Text(r["is_included_column"]),
+                        Text(r["column_id"]), Text(r["index_column_id"]),
+                    })));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SysIndexColumns_PrimaryKeyRow_ListsTheKeyColumnsInKeyOrder(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER PRIMARY KEY, [name] TEXT)");
+            db.ExecuteSQL(
+                "CREATE TABLE [p] ([tenant] INTEGER NOT NULL, [seq] INTEGER NOT NULL, " +
+                "CONSTRAINT [PK_p] PRIMARY KEY CLUSTERED ([tenant] ASC, [seq] DESC))");
+
+            Assert.Equal(
+                ["1|1|1", "1|2|2"],
+                db.ExecuteQuery(
+                    "SELECT index_id, key_ordinal, column_id FROM sys.index_columns " +
+                    "WHERE object_id = OBJECT_ID('p') ORDER BY index_column_id")
+                    .Select(static r => $"{Text(r["index_id"])}|{Text(r["key_ordinal"])}|{Text(r["column_id"])}"));
+
+            Assert.Equal(
+                ["1|1|0"],
+                db.ExecuteQuery(
+                    "SELECT index_id, key_ordinal, is_included_column FROM sys.index_columns " +
+                    "WHERE object_id = OBJECT_ID('t') ORDER BY index_column_id")
+                    .Select(static r => $"{Text(r["index_id"])}|{Text(r["key_ordinal"])}|{Text(r["is_included_column"])}"));
+        });
+    }
+
     private static string Text(object? value) => DialectProfileTestHost.Text(value);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SysKeyConstraints_ListsTheDeclaredAndTheUnnamedKeyNames(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL(
+                "CREATE TABLE [k] ([id] INTEGER NOT NULL, [code] TEXT NOT NULL, " +
+                "CONSTRAINT [PK_k] PRIMARY KEY CLUSTERED ([id] ASC), CONSTRAINT [UQ_k_code] UNIQUE ([code]))");
+            db.ExecuteSQL("CREATE TABLE [u] ([id] INTEGER PRIMARY KEY, [v] TEXT)");
+
+            Assert.Equal(
+                ["PK_k|PK|1|0", "UQ_k_code|UQ|<null>|0"],
+                db.ExecuteQuery(
+                    "SELECT name, type, unique_index_id, is_system_named FROM sys.key_constraints " +
+                    "WHERE parent_object_id = OBJECT_ID('k') ORDER BY name")
+                    .Select(static r => $"{Text(r["name"])}|{Text(r["type"])}|" +
+                        $"{(r["unique_index_id"] is null or DBNull ? "<null>" : Text(r["unique_index_id"]))}|" +
+                        $"{Text(r["is_system_named"])}"));
+
+            // An unnamed primary key is reported under the profile's deterministic name.
+            Assert.Equal(
+                ["u_pkey|PK|PRIMARY_KEY_CONSTRAINT|1|1"],
+                db.ExecuteQuery(
+                    "SELECT name, type, type_desc, unique_index_id, is_system_named FROM sys.key_constraints " +
+                    "WHERE parent_object_id = OBJECT_ID('u')")
+                    .Select(static r => string.Join("|", new[]
+                    {
+                        Text(r["name"]), Text(r["type"]), Text(r["type_desc"]),
+                        Text(r["unique_index_id"]), Text(r["is_system_named"]),
+                    })));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SysIndexCatalog_SurvivesAReopen(bool singleFile)
+    {
+        using var host = new DialectProfileTestHost("SCDB_TsqlIndexCatalogReopen", "indexcatalogreopen");
+        var db = host.Open(SqlDialectKind.TSql, singleFile);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER PRIMARY KEY, [name] TEXT)");
+            db.ExecuteSQL("CREATE INDEX ix_t_name ON [t] ([name])");
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+
+        var reopened = host.Open(SqlDialectKind.TSql, singleFile);
+        try
+        {
+            Assert.Equal(
+                ["id|1|CLUSTERED|1", "ix_t_name|2|NONCLUSTERED|0"],
+                reopened.ExecuteQuery(
+                    "SELECT name, index_id, type_desc, is_primary_key FROM sys.indexes " +
+                    "WHERE object_id = OBJECT_ID('t') ORDER BY index_id")
+                    .Select(static r => string.Join("|", new[]
+                    {
+                        Text(r["name"]), Text(r["index_id"]), Text(r["type_desc"]), Text(r["is_primary_key"]),
+                    })));
+            Assert.Equal(
+                ["name|1|0"],
+                reopened.ExecuteQuery(
+                    "SELECT c.name, ic.key_ordinal, ic.is_included_column FROM sys.index_columns ic " +
+                    "JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
+                    "WHERE ic.object_id = OBJECT_ID('t') AND ic.index_id = 2")
+                    .Select(static r => $"{Text(r["name"])}|{Text(r["key_ordinal"])}|{Text(r["is_included_column"])}"));
+        }
+        finally
+        {
+            (reopened as IDisposable)?.Dispose();
+        }
+    }
 
     private static void Run(bool singleFile, Action<IDatabase> body)
     {

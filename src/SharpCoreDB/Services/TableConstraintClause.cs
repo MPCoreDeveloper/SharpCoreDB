@@ -124,12 +124,13 @@ internal static class TableConstraintClause
     private static int MatchingParen(string text, int open)
     {
         int depth = 0;
-        for (int i = open; i < text.Length; i++)
+        int i = open;
+        while (i < text.Length)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i, c == '[' ? ']' : c);
+                i = SkipQuoted(text, i, c == '[' ? ']' : c) + 1;
                 continue;
             }
 
@@ -141,6 +142,8 @@ internal static class TableConstraintClause
             {
                 return i;
             }
+
+            i++;
         }
 
         return -1;
@@ -149,16 +152,18 @@ internal static class TableConstraintClause
     /// <summary>The index of the closing delimiter of the quoted run that starts at <paramref name="start"/>.</summary>
     private static int SkipQuoted(string text, int start, char close)
     {
-        for (int i = start + 1; i < text.Length; i++)
+        int i = start + 1;
+        while (i < text.Length)
         {
             if (text[i] != close)
             {
+                i++;
                 continue;
             }
 
             if (i + 1 < text.Length && text[i + 1] == close)
             {
-                i++; // a doubled delimiter is an escaped one
+                i += 2; // a doubled delimiter is an escaped one
                 continue;
             }
 
@@ -174,12 +179,13 @@ internal static class TableConstraintClause
         List<string> items = [];
         int depth = 0;
         int itemStart = start;
-        for (int i = start; i < end; i++)
+        int i = start;
+        while (i < end)
         {
             char c = text[i];
             if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(text, i, c == '[' ? ']' : c);
+                i = SkipQuoted(text, i, c == '[' ? ']' : c) + 1;
                 continue;
             }
 
@@ -196,6 +202,8 @@ internal static class TableConstraintClause
                 items.Add(text[itemStart..i].Trim());
                 itemStart = i + 1;
             }
+
+            i++;
         }
 
         items.Add(text[itemStart..end].Trim());

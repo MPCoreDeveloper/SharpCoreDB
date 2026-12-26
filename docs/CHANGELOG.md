@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`sys.index_columns`, `sys.key_constraints` and `JOIN sys.<view>` (issue #937, second pass).** `sys.index_columns`
+  lists one row per key column of an index (`key_ordinal` 1.., `is_included_column` 0) and per `INCLUDE` column
+  (`key_ordinal` 0, `is_included_column` 1) with `column_id` numbered as `sys.columns` numbers it, so the T-SQL
+  acceptance query `sys.index_columns ic JOIN sys.columns c ON …` resolves the column names. `sys.key_constraints` lists
+  the primary key and every UNIQUE constraint under the name the engine reports them by (the declared
+  `CONSTRAINT name`, else `<table>_pkey` for the key under this profile), with SQL Server's `PK`/`UQ` codes,
+  `unique_index_id` 1 for the key and `is_system_named`. `sys.indexes`, `sys.index_columns` and `sys.key_constraints`
+  now read one shared index-entry list, so an index has the same `index_id` in all three. The `sys.*` rewrite answers a
+  catalogue view after `JOIN` as well as after `FROM`. Pinned by `TsqlIndexCatalogTests` (14 cases: the JOIN form, the
+  key columns of a composite key in key order, the constraint names, and the catalog surviving a reopen on both
+  layouts); **red proof 8 of 14 failed before**.
 - **`sys.indexes` reports SQL Server's rows and vocabulary, and `OBJECT_NAME` / `COL_NAME` answer from the same
   catalog (issue #937, first pass).** The T-SQL view used to list the declared definitions only, in the engine's kinds
   (`HASH`/`BTREE`/`VECTOR`), so the primary key's index had no row at all. It now reads
