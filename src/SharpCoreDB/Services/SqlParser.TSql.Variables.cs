@@ -102,6 +102,20 @@ public partial class SqlParser
             return true;
         }
 
+        // Issue #940: the T-SQL script preamble — `SET <option> ON|OFF`, `SET STATISTICS …`, `SET DATEFORMAT …` and
+        // `USE <database>`. Each option is accepted as a documented no-op or refused by name; `SET @var = …`,
+        // `SET TRANSACTION ISOLATION LEVEL …` and every other statement are not handled here.
+        var preamble = TsqlSessionPreamble.Decide(trimmed, GetTsqlDatabaseName());
+        if (preamble.Handled)
+        {
+            if (preamble.Refusal is { } refusal)
+            {
+                throw new InvalidOperationException(refusal);
+            }
+
+            return true;
+        }
+
         return false;
     }
 

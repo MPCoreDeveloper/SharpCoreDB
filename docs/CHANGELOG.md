@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The T-SQL script preamble is read: the `SET` options and `USE` (spec 013 FR-8, issue #940, first pass).** A T-SQL
+  script that opens the way SSMS, `dotnet ef migrations script` and DbUp write it used to die on its first line with
+  `Unsupported SQL statement: SET NOCOUNT`. Under the T-SQL profile `SET NOCOUNT` and `SET XACT_ABORT` are accepted as
+  documented no-ops (the ADO provider returns row counts; a statement error already aborts the batch), `SET STATISTICS
+  IO|TIME ON|OFF` and `SET DATEFORMAT ymd` likewise, and `SET ANSI_NULLS`, `QUOTED_IDENTIFIER`, `ANSI_PADDING`,
+  `ANSI_WARNINGS`, `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `NUMERIC_ROUNDABORT` are accepted when `ON` — their `OFF`
+  spelling is **refused** by name (`SET ANSI_NULLS OFF is not accepted in the T-SQL profile: …`), as is `SET DATEFORMAT
+  mdy` and any option the engine does not model, because accepting them would change an answer. `USE [db]` is accepted
+  for the current database (`DB_NAME()`) and refused otherwise (`Database 'other_db' does not exist. Make sure that the
+  name is entered correctly.`). `SET TRANSACTION ISOLATION LEVEL …` and `SET @var = …` keep their own paths, and the
+  other profiles still refuse the preamble. Pinned by `TsqlPreambleTests` (9 cases, both layouts, plus the Native
+  guard); **red proof 6/9 failed before, 9/9 green after**; T-SQL + ANSI transaction classes 102/102; full default suite
+  **10221 total, 0 failed, 1 skipped**. Still open on #940: `SET IDENTITY_INSERT` per session.
 - **`EXEC sp_helpindex 't'` under the T-SQL profile (issue #937, third pass).** SQL Server's built-in procedure is
   answered as a query with SQL Server's three columns — `index_name`, `index_description` (`clustered, unique,
   primary key located on PRIMARY` / `nonclustered, unique located on PRIMARY` / `nonclustered located on PRIMARY`) and
@@ -156,6 +169,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the change 965.5 µs vs 945.0 µs (0.98×, both shapes read the rows); after the change 515.8–621.4 µs vs
   1040.5–1202.7 µs (**1.68×–2.03×**). Pinned by `CoveringIndexRangeTests` (11 cases).
 
+- **The SQLite oracle generates statement *sequences*, not only single statements (issue #983, outside review §5.2).**
+  `SqliteSequenceOracleTests` draws a base table and a seeded sequence of DML, transactions (`BEGIN` / `COMMIT` /
+  `ROLLBACK`), DDL and a `REOPEN` step, runs it on live SQLite and on SharpCoreDB on the single-file layout, and
+  compares the whole table plus one indexed read after **every** step; a failing sequence is shortened one step at a
+  time before it is reported, with its seed (`seed NNNN: …`), so the report is a minimal reproducer. The default run is
+  the gate (8 fixed seeds, ~30 s, green); `SQLITE_SEQUENCE_SCOPE=all` widens the same generator to the directory layout
+  and the covering-index statement (`CREATE INDEX … USING BTREE INCLUDE (n)`) — the nightly hunt, which is expected to
+  keep finding the open review findings (E.12 / #975, E.14 / #976, E.13 / #979) until those are fixed.
+  `SQLITE_SEQUENCE_SEED_START`, `SQLITE_SEQUENCE_SEEDS` and `SQLITE_SEQUENCE_FILTER` move the window and re-run one
+  seed. The nightly run is `.github/workflows/sequence-oracle-nightly.yml` (gate scope with new seeds, blocking; all
+  scopes with new seeds, informational). The sequence generator would have found E.10, E.11, E.12 and E.14 without
+  being told where to look — the review's prototype did, in 12 seconds per layout; this is the same generator inside
+  the project's own oracle.
 - **CI runs every test project that ships a package, and the two correctness classes behind the `Performance` trait
   run in the gate (issue #984, outside review §3.1).** The gate ran 6 of the 17 test projects; the other 11 —
   Analytics, CQRS, EventSourcing, Functional, Functional.Dapper, Functional.EntityFrameworkCore, Graph.Advanced,
@@ -201,15 +227,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and registry as one consistent state. Pinned by `RollbackDurabilityTests` (2 cases, both red before the fix with the
   reviewer's own message: the kill case by copying the files at the moment the rollback returned, and the
   closed-inside-the-next-transaction case).
-- **A covering index answers with the restored value after `ROLLBACK` (issue #979, outside review E.13).** On
-  directory storage the in-memory index state was maintained from the rows a transaction wrote and never rebuilt on
-  rollback: `CREATE INDEX ix ON t(a) USING BTREE INCLUDE (n)`, `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ROLLBACK;`
-  followed by the covered read `SELECT n FROM t WHERE a BETWEEN …` answered `0` instead of `10` until the database was
-  reopened (the hash covering index answered the same way). `CancelBatchUpdate` and `RollbackStorageTransaction` now
-  call `Table.RebuildIndexesAfterRollback`, which drops the B-trees and their covering payloads and the loaded hash
-  indexes and rebuilds them from the storage engine the rollback just restored — the same build `CREATE INDEX` runs.
-  Pinned by `tests/SharpCoreDB.Tests/Schema/CoveringIndexRollbackTests.cs` (B-tree range read and hash point lookup,
-  inside the transaction and after the rollback, plus a reopen); **red proof 2/2 failed before, 2/2 green after**.
+- **A covering index answers with the restored value after `ROLLBACK` (issues #979 and #972, outside review E.13 and
+  E.1).** On directory storage the in-memory index state was maintained from the rows a transaction wrote and never
+  rebuilt on rollback: `CREATE INDEX ix ON t(a) USING BTREE INCLUDE (n)`, `BEGIN; UPDATE t SET n = 0 WHERE id = 1;
+  ROLLBACK;` followed by the covered read `SELECT n FROM t WHERE a BETWEEN …` answered `0` instead of `10` until the
+  database was reopened (the hash covering index answered the same way), and the plain index of E.1 kept the rolled-back
+  key — `CREATE INDEX ix ON t(a)`, `UPDATE t SET a = 'chg' WHERE id = 1`, `ROLLBACK`, then `SELECT id FROM t WHERE a =
+  'x'` answered no rows. `CancelBatchUpdate` and `RollbackStorageTransaction` now call
+  `Table.RebuildIndexesAfterRollback`, which drops the B-trees and their covering payloads and the loaded hash indexes
+  and rebuilds them from the storage engine the rollback just restored — the same build `CREATE INDEX` runs. Pinned by
+  `tests/SharpCoreDB.Tests/Schema/CoveringIndexRollbackTests.cs` (B-tree range read and hash point lookup, inside the
+  transaction and after the rollback, plus a reopen; **red proof 2/2 before**) and
+  `tests/SharpCoreDB.Tests/Schema/IndexRollbackTests.cs` (E.1's script on a hash and a B-tree index, an indexed read
+  against a scan, a rolled-back DELETE and a reopen; **red proof 3/5 before, 5/5 after**).
 - **A filtered index (`CREATE [UNIQUE] INDEX … WHERE <pred>`) is refused instead of being created unfiltered
   (issue #936).** `CreateIndexInclude` read `USING` and `INCLUDE` after the key column list and stopped at the first
   other token, so a `WHERE` clause was dropped in silence: `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT
