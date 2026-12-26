@@ -229,6 +229,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `EndBatchUpdate` / `CancelBatchUpdate`, so an acknowledged write is durable at commit and an uncommitted one is not
   durable before it. Pinned by `SavepointProviderRollbackTests` (4 cases: insert and update after the savepoint, both
   layouts; the directory-insert case was red before the fix with 30 instead of 10).
+- **`ORDER BY` is honoured when an index answers the `WHERE` (issue #976, outside review E.14).** On the directory
+  layout `SELECT id FROM t WHERE n = 7 ORDER BY id` with an index on `n` came back in insertion order (9, 5) while the
+  same statement without the index, or with two columns in the select list (`SELECT id, a …`), came back sorted (5, 9):
+  the `SimpleSelectPlan` fast path (one bare column or `*`, `WHERE col = value`, optional `ORDER BY`/`LIMIT`/`OFFSET`)
+  answered through the indexed point lookup, which applies `LIMIT`/`OFFSET` but never the plan's ordering, and its
+  `WHERE`-string fallback sorted with the machine's culture instead of SQLite's comparison. A plan with an `ORDER BY`
+  now goes to the general path (which sorts with `SqlOrderBy.Sort`: BINARY text, numeric compare, NULLs first
+  ascending), so the order no longer depends on whether an index exists or how many columns are selected. The
+  `ExecuteQueryStruct` reader — which has no ordering and dropped it the same way — refuses an `ORDER BY` plan with
+  `NotSupportedException` (its documented contract). Pinned by `OrderByWithIndexTests` (9 cases × both layouts:
+  one/two columns, `DESC`, `LIMIT`, without an index, index created after the rows, updated indexed column, text
+  BINARY order, after reopen) and `StructRowQueryTests.ExecuteQueryStruct_OrderBy_ThrowsNotSupported`; the single-file
+  layout was correct and is pinned. `FullyQualifiedName~StructRow|~OrderBy|~SimpleSelect` 141/141,
+  `~ParserAudit9|~CompiledQuery` 32/32.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no

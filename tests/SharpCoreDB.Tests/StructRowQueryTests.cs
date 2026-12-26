@@ -164,4 +164,20 @@ public class StructRowQueryTests : IDisposable
         Assert.Throws<NotSupportedException>(() =>
             db.ExecuteQueryStruct("SELECT * FROM docs WHERE age > 25").ToList());
     }
+
+    [Fact]
+    public void ExecuteQueryStruct_OrderBy_ThrowsNotSupported()
+    {
+        // Issue #976 (E.14): the StructRow path has no ordering, so an ORDER BY plan is refused instead of
+        // answered unsorted — it returned a different order here than through ExecuteQuery for the same statement.
+        var db = _factory.Create(_testDbPath, "password");
+        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)");
+        db.ExecuteSQL("INSERT INTO t VALUES (9, 7)");
+        db.ExecuteSQL("INSERT INTO t VALUES (5, 7)");
+
+        Assert.Throws<NotSupportedException>(() =>
+            db.ExecuteQueryStruct("SELECT id FROM t WHERE n = 7 ORDER BY id").ToList());
+        Assert.Throws<NotSupportedException>(() =>
+            db.ExecuteQueryStruct("SELECT * FROM t ORDER BY id").ToList());
+    }
 }
