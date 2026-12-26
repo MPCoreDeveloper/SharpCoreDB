@@ -727,18 +727,12 @@ public sealed class BinaryProtocolHandler(
     private const string AbortedTransactionMessage =
         "current transaction is aborted, commands ignored until end of transaction block";
 
-    /// <summary>The SQLSTATE for a statement's failure: 55P03 when another transaction held the database too long.</summary>
-    private static string ErrorCode(Exception exception) => exception switch
-    {
-        // Issue #564: the single-writer gate answered busy — PostgreSQL's lock_not_available.
-        PgTransactionBusyException => "55P03",
-        // Requirement R-CW (R6): a row-locking clause (NOWAIT, or the bounded wait running out) could not claim the row.
-        PgRowLockedException => "55P03",
-        // Requirement R-CW (R4): another open transaction owns the row — PostgreSQL's serialization_failure, the
-        // retryable conflict the client is expected to see on a multi-writer database.
-        SharpCoreDB.Storage.Mvcc.MvccWriteConflictException => "40001",
-        _ => "42601",
-    };
+    /// <summary>
+    /// The SQLSTATE for a statement's failure (issue #980): <see cref="PgSqlState"/> maps a duplicate key, a NOT NULL,
+    /// CHECK or foreign-key violation, a missing table, the busy/locked gate and the write conflict — 42601 is left
+    /// for a genuine syntax error.
+    /// </summary>
+    private static string ErrorCode(Exception exception) => PgSqlState.From(exception);
 
     /// <summary>
     /// Handles a simple query message.
