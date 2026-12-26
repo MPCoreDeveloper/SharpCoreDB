@@ -772,6 +772,46 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return UpdateMatching(rowPredicate, updates);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #941: the row-limited UPDATE a T-SQL <c>UPDATE TOP (n)</c> is rewritten to — the same two-phase match and
+    /// apply over the first <paramref name="rowLimit"/> matched rows.
+    /// </remarks>
+    public int UpdateAffectedCount(string? where, Dictionary<string, object> updates, int? rowLimit)
+    {
+        ArgumentNullException.ThrowIfNull(updates);
+        if (rowLimit is null)
+        {
+            return UpdateAffectedCount(where, updates);
+        }
+
+        EnsureCacheLoaded();
+        var condition = where?.Trim();
+        if (condition is not null && condition.StartsWith(WhereKeywordPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            condition = condition[6..].Trim();
+        }
+
+        return UpdateMatching(
+            string.IsNullOrWhiteSpace(condition) ? static _ => true : row => EvaluateCondition(row, condition),
+            updates,
+            rowLimit);
+    }
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates, int? rowLimit)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+        if (rowLimit is null)
+        {
+            return UpdateAffectedCount(rowPredicate, updates);
+        }
+
+        EnsureCacheLoaded();
+        return UpdateMatching(rowPredicate, updates, rowLimit);
+    }
+
     /// <summary>
     /// Matches the cached rows with a predicate and applies <paramref name="updates"/> to them in two phases — every
     /// NOT NULL and key-move check runs before the first row is written, as SQLite's statement atomicity requires.
@@ -779,7 +819,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <param name="rowPredicate">The predicate a row must satisfy.</param>
     /// <param name="updates">The column updates to apply.</param>
     /// <returns>The number of affected rows.</returns>
-    private int UpdateMatching(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates)
+    private int UpdateMatching(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates, int? rowLimit = null)
     {
         bool updatesTouchPk = UpdatesTouchKeyColumn(updates);
 
@@ -795,6 +835,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache.Where(row => rowPredicate(row)))
             {
+                // A row-limited UPDATE (T-SQL UPDATE TOP (n), issue #941) stops at its count.
+                if (rowLimit is { } limit && matched.Count >= limit)
+                {
+                    break;
+                }
+
                 if (notNullViolation is not null)
                 {
                     throw new InvalidOperationException($"Column '{notNullViolation}' cannot be NULL");
@@ -1044,8 +1090,38 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         return DeleteMatching(rowPredicate);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #941: the row-limited DELETE a T-SQL <c>DELETE TOP (n)</c> is rewritten to — the same snapshot delete
+    /// over the first <paramref name="rowLimit"/> matched rows.
+    /// </remarks>
+    public List<Dictionary<string, object>> DeleteAffectedRows(string? where, int? rowLimit)
+    {
+        if (rowLimit is null)
+        {
+            return DeleteAffectedRows(where);
+        }
+
+        var condition = where?.Trim();
+        if (condition is not null && condition.StartsWith(WhereKeywordPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            condition = condition[6..].Trim();
+        }
+
+        return DeleteMatching(
+            string.IsNullOrWhiteSpace(condition) ? null : row => EvaluateCondition(row, condition),
+            rowLimit);
+    }
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate, int? rowLimit)
+    {
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        return rowLimit is null ? DeleteMatching(rowPredicate) : DeleteMatching(rowPredicate, rowLimit);
+    }
+
     /// <summary>Deletes the cached rows <paramref name="rowPredicate"/> matches (every row when null) and returns them.</summary>
-    private List<Dictionary<string, object>> DeleteMatching(Func<Dictionary<string, object>, bool>? rowPredicate)
+    private List<Dictionary<string, object>> DeleteMatching(Func<Dictionary<string, object>, bool>? rowPredicate, int? rowLimit = null)
     {
         EnsureCacheLoaded();
 
@@ -1058,6 +1134,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             List<Dictionary<string, object>> toDelete = rowPredicate is null
                 ? [.. _rowCache]
                 : [.. _rowCache.Where(rowPredicate)];
+
+            // A row-limited DELETE (T-SQL DELETE TOP (n), issue #941) removes at most its count.
+            if (rowLimit is { } limit && toDelete.Count > limit)
+            {
+                toDelete = [.. toDelete.Take(Math.Max(0, limit))];
+            }
 
             if (toDelete.Count > 0)
             {

@@ -81,7 +81,8 @@ public partial class SqlParser
         IWAL? wal,
         AstExecutor? executor = null,
         List<string>? returningColumns = null,
-        SqlSetDefault? setDefaults = null)
+        SqlSetDefault? setDefaults = null,
+        int? rowLimit = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not UpdateNode node)
         {
@@ -118,13 +119,21 @@ public partial class SqlParser
         }
 
         var where = node.Where;
+
+        // Issue #941: UPDATE TOP (n) whose WHERE or SET holds a subquery — every consumer gets its own counting
+        // predicate wrapper, so the RETURNING pre-pass and the write each see at most n matched rows.
+        Func<Dictionary<string, object>, bool> Matches() =>
+            rowLimit is { } limit
+                ? LimitPredicate(row => executor.MatchesWhere(where, row, tableName), limit)
+                : row => executor.MatchesWhere(where, row, tableName);
+
         List<Dictionary<string, object>>? matchedRows = null;
         string? keyColumn = null;
         List<string>? newKeys = null;
         if (returningColumns is not null)
         {
             matchedRows = table.Select(null, null, true, false)
-                .Where(row => executor.MatchesWhere(where, row, tableName))
+                .Where(Matches())
                 .ToList();
             if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < table.Columns.Count)
             {
@@ -154,8 +163,7 @@ public partial class SqlParser
             }
         }
 
-        var affected = table.UpdateAffectedCount(
-            row => executor.MatchesWhere(where, row, tableName), updates, computed);
+        var affected = table.UpdateAffectedCount(Matches(), updates, computed);
 
         LastChanges = affected;
         _totalChanges += affected;
@@ -222,7 +230,8 @@ public partial class SqlParser
     /// subqueries); otherwise a new one is made.
     /// </param>
     /// <returns>The deleted rows.</returns>
-    private List<Dictionary<string, object>> DeleteThroughAst(string sql, string tableName, ITable table, AstExecutor? executor = null)
+    private List<Dictionary<string, object>> DeleteThroughAst(
+        string sql, string tableName, ITable table, AstExecutor? executor = null, int? rowLimit = null)
     {
         if (ParseStrictWithEnhancedParser(sql) is not DeleteNode node)
         {
@@ -231,6 +240,26 @@ public partial class SqlParser
 
         executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
         var where = node.Where;
-        return table.DeleteAffectedRows(row => executor.MatchesWhere(where, row, tableName));
+        Func<Dictionary<string, object>, bool> predicate = row => executor.MatchesWhere(where, row, tableName);
+        if (rowLimit is { } limit)
+        {
+            // Issue #941: DELETE TOP (n) whose WHERE holds a subquery — the rows the AST matches are counted, so the
+            // table removes at most n of them.
+            predicate = LimitPredicate(predicate, limit);
+        }
+
+        return table.DeleteAffectedRows(predicate);
+    }
+
+    /// <summary>
+    /// Wraps <paramref name="predicate"/> so it matches at most <paramref name="rowLimit"/> rows: the AST routes (a
+    /// subquery in WHERE or SET) apply a T-SQL <c>TOP (n)</c> by counting the rows they match, because the table walks
+    /// its rows once per statement. Issue #941.
+    /// </summary>
+    private static Func<Dictionary<string, object>, bool> LimitPredicate(
+        Func<Dictionary<string, object>, bool> predicate, int rowLimit)
+    {
+        int matched = 0;
+        return row => matched < rowLimit && predicate(row) && ++matched > 0;
     }
 }

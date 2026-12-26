@@ -4,9 +4,13 @@
 
 **Status**: in implementation (since 2026-12-26). **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
 Phase 3 — T011 (#936 phase 1), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018 (red proofs, suites,
-CHANGELOG); Phase 4 — T019 (#940 pass 1: the `SET` matrix and `USE`). **Open:** T007/T017/T033 (expectations recorded
-from a live SQL Server 2022 run), T012 (#936 phase 2 — an owner decision), T020 (`SET IDENTITY_INSERT`; `USE` done),
-T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
+CHANGELOG); Phase 4 — T019 and T020 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side,
+commits `734d1daa`, `0e2e2d7c`, `9c8c46d2`); Phase 5 — T024 (`SELECT … INTO`) and the `N'…'` half of T025 (#941 slice 1,
+`887686b0`). **Issues closed:** #935, #937, #939, #940 (each with a closing comment naming the one line that needs the
+live server). **Open:** T007/T017/T033 (expectations recorded from a live SQL Server 2022 run — the only reason the
+probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T022, T023 (`TOP … PERCENT` / `WITH TIES` /
+`TOP` on `UPDATE`/`DELETE` / subquery `TOP`), the `CROSS`/`OUTER APPLY` half of T025, T026–T027 (#938), Phases 6–7
+(T028–T032: #942, docs, SC measurement).
 **Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
 #972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
 (`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
@@ -185,11 +189,45 @@ T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
 
 ## Phase 5 — Query syntax and hints (issues #941, #938)
 
-- [ ] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
+- [x] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
   never inside a literal or a bracketed name; a `TOP` in a subquery rewritten in place. Replace `TsqlTopPattern`.
+  **Done 2026-12-26 (issue #941, slices 3–5):** `TsqlTopPattern` is deleted; `TsqlQuerySyntax.RewriteTop` walks the
+  statement and rewrites each `SELECT … TOP` at the end of its own scope (`LIMIT n` / `FETCH FIRST n PERCENT ROWS
+  ONLY` / `FETCH FIRST n ROWS WITH TIES`), wrapping a TOP on one arm of a set operation in parentheses, and refuses
+  `TOP n WITH TIES` without an `ORDER BY` in its scope with SQL Server's wording; `TsqlQuerySyntax.RewriteTopOnDml`
+  plus the row-limited `Table`/`SingleFileTable` overloads cover `UPDATE TOP (n)` / `DELETE TOP (n)`.
+  `TsqlQuerySyntaxTests` 21 cases (red proofs 4/14 then 2/16 before, 18/18 and 21/21 after).
+  **Partial 2026-12-26 (issue #941, slice 3):** `TOP n PERCENT` → `FETCH FIRST n PERCENT ROWS ONLY` with the count
+  read from the result set (`SelectNode.LimitPercent`, `SetOperationNode.LimitPercent`, `ParseFetchClause` reading
+  `PERCENT`, `ApplyWindowing` taking `ceiling(n × rows / 100)`) and `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`,
+  refused without a top-level `ORDER BY` with SQL Server's wording (`TsqlQuerySyntax.HasTopLevelOrderBy`).
+  `TsqlQuerySyntaxTests.TopPercent_CountsInSqlServersRounding` / `TopWithTies_KeepsTheRowsTiedOnTheOrderKey` (red 4/14
+  before, 14/14 after); T-SQL + paging/set-operation classes 321/321. **`UPDATE`/`DELETE TOP (n)` done 2026-12-26
+  (issue #941, slice 4):** `TsqlQuerySyntax.RewriteTopOnDml` appends a trailing `LIMIT n` (read by
+  `SqlDmlTarget.Parsed.RowLimit`) and `Table`/`SingleFileTable` cap the matched rows
+  (`UpdateAffectedCount(where, updates, rowLimit)`, `DeleteAffectedRows(where, rowLimit)` plus the predicate forms for
+  the subquery routes); `ITable` has the four members as default-refusing members.
+  `TsqlQuerySyntaxTests.UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows` (red 2/16 before, 18/18 after). **Still open:**
+  the token-level rewrite (`TsqlTopPattern` is still one statement-anchored regex, so a `TOP` inside a subquery is not
+  rewritten in place).
 - [ ] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.
+  **Done 2026-12-26 (issue #941, slice 1):** `Services/TsqlQuerySyntax.RewriteSelectInto` walks the statement (quote-,
+  bracket- and parenthesis-aware, so an `INTO` in a literal or a nested query is left alone) and rewrites
+  `SELECT <list> INTO <table> <rest>` to `CREATE TABLE <table> AS SELECT <list> <rest>`; `#name` is refused with
+  `SELECT ... INTO #name: local temporary tables are not supported under the T-SQL profile — the name '#name' is a
+  session-scoped temporary table in SQL Server.` Wired in `SqlParser.TSql.PreprocessTSqlSql` (directory layout) and in
+  `DatabaseExtensions` `SingleFileDatabase.ExecuteSQLCore` before the routing, because `SELECT … INTO` arrives as a
+  query and the single-file DML parser has no table factory. `TsqlQuerySyntaxTests.SelectInto_CreatesTheTableWithItsRows`,
+  `SelectInto_TempTableIsRefusedByName`, `PlainSelectWithIntoInALiteral_IsNotRewritten` (both layouts).
 - [ ] T025 [US5] `CROSS APPLY` / `OUTER APPLY` -> `JOIN LATERAL` / `LEFT JOIN LATERAL`; `N'…'` accepted wherever a
-  string literal is read.
+  string literal is read. **`N'…'` done 2026-12-26 (issue #941, slice 1):**
+  `TsqlQuerySyntax.RewriteUnicodeLiterals` drops the prefix outside quoted regions and bracketed names only (an `N`
+  before a quote inside a literal is data); `TsqlQuerySyntaxTests.UnicodeStringLiteral_KeepsItsValue`. **`CROSS/OUTER
+  APPLY` done 2026-12-26 (issue #941, slice 2):** `TsqlQuerySyntax.RewriteApply` rewrites an applied subquery —
+  `CROSS APPLY ( … ) x` to `CROSS JOIN LATERAL ( … ) x`, `OUTER APPLY ( … ) x` to `LEFT JOIN LATERAL ( … ) x ON 1 = 1`
+  — reusing the executor's per-outer-row lateral join; an APPLY that is not applied to a subquery is left for the
+  parser to refuse. `TsqlQuerySyntaxTests.CrossApply_AndOuterApply_AnswerAsSqlServerDoes` (red 2/10 before, 10/10
+  after); T-SQL + LATERAL classes 118/118. **T025 closed.**
 - [ ] T026 [US5] #938: table hints (`WITH ( … )`, legacy `(NOLOCK)`), `INDEX(ix)` existence validation, `OPTION ( … )`
   allow-list; lock-promising hints refused by name.
 - [ ] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.

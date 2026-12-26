@@ -9,6 +9,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`TOP` is rewritten at the token level, so a subquery keeps its own limit (spec 013 FR-9, issue #941, slice 5 —
+  closes T023).** The one statement-anchored `TsqlTopPattern` regex is gone; `TsqlQuerySyntax.RewriteTop` walks the
+  statement (quotes, bracketed names and nesting all respected) and rewrites every `SELECT … TOP` in place at the end
+  of **that SELECT's own scope**: `TOP n` → `LIMIT n`, `TOP n PERCENT` → `FETCH FIRST n PERCENT ROWS ONLY`,
+  `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`. So
+  `SELECT [id] FROM [t] WHERE [id] IN (SELECT TOP 1 [id] FROM [t] ORDER BY [id] DESC)` limits the subquery (one row,
+  id 3) instead of putting a `LIMIT` on the outer statement — which is what the regex did before. A `TOP` on one arm of
+  a `UNION`/`INTERSECT`/`EXCEPT` is wrapped in parentheses so the limit stays on that arm, and a `TOP` on both levels
+  each keeps its count. Pinned by `TsqlQuerySyntaxTests.RewriteTop_KeepsEachTopOnItsOwnScope` and
+  `TopInASubquery_LimitsTheSubqueryNotTheOuterStatement` (both layouts); 21/21 green in the class.
+- **`UPDATE TOP (n)` and `DELETE TOP (n)` (spec 013 FR-9, issue #941, slice 4 — T023's row-limited DML).**
+  `TsqlQuerySyntax.RewriteTopOnDml` rewrites the statement's own verb: `UPDATE TOP (1) [t] SET [v] = 'x'` →
+  `UPDATE [t] SET [v] = 'x' LIMIT 1`, `DELETE TOP (1) FROM [t] …` → `DELETE FROM [t] … LIMIT 1` (a `DELETE TOP (1) [t]`
+  without `FROM` gains it). The trailing `LIMIT <n>` is read by `SqlDmlTarget` (`Parsed.RowLimit`, only when the T-SQL
+  profile asks for it, so Native and Sqlite keep refusing a `LIMIT` left over after a DML statement) — at the statement's
+  own level, so a `LIMIT` inside a subquery or a literal is untouched — and the row cap is enforced where the rows are:
+  `Table.UpdateAffectedCount(where, updates, rowLimit)` / `DeleteAffectedRows(where, rowLimit)` (first *n* matched rows)
+  and the same four overloads on `SingleFileTable`, with the predicate forms carrying a counting wrapper for the
+  subquery routes (`DELETE TOP (1) FROM [u] WHERE [id] IN (SELECT …)` removes one row). `ITable` gained the four
+  members with default implementations that refuse a limit for third-party tables. `UPDATE TOP (n)` with a value
+  computed from the row (`SET col = expression`) is refused by name rather than updating every row.
+  Pinned by `TsqlQuerySyntaxTests.UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows`,
+  `RewriteTopOnDml_TurnsTopIntoATrailingLimit` and `ParseUpdate_ReadsTheTrailingLimitAndKeepsTheSetList` (both layouts);
+  **red proof 2/16 failed before, 18/18 green after**.
+- **`TOP n PERCENT` and `TOP n WITH TIES` (spec 013 FR-9, issue #941, slice 3).** The T-SQL `TOP` rewrite now reads
+  the two clauses SQL Server puts after the count: `TOP n PERCENT` becomes `FETCH FIRST n PERCENT ROWS ONLY` and the
+  count is read from the result set — **ceiling(n × rows / 100)**, SQL Server's "fractional values are rounded up to
+  the next integer value", so 2 % of ten rows is one row and 15 % is two; `TOP n WITH TIES` becomes
+  `FETCH FIRST n ROWS WITH TIES` and keeps the rows tied with the last one on the `ORDER BY` key, and without an
+  `ORDER BY` it is refused with SQL Server's wording (`A TOP N WITH TIES clause is not allowed without a
+  corresponding ORDER BY clause.`). The engine side is `FETCH FIRST n PERCENT ROWS ONLY` —
+  `SelectNode.LimitPercent`, `SetOperationNode.LimitPercent`, `ParseFetchClause` reading `PERCENT` and
+  `ApplyWindowing` computing the count. Pinned by `TsqlQuerySyntaxTests.TopPercent_CountsInSqlServersRounding` and
+  `TopWithTies_KeepsTheRowsTiedOnTheOrderKey` (both layouts); **red proof 4/14 failed before, 14/14 green after**;
+  T-SQL + paging/set-operation classes 321/321. Still open on T023: `TOP` on `UPDATE`/`DELETE` and a token-level `TOP`
+  rewrite so a `TOP` inside a subquery is rewritten in place.
+- **T-SQL `CROSS APPLY` / `OUTER APPLY` (spec 013 FR-9, issue #941, slice 2).**
+  `TsqlQuerySyntax.RewriteApply` rewrites an applied subquery into the lateral join the engine already evaluates per
+  outer row: `FROM [t] CROSS APPLY (SELECT …) x` → `CROSS JOIN LATERAL (SELECT …) x`, and
+  `FROM [t] OUTER APPLY (SELECT …) x` → `LEFT JOIN LATERAL (SELECT …) x ON 1 = 1`, so the OUTER form keeps an
+  unmatched left row with NULLs while the CROSS form drops it — SQL Server's answers row for row. The applied
+  subquery can read the outer row's columns, quoted regions and bracketed names are copied verbatim, and an APPLY
+  that is not applied to a subquery (a table-valued function, a bare table) is left for the parser to refuse rather
+  than being rewritten into something else. Pinned by
+  `TsqlQuerySyntaxTests.CrossApply_AndOuterApply_AnswerAsSqlServerDoes` (both layouts); **red proof 2/10 failed before,
+  10/10 green after**. This closes T025; `TOP … PERCENT` / `WITH TIES` and `TOP` on `UPDATE`/`DELETE` (T023) are the
+  remaining part of #941.
+- **T-SQL query spellings: `N'…'` literals and `SELECT … INTO <table>` (spec 013 FR-9, issue #941, slice 1).**
+  `Services/TsqlQuerySyntax.cs` walks the statement instead of running a regular expression over it:
+  `RewriteUnicodeLiterals` drops the `N` prefix of a T-SQL Unicode literal outside quoted regions and bracketed names
+  only (an `N` before a quote inside a literal is data: `'xN''y'` stays `xN'y`), and `RewriteSelectInto` turns
+  `SELECT [id], [name] INTO [copy] FROM [t]` into the engine's `CREATE TABLE [copy] AS SELECT [id], [name] FROM [t]`
+  — the `INTO` clause is looked for at the statement's own level, so an `INTO` inside a literal or a nested query is
+  left alone — and refuses `INTO #stage` by name (`local temporary tables are not supported under the T-SQL profile`).
+  The rewrite is wired into the parser's T-SQL preprocessor (directory layout) and into
+  `SingleFileDatabase.ExecuteSQLCore` before the statement routing, because `SELECT … INTO` arrives as a query and the
+  single-file DML parser has no table factory. Pinned by the new `TsqlQuerySyntaxTests` (8 cases, both layouts);
+  **red proof 6/8 failed before, 8/8 green after**. Still open on #941: `TOP … PERCENT` / `WITH TIES`, `TOP` on
+  `UPDATE`/`DELETE`, `CROSS`/`OUTER APPLY`, and a token-level `TOP` rewrite for subqueries.
 - **`SET IDENTITY_INSERT <table> ON|OFF` now governs INSERTs (issue #940, third pass — the INSERT side).** With the
   flag off (the default) an INSERT that gives the `IDENTITY` column a value is refused with SQL Server's wording,
   `Cannot insert explicit value for identity column in table 'Statuses' when IDENTITY_INSERT is set to OFF.`
@@ -294,6 +353,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SELECT`, unbalanced parenthesis, dangling operator, `IN (15,`, and a complete `AND` predicate that still runs);
   **red proof 12 of 14 failed before the fix, 14/14 green after**; canaries `SqliteSyntaxOracleTests|SqlWhere|
   ParserAudit|Case` 387/387.
+- **A `CASE` expression in the `WHERE` of an `UPDATE` / `DELETE` matches the rows the `SELECT` matches (issue #973,
+  outside review E.2).** On both layouts `DELETE FROM t WHERE CASE WHEN n > 15 THEN 1 ELSE 0 END = 1` and the `UPDATE`
+  with the same predicate reported success with 0 rows affected while `SELECT … WHERE` the same predicate returned
+  rows 2 and 3. Two defects in the shared condition evaluator behind `SqlWhereEvaluator` (directory) and
+  `SingleFileTable.EvaluateCondition` (single file): the lexical gate in front of the compiled evaluator
+  (`SqlScalarExpression.MayBeComputedCondition`) had no `CASE` word, so the predicate was left to the token readers,
+  which took `CASE` for a column name and matched nothing; and the compiler found the `>` inside the CASE as the
+  condition's top-level operator (it could also split on an `AND`/`OR` inside the CASE), so it did not compile even when
+  claimed. `CASE` is now in the gate, and `SkipCaseExpression` — quotes skipped, nested CASEs counted — is used by
+  `FindTopLevelSymbolOperator`, `FindTopLevelKeyword` and `SqlInPredicate.SplitTopLevelLogical`. The bare truth-test
+  form `WHERE CASE … END` compiles too. Pinned by `CaseInDmlPredicateTests` (9 cases × both layouts: `DELETE`/`UPDATE`
+  with CASE, the `SELECT` reference, `CHANGES()`, `AND` inside the CASE, a nested CASE, with an index on the predicate
+  column, inside a transaction with `ROLLBACK`, after reopen); **red proof 16 of 18 failed before the fix, 18/18
+  green after**; canaries `SqlWhere|SqlScalar|ParserAudit|Case` 383/383.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no

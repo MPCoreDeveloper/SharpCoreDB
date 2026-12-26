@@ -1942,6 +1942,69 @@ public partial class Table
 
     /// <inheritdoc />
     /// <remarks>
+    /// Issue #941: the row-limited UPDATE a T-SQL <c>UPDATE TOP (n)</c> is rewritten to. The same path as the
+    /// unrestricted statement — position-aware, validated before the first write — over the first
+    /// <paramref name="rowLimit"/> matched rows.
+    /// </remarks>
+    public int UpdateAffectedCount(string? where, Dictionary<string, object> updates, int? rowLimit)
+    {
+        if (rowLimit is null)
+        {
+            return UpdateAffectedCount(where, updates);
+        }
+
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
+
+        this.rwLock.EnterWriteLock();
+        try
+        {
+            var engine = GetOrCreateStorageEngine();
+            EnsureAllRegisteredIndexesLoaded();
+
+            var rows = LimitRows(ResolveUpdateRows(where), rowLimit.Value);
+            return ApplyResolvedUpdate(rows, updates, engine);
+        }
+        finally
+        {
+            this.rwLock.ExitWriteLock();
+        }
+    }
+
+    /// <inheritdoc />
+    public int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates, int? rowLimit)
+    {
+        if (rowLimit is null)
+        {
+            return UpdateAffectedCount(rowPredicate, updates);
+        }
+
+        ArgumentNullException.ThrowIfNull(rowPredicate);
+        ArgumentNullException.ThrowIfNull(updates);
+
+        if (this.isReadOnly) throw new ReadOnlyDatabaseException(ReadOnlyUpdateError);
+
+        this.rwLock.EnterWriteLock();
+        try
+        {
+            var engine = GetOrCreateStorageEngine();
+            EnsureAllRegisteredIndexesLoaded();
+
+            var rows = LimitRows(ResolveUpdateRows(rowPredicate), rowLimit.Value);
+            return ApplyResolvedUpdate(rows, updates, engine);
+        }
+        finally
+        {
+            this.rwLock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>The first <paramref name="rowLimit"/> of the matched rows (an UPDATE TOP (n) affects no more).</summary>
+    private static List<(long Position, Dictionary<string, object> Row)> LimitRows(
+        List<(long Position, Dictionary<string, object> Row)> rows, int rowLimit) =>
+        rows.Count <= rowLimit ? rows : rows.GetRange(0, Math.Max(0, rowLimit));
+
+    /// <inheritdoc />
+    /// <remarks>
     /// Issue #674, step 2: the predicate form a parameterised UPDATE uses. Same path as the WHERE-text overload —
     /// position-aware (in-place when the record fits), the same key/NOT NULL/CHECK validation before the first write,
     /// the same counters — only the row matching differs.
@@ -4258,6 +4321,22 @@ public partial class Table
         ArgumentNullException.ThrowIfNull(rowPredicate);
         return DeleteCollected(() => CollectDeleteRecords(rowPredicate));
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #941: the row-limited DELETE a T-SQL <c>DELETE TOP (n)</c> is rewritten to — the same snapshot delete
+    /// over the first <paramref name="rowLimit"/> matched records.
+    /// </remarks>
+    public List<Dictionary<string, object>> DeleteAffectedRows(string? where, int? rowLimit) =>
+        rowLimit is null
+            ? DeleteAffectedRows(where)
+            : DeleteCollected(() => [.. CollectDeleteRecords(where).Take(Math.Max(0, rowLimit.Value))]);
+
+    /// <inheritdoc />
+    public List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate, int? rowLimit) =>
+        rowLimit is null
+            ? DeleteAffectedRows(rowPredicate)
+            : DeleteCollected(() => [.. CollectDeleteRecords(rowPredicate).Take(Math.Max(0, rowLimit.Value))]);
 
     /// <summary>Deletes the records <paramref name="collect"/> resolves under the write lock and returns their rows.</summary>
     private List<Dictionary<string, object>> DeleteCollected(

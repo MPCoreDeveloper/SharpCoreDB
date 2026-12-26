@@ -239,6 +239,17 @@ internal static class SqlScalarExpression
     /// <summary>Returns <c>true</c> when the node is computed â€” a function, CAST, operator â€” not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
 
+    /// <summary>
+    /// Advances <paramref name="index"/> past a whole <c>CASE … END</c> expression that starts there, so a scanner
+    /// looking for a condition's operator or a top-level AND/OR does not read what is inside the CASE (issue #973,
+    /// outside review E.2). See <c>ConditionCompiler.SkipCaseExpression</c>.
+    /// </summary>
+    /// <param name="text">The condition text.</param>
+    /// <param name="index">The position to inspect; on success the position of the matching <c>END</c>'s last character.</param>
+    /// <returns><see langword="true"/> when a whole CASE expression was skipped.</returns>
+    internal static bool TrySkipCaseExpression(string text, ref int index) =>
+        ConditionCompiler.SkipCaseExpression(text, ref index);
+
     /// <summary>Returns <c>true</c> when the node is a blob literal, <c>X'0A0B'</c>.</summary>
     internal static bool IsBlobLiteral(Node node) => node is Literal { Value: byte[] };
 
@@ -628,7 +639,11 @@ internal static class SqlScalarExpression
                 IsWordAt(condition, i, BetweenKeyword) || IsWordAt(condition, i, "NULL") ||
                 IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC") ||
                 IsWordAt(condition, i, "COLLATE") || IsWordAt(condition, i, "TRUE") ||
-                IsWordAt(condition, i, FalseKeyword) || IsWordAt(condition, i, "UNKNOWN"))
+                IsWordAt(condition, i, FalseKeyword) || IsWordAt(condition, i, "UNKNOWN") ||
+                // Issue #973 (E.2): a CASE expression as the left operand — `CASE WHEN n > 15 THEN 1 ELSE 0
+                // END = 1` — is a computed condition. Without this word the gate said "not mine", the callers'
+                // token readers took "CASE" for a column name and the DML matched no row while SELECT answered.
+                IsWordAt(condition, i, "CASE"))
             {
                 return true;
             }
@@ -4387,6 +4402,12 @@ internal static class SqlScalarExpression
                     continue;
                 }
 
+                // A CASE expression is one operand: the operators inside it are not this condition's (issue #973).
+                if (depth == 0 && SkipCaseExpression(text, ref i))
+                {
+                    continue;
+                }
+
                 if (c == '(')
                 {
                     depth++;
@@ -4421,6 +4442,12 @@ internal static class SqlScalarExpression
                     continue;
                 }
 
+                // A keyword inside a CASE expression belongs to the CASE (find a keyword of the condition's own).
+                if (depth == 0 && SkipCaseExpression(text, ref i))
+                {
+                    continue;
+                }
+
                 if (c == '(')
                 {
                     depth++;
@@ -4445,6 +4472,58 @@ internal static class SqlScalarExpression
 
         /// <summary>Advances past a quoted literal or identifier starting at <paramref name="i"/>.</summary>
         internal static bool SkipQuoted(string text, ref int i) => TrySkipQuoted(text, ref i);
+
+        /// <summary>
+        /// Advances <paramref name="index"/> past a whole <c>CASE … END</c> expression that starts there. A CASE is one
+        /// operand with no parentheses of its own, so a scanner looking for the condition's operator or a top-level
+        /// AND/OR read what is inside it: <c>CASE WHEN n &gt; 15 THEN 1 ELSE 0 END = 1</c> was split at the <c>&gt;</c>
+        /// (issue #973, outside review E.2). Quotes are skipped, nested CASEs are counted. Returns false — index
+        /// untouched — when the text there is not a CASE or has no matching END.
+        /// </summary>
+        /// <param name="text">The condition text.</param>
+        /// <param name="index">The position to inspect; on success the position of the matching <c>END</c>'s last character.</param>
+        internal static bool SkipCaseExpression(string text, ref int index)
+        {
+            if (!IsWordAt(text, index, "CASE"))
+            {
+                return false;
+            }
+
+            int nesting = 0;
+            int i = index;
+            while (i < text.Length)
+            {
+                if (TrySkipQuoted(text, ref i))
+                {
+                    i++;
+                    continue;
+                }
+
+                if (IsWordAt(text, i, "CASE"))
+                {
+                    nesting++;
+                    i += 4;
+                    continue;
+                }
+
+                if (IsWordAt(text, i, "END"))
+                {
+                    nesting--;
+                    i += 3;
+                    if (nesting == 0)
+                    {
+                        index = i - 1;
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                i++;
+            }
+
+            return false;
+        }
 
         /// <summary>Advances past a quoted literal or identifier starting at <paramref name="i"/>.</summary>
         private static bool TrySkipQuoted(string text, ref int i)
