@@ -1156,6 +1156,8 @@ public partial class SqlParser
         // Create the appropriate index type with uniqueness constraint
         // The definition is recorded through one path that also registers the engine index, so the catalogue and the
         // load-time replay cannot drift from the engine.
+        var previousDefinition = table.RegisteredIndexDefinitions.FirstOrDefault(
+            existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
         table.RegisterIndexDefinition(new PersistedIndexDto
         {
             Name = indexName,
@@ -1165,7 +1167,21 @@ public partial class SqlParser
             IncludedColumns = includedColumns.Count > 0 ? includedColumns : null,
             Sql = sql,
         });
-        
+
+        // Issue #974 follow-up (D1): a CREATE INDEX inside an open transaction joins it — ROLLBACK drops the index
+        // again (or puts back the declaration it replaced), as SQLite undoes it.
+        if (this.Database is { IsBatchUpdateActive: true } createIndexTransaction)
+        {
+            DdlTransactionLog.For(createIndexTransaction).Record(undo: () =>
+            {
+                table.RemoveIndexDefinition(indexName);
+                if (previousDefinition is not null)
+                {
+                    table.RegisterIndexDefinition(previousDefinition);
+                }
+            });
+        }
+
         wal?.Log(sql);
     }
 
@@ -1276,7 +1292,10 @@ public partial class SqlParser
                 throw IndexMaintenanceSql.MissingTable(onTable);
             }
 
-            bool removed = this.tables[onTable].RemoveIndexDefinition(indexName);
+            var ownerTable = this.tables[onTable];
+            var droppedOnTable = ownerTable.RegisteredIndexDefinitions.FirstOrDefault(
+                existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
+            bool removed = ownerTable.RemoveIndexDefinition(indexName);
             if (!removed && !ifExists)
             {
                 throw IndexMaintenanceSql.MissingIndexOnTable(indexName, onTable);
@@ -1284,6 +1303,7 @@ public partial class SqlParser
 
             if (removed)
             {
+                RecordDroppedIndexUndo(ownerTable, droppedOnTable);
                 wal?.Log(sql);
             }
 
@@ -1293,15 +1313,47 @@ public partial class SqlParser
         // 🔥 CRITICAL FIX: Search ALL tables and use RemoveHashIndex which supports index names
         // Previously used HasHashIndex which only checked column names
         // The declared definitions are the source: dropping by name removes the record and the engine registration.
-        bool found = this.tables.Values.Any(table => table.RemoveIndexDefinition(indexName));
+        ITable? indexOwner = null;
+        PersistedIndexDto? droppedDefinition = null;
+        foreach (var candidate in this.tables.Values)
+        {
+            var definition = candidate.RegisteredIndexDefinitions.FirstOrDefault(
+                existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
+            if (candidate.RemoveIndexDefinition(indexName))
+            {
+                indexOwner = candidate;
+                droppedDefinition = definition;
+                break;
+            }
+        }
+
+        bool found = indexOwner is not null;
 
         if (!found && !ifExists)
             throw new InvalidOperationException($"{indexName} is not a table index.");
         
         if (found)
         {
+            RecordDroppedIndexUndo(indexOwner!, droppedDefinition);
             wal?.Log(sql);
         }
+    }
+
+    /// <summary>
+    /// Issue #974 follow-up (D1): a DROP INDEX inside an open transaction joins it — ROLLBACK puts the declaration
+    /// back, so the index answers again after the rollback.
+    /// </summary>
+    /// <param name="owner">The table the dropped index was declared on.</param>
+    /// <param name="droppedDefinition">The declaration the statement removed, when it had one.</param>
+    private void RecordDroppedIndexUndo(ITable owner, PersistedIndexDto? droppedDefinition)
+    {
+        if (droppedDefinition is null || this.Database is not { IsBatchUpdateActive: true } dropIndexTransaction)
+        {
+            return;
+        }
+
+        var restore = droppedDefinition;
+        DdlTransactionLog.For(dropIndexTransaction).Record(undo: () => owner.RegisterIndexDefinition(restore));
     }
 
     /// <summary>
