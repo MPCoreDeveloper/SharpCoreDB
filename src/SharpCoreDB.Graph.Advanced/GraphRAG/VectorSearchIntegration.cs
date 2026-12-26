@@ -74,11 +74,16 @@ public static class VectorSearchIntegration
 
         database.ExecuteSQL(createTableSql);
 
-        // Create HNSW index for fast similarity search
+        // Create the HNSW vector index for fast similarity search. Issue #984: this used the `CREATE INDEX … WITH
+        // (index_type='hnsw', m=16, ef_construction=200)` spelling, which the engine never honoured — the options were
+        // dropped in silence and a plain index was declared on the VECTOR column. With the unknown-option refusal of
+        // #934 the statement now throws, which turned the Graph.Advanced suite (CI never ran it before) red. The
+        // declared vector index is `CREATE VECTOR INDEX … USING HNSW` (docs/Vectors, VectorIndexPersistenceTests); the
+        // HNSW defaults are M=16 and ef_construction=200.
         var createIndexSql = $@"
-            CREATE INDEX idx_{tableName}_embedding 
+            CREATE VECTOR INDEX idx_{tableName}_embedding 
             ON {tableName}(embedding) 
-            WITH (index_type='hnsw', m=16, ef_construction=200)";
+            USING HNSW";
 
         database.ExecuteSQL(createIndexSql);
         EmbeddingCache.TryAdd(tableName, []);

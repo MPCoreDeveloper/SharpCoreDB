@@ -165,6 +165,17 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
   (issue #497, where re-running the reporter's second code path found two further defects *after* the
   first close) — live in `.clinerules/30-issue-closure.md`.
 
+- **A change with a reference or concurrency is judged against the reference, and a fresh session tries to break it
+  before "done" (owner decision, 2026-12-26 — outside review appendix G, issue #986).** The issue carries the
+  **acceptance block**: invariants ("what must never happen") and reference rows
+  (`# | statement, with the state it runs in | reference result | test name`), the reference being live SQLite 3.x,
+  PostgreSQL 18 or SQL Server where they apply — and the **state checklist** for anything that keeps state outside the
+  rows (an index, a cache, a counter). A row without a test name is not done; a test that contradicts a row is a defect
+  in the test. A **fresh session** that did not write the change receives the acceptance block, the design and the
+  public API — not the code — and tries to make an invariant fail before the work is called done. The reference
+  comparison sits beside the Sonar gate in `.clinerules/40-definition-of-done.md`; the sibling checklist is answered in
+  the commit message (`.clinerules/00-bug-fix-duty.md`).
+
 ## Measurement environment — closed, never re-litigate (owner directive, 2026-09-26)
 
 - **The box is quietable, and that is proven, not assumed.** `scripts/quiet-machine.ps1` exists for it:

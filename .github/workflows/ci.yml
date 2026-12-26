@@ -204,6 +204,152 @@ jobs:
         CI: "true"
         GITHUB_ACTIONS: "true"
 
+    # Issue #984 (outside review §3.1): these eleven suites cover published packages and CI never ran them (626 test
+    # methods). They are in SharpCoreDB.CI.slnf and are run here with the same filter; a suite that ships a package is
+    # covered by the gate or says in its readme that it is not.
+    - name: Test SharpCoreDB.Analytics.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Analytics.Tests
+        tests/SharpCoreDB.Analytics.Tests/bin/Release/net11.0/SharpCoreDB.Analytics.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Analytics.Tests/SharpCoreDB.Analytics.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.CQRS.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.CQRS.Tests
+        tests/SharpCoreDB.CQRS.Tests/bin/Release/net11.0/SharpCoreDB.CQRS.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.CQRS.Tests/SharpCoreDB.CQRS.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.EventSourcing.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.EventSourcing.Tests
+        tests/SharpCoreDB.EventSourcing.Tests/bin/Release/net11.0/SharpCoreDB.EventSourcing.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.EventSourcing.Tests/SharpCoreDB.EventSourcing.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Functional.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Functional.Tests
+        tests/SharpCoreDB.Functional.Tests/bin/Release/net11.0/SharpCoreDB.Functional.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Functional.Tests/SharpCoreDB.Functional.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Functional.Dapper.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Functional.Dapper.Tests
+        tests/SharpCoreDB.Functional.Dapper.Tests/bin/Release/net11.0/SharpCoreDB.Functional.Dapper.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Functional.Dapper.Tests/SharpCoreDB.Functional.Dapper.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Functional.EntityFrameworkCore.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Functional.EntityFrameworkCore.Tests
+        tests/SharpCoreDB.Functional.EntityFrameworkCore.Tests/bin/Release/net11.0/SharpCoreDB.Functional.EntityFrameworkCore.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Functional.EntityFrameworkCore.Tests/SharpCoreDB.Functional.EntityFrameworkCore.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Graph.Advanced.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Graph.Advanced.Tests
+        tests/SharpCoreDB.Graph.Advanced.Tests/bin/Release/net11.0/SharpCoreDB.Graph.Advanced.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Graph.Advanced.Tests/SharpCoreDB.Graph.Advanced.Tests.trx"
+      timeout-minutes: 15
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.HybridSearch.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.HybridSearch.Tests
+        tests/SharpCoreDB.HybridSearch.Tests/bin/Release/net11.0/SharpCoreDB.HybridSearch.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.HybridSearch.Tests/SharpCoreDB.HybridSearch.Tests.trx"
+      timeout-minutes: 15
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Identity.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Identity.Tests
+        tests/SharpCoreDB.Identity.Tests/bin/Release/net11.0/SharpCoreDB.Identity.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Identity.Tests/SharpCoreDB.Identity.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Projections.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Projections.Tests
+        tests/SharpCoreDB.Projections.Tests/bin/Release/net11.0/SharpCoreDB.Projections.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Projections.Tests/SharpCoreDB.Projections.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.Search.Tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p ./TestResults/SharpCoreDB.Search.Tests
+        tests/SharpCoreDB.Search.Tests/bin/Release/net11.0/SharpCoreDB.Search.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}" \
+          -result-trx "./TestResults/SharpCoreDB.Search.Tests/SharpCoreDB.Search.Tests.trx"
+      timeout-minutes: 10
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
     # When a suite fails, surface the failing test names as annotations. A run's raw log needs an
     # authenticated download, so a red macOS/Linux run otherwise reports only "exit code 1" to anyone
     # reading it through the API; these `::error::` lines become check-run annotations that are public,
@@ -232,6 +378,65 @@ jobs:
         name: test-results-${{ matrix.os }}
         path: '**/TestResults/**/*.trx'
         if-no-files-found: ignore
+
+  # Issue #987 (outside review of 26 December 2026, §7 recommendation 9): the gate runs in one time zone and one
+  # culture — no test and no workflow sets a time zone, and a UTC DateTime read back through EF Core was shifted by the
+  # machine's UTC offset in a report the review names. This job runs the engine and EF Core suites in Pacific/Auckland
+  # and nl_NL.UTF-8, so a defect that only shows off-UTC or off-invariant becomes visible to CI (about five CI minutes).
+  test-other-locale:
+    name: Locale (Pacific/Auckland, nl_NL.UTF-8)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Pacific/Auckland
+      LANG: nl_NL.UTF-8
+      LC_ALL: nl_NL.UTF-8
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Setup .NET 11 (GA)
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Restore dependencies
+      run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+
+    - name: Build
+      run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+
+    - name: Generate the locale
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq locales
+        sudo locale-gen nl_NL.UTF-8
+        locale -a | grep -i nl_NL
+
+    - name: Test SharpCoreDB.Tests (other time zone and culture)
+      shell: bash
+      run: |
+        set -euo pipefail
+        tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}"
+      timeout-minutes: 30
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
+
+    - name: Test SharpCoreDB.EntityFrameworkCore.Tests (other time zone and culture)
+      shell: bash
+      run: |
+        set -euo pipefail
+        tests/SharpCoreDB.EntityFrameworkCore.Tests/bin/Release/net11.0/SharpCoreDB.EntityFrameworkCore.Tests \
+          -filterVSTest "${{ env.CI_TEST_FILTER }}"
+      timeout-minutes: 15
+      env:
+        CI: "true"
+        GITHUB_ACTIONS: "true"
 
   # Dedicated coverage job, carried over from the v2.1 RC pipeline (ci-net11.yml) when it became the
   # primary one. `dotnet test` cannot collect here: xUnit v3 runs on Microsoft.Testing.Platform, which

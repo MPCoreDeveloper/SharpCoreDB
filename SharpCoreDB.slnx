@@ -126,7 +126,11 @@
     <Project Path="tests/SharpCoreDB.HybridSearch.Tests/SharpCoreDB.HybridSearch.Tests.csproj" />
     <Project Path="tests/SharpCoreDB.EventSourcing.Tests/SharpCoreDB.EventSourcing.Tests.csproj" />
     <Project Path="tests/SharpCoreDB.Functional.Linq2DB.Tests/SharpCoreDB.Functional.Linq2DB.Tests.csproj" />
+    <Project Path="tests/SharpCoreDB.Functional.Dapper.Tests/SharpCoreDB.Functional.Dapper.Tests.csproj" />
+    <Project Path="tests/SharpCoreDB.Functional.EntityFrameworkCore.Tests/SharpCoreDB.Functional.EntityFrameworkCore.Tests.csproj" />
     <Project Path="tests/SharpCoreDB.Functional.Tests/SharpCoreDB.Functional.Tests.csproj" />
+    <Project Path="tests/SharpCoreDB.Graph.Advanced.Tests/SharpCoreDB.Graph.Advanced.Tests.csproj" />
+    <Project Path="tests/SharpCoreDB.Identity.Tests/SharpCoreDB.Identity.Tests.csproj" />
     <Project Path="tests/SharpCoreDB.Profiling/SharpCoreDB.Profiling.csproj" />
     <Project Path="tests/SharpCoreDB.Search.Tests/SharpCoreDB.Search.Tests.csproj" />
     <Project Path="tests/SharpCoreDB.Projections.Tests/SharpCoreDB.Projections.Tests.csproj" />

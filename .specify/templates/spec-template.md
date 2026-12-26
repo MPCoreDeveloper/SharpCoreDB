@@ -129,3 +129,27 @@
 - [Assumption about scope boundaries, e.g., "Mobile support is out of scope for v1"]
 - [Assumption about data/environment, e.g., "Existing authentication system will be reused"]
 - [Dependency on existing system/service, e.g., "Requires access to the existing user profile API"]
+
+## Acceptance and state checklist *(mandatory for a feature with a reference or with state outside the rows)*
+
+<!--
+  Issue #986 — the outside review of 26 December 2026, appendix G. Copied here so every specification carries it.
+  The reference is live SQLite 3.x, PostgreSQL 18 or SQL Server where they apply; a row without a test name is not done,
+  and a test that contradicts a row is a defect in the test.
+-->
+
+Invariants (what must never happen)
+- [ ] I1: [e.g. "N workers claiming M jobs give exactly M claims"]
+
+Reference rows (engine and version: [SQLite 3.x / PostgreSQL 18])
+| # | Statement, with the state it runs in | Reference result | Test name |
+|---|---|---|---|
+
+State checklist, for anything that keeps state outside the rows (an index, a cache, a counter) — each line on both
+layouts:
+- [ ] after COMMIT, after ROLLBACK, after ROLLBACK TO a savepoint
+- [ ] a second transaction after a ROLLBACK
+- [ ] read inside the transaction that wrote it
+- [ ] after CREATE, ALTER or DROP TABLE in the same transaction
+- [ ] after close and reopen
+- [ ] closed, or killed, inside a transaction

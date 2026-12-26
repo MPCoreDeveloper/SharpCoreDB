@@ -182,9 +182,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes with new seeds, informational). The sequence generator would have found E.10, E.11, E.12 and E.14 without
   being told where to look — the review's prototype did, in 12 seconds per layout; this is the same generator inside
   the project's own oracle.
+- **The SQLite oracle runs its corpus through the ADO.NET provider too, and the outside review's 72 matching cases are
+  in the gating corpus (issue #985, outside review §7 recommendation 5).** `08-outside-review-2026-12.json` holds the
+  review's 72 cases that already matched SQLite on both layouts (its 7 differing cases stay out until #973–#978 are
+  fixed). `SqliteSyntaxOracleTests` runs every case through `SharpCoreDBConnection` as well as through the engine's
+  `IDatabase` surface — same setup, same query, same profile, both layouts; the provider's error is compared by its
+  innermost message, which is the engine's — and `IsNonQuery` now knows the transaction statements (`BEGIN`, `COMMIT`,
+  `ROLLBACK`, `SAVEPOINT`, `RELEASE`), which the provider refuses through a data reader but runs through
+  `ExecuteNonQuery`. `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves
+  (duplicate key, `NOT NULL`, `CHECK`, unique, foreign key, a multi-row insert with one bad row) instead of only the
+  happy path. The provider pass runs the review's file, which keeps the gate inside its budget; widening it to every
+  file is one line. The ADO.NET provider readme and the EF Core readme state the coverage (EF Core is not part of the
+  shared corpus yet).
+- **CI runs every test project that ships a package, and the two correctness classes behind the `Performance` trait
+  run in the gate (issue #984, outside review §3.1).** The gate ran 6 of the 17 test projects; the other 11 —
+  Analytics, CQRS, EventSourcing, Functional, Functional.Dapper, Functional.EntityFrameworkCore, Graph.Advanced,
+  HybridSearch, Identity, Projections and Search, 626 test methods over published packages — were never run, and
+  `AsyncTests` (the asynchronous API) and `BlockRegistryBatchingTests` carried `[Trait("Category", "Performance")]` at
+  class level, so CI's `Category!=Performance` filter excluded them. The eleven test projects are in
+  `SharpCoreDB.CI.slnf` and run in the `Build and Test` job with the same filter and TRX output as the six that were
+  there; the class-level trait is gone from `AsyncTests` and `BlockRegistryBatchingTests` (the `PerformanceTests`
+  collection stays — the 30 genuinely slow tests keep their own trait).
+
+- **CI runs the engine and EF Core suites in a second time zone and culture (issue #987, outside review §7
+  recommendation 9).** The gate ran in one time zone and one culture — no test and no workflow set a time zone, and a
+  UTC `DateTime` read back through EF Core had just been reported as shifted by the machine's UTC offset. The
+  `test-other-locale` job now runs `SharpCoreDB.Tests` and `SharpCoreDB.EntityFrameworkCore.Tests` under
+  `TZ=Pacific/Auckland` and `LANG`/`LC_ALL=nl_NL.UTF-8`.
 
 ### Fixed
 
+- **GraphRAG declares a real HNSW vector index again (issue #984).** `VectorSearchIntegration.CreateEmbeddingTableAsync`
+  built its index with `CREATE INDEX … WITH (index_type='hnsw', m=16, ef_construction=200)` — a spelling the engine
+  never honoured (the options were dropped in silence and a plain index was registered on the `VECTOR` column). The
+  unknown-option refusal of #934 turned that into an `InvalidOperationException`, which the `Graph.Advanced` suite
+  (CI never ran it before this issue) reported as 11 failures. The table now declares its index with the supported
+  `CREATE VECTOR INDEX … USING HNSW` (docs/Vectors), whose defaults are `M=16` and `ef_construction=200` — the values
+  that statement always meant. `SharpCoreDB.Graph.Advanced.Tests` is 54/54 green.
 - **A `ROLLBACK TO SAVEPOINT` through the ADO.NET provider removes the rows inserted after the savepoint again (issue
   #995).** `SharpCoreDBCommand.ExecuteNonQuery` (and its async form) flushed the database after every
   `INSERT`/`UPDATE`/`DELETE` — also inside an open transaction. On the directory layout a transaction is write-behind and
