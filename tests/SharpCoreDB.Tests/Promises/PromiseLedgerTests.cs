@@ -29,6 +29,10 @@ public sealed class PromiseLedgerTests
 
     private static readonly Regex ClassDeclaration = new(@"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled);
 
+    /// <summary>Declared test methods, for the `Class.Method` proof form of issue #986.</summary>
+    private static readonly Regex MethodDeclaration = new(
+        @"\b(?:void|Task)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", RegexOptions.Compiled);
+
     [Fact]
     public void Ledger_EveryRowIsWellFormedAndBackedByALiveQuoteAndProof()
     {
@@ -37,6 +41,7 @@ public sealed class PromiseLedgerTests
         var ledgerPath = Path.Combine(repositoryRoot, "docs", "quality", "PROMISE_LEDGER.md");
         var rows = ParseRows(File.ReadAllText(ledgerPath));
         var declaredTestClasses = IndexTestClassNames(Path.Combine(repositoryRoot, "tests"));
+        var declaredTestMethods = IndexTestMethodNames(Path.Combine(repositoryRoot, "tests"));
         var assemblyTypes = typeof(PromiseLedgerTests).Assembly.GetTypes()
             .Select(static type => type.Name)
             .ToHashSet(StringComparer.Ordinal);
@@ -90,14 +95,26 @@ public sealed class PromiseLedgerTests
                 continue;
             }
 
-            foreach (var testClass in row.Proof)
+            foreach (var proof in row.Proof)
             {
-                if (assemblyTypes.Contains(testClass) || declaredTestClasses.Contains(testClass))
+                // Issue #986: a proof names the test method and the case it would fail on — `Class.Method`. The class
+                // part is checked as before; the method part has to be declared under tests/ too.
+                int separator = proof.IndexOf('.', StringComparison.Ordinal);
+                string testClass = separator < 0 ? proof : proof[..separator];
+                if (!assemblyTypes.Contains(testClass) && !declaredTestClasses.Contains(testClass))
                 {
+                    failures.Add($"{row.Id}: proof test class '{testClass}' is not in SharpCoreDB.Tests and not declared under tests/");
                     continue;
                 }
 
-                failures.Add($"{row.Id}: proof test class '{testClass}' is not in SharpCoreDB.Tests and not declared under tests/");
+                if (separator >= 0)
+                {
+                    string testMethod = proof[(separator + 1)..];
+                    if (!declaredTestMethods.Contains(testMethod))
+                    {
+                        failures.Add($"{row.Id}: proof test method '{testMethod}' of '{testClass}' is not declared under tests/");
+                    }
+                }
             }
         }
 
@@ -174,6 +191,31 @@ public sealed class PromiseLedgerTests
             }
 
             foreach (Match match in ClassDeclaration.Matches(File.ReadAllText(file)))
+            {
+                names.Add(match.Groups[1].Value);
+            }
+        }
+
+        return names;
+    }
+
+    private static HashSet<string> IndexTestMethodNames(string testsRoot)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        if (!Directory.Exists(testsRoot))
+        {
+            return names;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(testsRoot, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (Match match in MethodDeclaration.Matches(File.ReadAllText(file)))
             {
                 names.Add(match.Groups[1].Value);
             }

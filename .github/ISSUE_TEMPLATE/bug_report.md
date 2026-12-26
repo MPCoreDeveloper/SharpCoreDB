@@ -36,3 +36,22 @@ If applicable, add screenshots to help explain your problem.
 
 **Additional context**
 Add any other context about the problem here.
+
+**Acceptance** *(issue #986 — outside review of 26 December 2026, appendix G; a database bug is judged against a reference, not against an opinion)*
+
+Invariants (what must never happen)
+- [ ] I1: <e.g. after a ROLLBACK no read can observe a value that was rolled back>
+
+Reference rows (engine and version: <SQLite 3.x / PostgreSQL 18>)
+| # | Statement, with the state it runs in | Reference result | Test name |
+|---|---|---|---|
+
+A row without a test name is not done. A test that contradicts a row is a defect in the test.
+
+**State checklist** — for anything that keeps state outside the rows (an index, a cache, a counter), each line on both layouts
+- [ ] after COMMIT, after ROLLBACK, after ROLLBACK TO a savepoint
+- [ ] a second transaction after a ROLLBACK
+- [ ] read inside the transaction that wrote it
+- [ ] after CREATE, ALTER or DROP TABLE in the same transaction
+- [ ] after close and reopen
+- [ ] closed, or killed, inside a transaction
