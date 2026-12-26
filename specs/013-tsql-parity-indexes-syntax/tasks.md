@@ -4,9 +4,13 @@
 
 **Status**: in implementation (since 2026-12-26). **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
 Phase 3 — T011 (#936 phase 1), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018 (red proofs, suites,
-CHANGELOG); Phase 4 — T019 (#940 pass 1: the `SET` matrix and `USE`). **Open:** T007/T017/T033 (expectations recorded
-from a live SQL Server 2022 run), T012 (#936 phase 2 — an owner decision), T020 (`SET IDENTITY_INSERT`; `USE` done),
-T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
+CHANGELOG); Phase 4 — T019 and T020 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side,
+commits `734d1daa`, `0e2e2d7c`, `9c8c46d2`); Phase 5 — T024 (`SELECT … INTO`) and the `N'…'` half of T025 (#941 slice 1,
+`887686b0`). **Issues closed:** #935, #937, #939, #940 (each with a closing comment naming the one line that needs the
+live server). **Open:** T007/T017/T033 (expectations recorded from a live SQL Server 2022 run — the only reason the
+probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T022, T023 (`TOP … PERCENT` / `WITH TIES` /
+`TOP` on `UPDATE`/`DELETE` / subquery `TOP`), the `CROSS`/`OUTER APPLY` half of T025, T026–T027 (#938), Phases 6–7
+(T028–T032: #942, docs, SC measurement).
 **Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
 #972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
 (`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
