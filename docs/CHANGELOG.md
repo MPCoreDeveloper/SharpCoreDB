@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the current database (`DB_NAME()`) and refused otherwise (`Database 'other_db' does not exist. Make sure that the
   name is entered correctly.`). `SET TRANSACTION ISOLATION LEVEL …` and `SET @var = …` keep their own paths, and the
   other profiles still refuse the preamble. Pinned by `TsqlPreambleTests` (9 cases, both layouts, plus the Native
-  guard); **red proof 6/9 failed before, 9/9 green after**; T-SQL + ANSI transaction classes 102/102. Still open on
-  #940: `SET IDENTITY_INSERT` per session.
+  guard); **red proof 6/9 failed before, 9/9 green after**; T-SQL + ANSI transaction classes 102/102; full default suite
+  **10221 total, 0 failed, 1 skipped**. Still open on #940: `SET IDENTITY_INSERT` per session.
 - **`EXEC sp_helpindex 't'` under the T-SQL profile (issue #937, third pass).** SQL Server's built-in procedure is
   answered as a query with SQL Server's three columns — `index_name`, `index_description` (`clustered, unique,
   primary key located on PRIMARY` / `nonclustered, unique located on PRIMARY` / `nonclustered located on PRIMARY`) and

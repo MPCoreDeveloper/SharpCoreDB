@@ -2,10 +2,14 @@
 
 **Feature**: `specs/013-tsql-parity-indexes-syntax` | **Created**: 2026-12-26
 
-**Status**: in implementation (since 2026-12-26). Phase 1 (the plan and the issues) is done; Phase 2 (#935) is done
-except the live-SQL-Server expectations of T007 and the corpus growth; Phase 3 has #936 phase 1, #934 pass 1–2 (T013,
-T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`COL_NAME`) done — #937's
-`sys.index_columns` / `sys.key_constraints` / `sp_helpindex` and T017 are next; Phases 4–7 are not started.
+**Status**: in implementation (since 2026-12-26). **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
+Phase 3 — T011 (#936 phase 1), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018 (red proofs, suites,
+CHANGELOG); Phase 4 — T019 (#940 pass 1: the `SET` matrix and `USE`). **Open:** T007/T017/T033 (expectations recorded
+from a live SQL Server 2022 run), T012 (#936 phase 2 — an owner decision), T020 (`SET IDENTITY_INSERT`; `USE` done),
+T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
+**Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
+#972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
+(`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
 
 ## Phase 1 — Plan and issues (done, no product code)
 
@@ -107,7 +111,7 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
   sort directions), **red 6/8 for pass 1, red 4/12 for pass 2, 12/12 green after**; `FullyQualifiedName~Constraint`
   216/216; full default suite **10181 total, 0 failed, 1 skipped** after pass 1 and **10185 total, 0 failed, 1 skipped**
   after pass 2.
-- [ ] T016 [US3] #937: `sys.indexes` from `IndexCatalog.DescribeWithKey` (SQL Server vocabulary, PK row, heap row),
+- [x] T016 [US3] #937: `sys.indexes` from `IndexCatalog.DescribeWithKey` (SQL Server vocabulary, PK row, heap row),
   `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `sp_helpindex`,
   `OBJECT_NAME`/`COL_NAME`. **Pass 1 done 2026-12-26:** new `IndexCatalog.DistinctDefinitions` (name, leading column,
   kind, unique, primary key — the row set `information_schema.indexes` already reads);
@@ -132,11 +136,18 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
   `SqlParser.TSql.Catalog.cs`, hooked in `ExecuteQueryInternal` so the cached-plan route answers too), with SQL Server's
   `index_name` / `index_description` / `index_keys`, the `EXECUTE dbo.sp_helpindex N't'` spelling, no rows for a heap
   and a named refusal for an unknown table; the single-file `ExecuteQuery` gate lets the call reach the parser.
-  `TsqlIndexCatalogTests` 16 cases (**red 2/16 before**), T-SQL + procedure classes 63/63. **Still open:** T017's SQL
-  Server-recorded probe rows (live SQL Server 2022 run) and the `docs/manual/query.md` vocabulary table (T031).
+  `TsqlIndexCatalogTests` 16 cases (**red 2/16 before**), T-SQL + procedure classes 63/63; full default suite
+  **10201 total, 0 failed, 1 skipped**; commits `dfc6e5c0`, `801ec1bb`, `fd1a8356`; CI green for all three.
+  **T016 closed 2026-12-26** — the only open parts of #937 are T017 (the live SQL Server 2022 probe rows) and T031
+  (`docs/manual/query.md`).
 - [ ] T017 [US3] #937: probe cases whose rows come from a SQL Server 2022 run; check `information_schema.indexes` and the
   PostgreSQL catalog views agree (D5).
-- [ ] T018 [US1–US3] Red proofs, wider suite and `docs/CHANGELOG.md` entries for #934/#936/#937/#939.
+- [x] T018 [US1–US3] Red proofs, wider suite and `docs/CHANGELOG.md` entries for #934/#936/#937/#939.
+  **Done 2026-12-26:** red proofs recorded per change (11/14 for T013, 6/12 for T014, 6/8 + 4/12 for T015, 6/6 + 8/14 +
+  2/16 for T016, 12/12 for T011); `docs/CHANGELOG.md` `[Unreleased]` carries the #936 (`Fixed`), #934, #939 and #937
+  (`Added`) entries; the full default suite ran green after every pass — 10125 (T011) · 10173 (Phase 2) · 10181 · 10185
+  (T015) · 10191 · 10199 · 10201 (T016) · 10203 (#979) · 10221 (#940 pass 1); CI/CD Pipeline green for `908c58c5`,
+  `dfc6e5c0`, `801ec1bb`, `fd1a8356` and (on re-run) `53c5eb84`; SonarCloud gate `OK` throughout.
 
 ## Phase 4 — Script preamble (issue #940)
 
@@ -185,7 +196,12 @@ T014), #939 (T015) and #937 pass 1 (T016: `sys.indexes` shape, `OBJECT_NAME`/`CO
 ## Phase 7 — Close-out (epic #943)
 
 - [ ] T031 Docs: `docs/manual/query.md` dialect section (hint allow-lists, index vocabulary mapping, function table),
-  `tests/Probes/Tsql/README.md`, `docs/FEATURE_MATRIX.md` row for T-SQL parity.
+  `tests/Probes/Tsql/README.md`, `docs/FEATURE_MATRIX.md` row for T-SQL parity. **Partly done 2026-12-26:** the `TSql`
+  clause of the dialect table in `docs/manual/query.md` §6.5 now carries the index vocabulary mapping (`sys.indexes`
+  `index_id` 1/2../0, `type_desc`, `is_primary_key`, `is_unique_constraint`, `sys.index_columns`, `sys.key_constraints`,
+  `sp_helpindex`, `OBJECT_NAME`/`COL_NAME`), the `CREATE INDEX` option allow-list / `ALTER INDEX` no-ops, the `SET`
+  preamble matrix and `USE`, and the refusal matrix; `tests/Probes/Tsql/README.md` exists (T009). Still open: the hint
+  allow-lists (#938), the function table (#942) and the `docs/FEATURE_MATRIX.md` row.
 - [ ] T032 Measure SC-1..SC-6: corpus count per file, layout coverage, catalog columns present, suites green
   (`SqliteSyntaxOracleTests`, `PostgresDifferentialProbeTests`, allocation canaries, reopen round-trip matrix), Sonar
   gate `OK`; write the numbers into this file.
