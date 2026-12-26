@@ -35,6 +35,17 @@
       "tests\\SharpCoreDB.Functional.Linq2DB.Tests\\SharpCoreDB.Functional.Linq2DB.Tests.csproj",
       "tests\\SharpCoreDB.Server.IntegrationTests\\SharpCoreDB.Server.IntegrationTests.csproj",
       "tests\\SharpCoreDB.Provider.Sync.Tests\\SharpCoreDB.Provider.Sync.Tests.csproj",
+      "tests\\SharpCoreDB.Analytics.Tests\\SharpCoreDB.Analytics.Tests.csproj",
+      "tests\\SharpCoreDB.CQRS.Tests\\SharpCoreDB.CQRS.Tests.csproj",
+      "tests\\SharpCoreDB.EventSourcing.Tests\\SharpCoreDB.EventSourcing.Tests.csproj",
+      "tests\\SharpCoreDB.Functional.Tests\\SharpCoreDB.Functional.Tests.csproj",
+      "tests\\SharpCoreDB.Functional.Dapper.Tests\\SharpCoreDB.Functional.Dapper.Tests.csproj",
+      "tests\\SharpCoreDB.Functional.EntityFrameworkCore.Tests\\SharpCoreDB.Functional.EntityFrameworkCore.Tests.csproj",
+      "tests\\SharpCoreDB.Graph.Advanced.Tests\\SharpCoreDB.Graph.Advanced.Tests.csproj",
+      "tests\\SharpCoreDB.HybridSearch.Tests\\SharpCoreDB.HybridSearch.Tests.csproj",
+      "tests\\SharpCoreDB.Identity.Tests\\SharpCoreDB.Identity.Tests.csproj",
+      "tests\\SharpCoreDB.Projections.Tests\\SharpCoreDB.Projections.Tests.csproj",
+      "tests\\SharpCoreDB.Search.Tests\\SharpCoreDB.Search.Tests.csproj",
 
       "tools\\SharpCoreDB.Demo\\SharpCoreDB.Demo.csproj"
     ]

@@ -18,8 +18,9 @@ using Xunit;
 /// Verifies that registry flushes are batched to reduce I/O operations.
 /// Target: Reduce flushes from 500 to &lt;10 for batch updates.
 /// </summary>
+// Issue #984 (outside review §3.1): correctness tests of the batched registry flush — the class-level Performance
+// trait kept them out of the gate. The collection stays; the trait goes.
 [Collection("PerformanceTests")]
-[Trait("Category", "Performance")]
 public class BlockRegistryBatchingTests : IDisposable
 {
     private readonly string _testDbPath;
