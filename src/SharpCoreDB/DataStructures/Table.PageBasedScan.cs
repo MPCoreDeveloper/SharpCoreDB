@@ -7,6 +7,7 @@ namespace SharpCoreDB.DataStructures;
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using SharpCoreDB.Services;
 using SharpCoreDB.Storage.Hybrid;
 
@@ -40,70 +41,58 @@ public partial class Table
             return results;
         }
         
-        try
-        {
-            // ✅ FIX: Use storage engine's GetAllRecords instead of creating new PageManager
-            // This avoids file lock conflicts since engine already has PageManager instance
-            var engine = GetOrCreateStorageEngine();
+        // ✅ FIX: Use storage engine's GetAllRecords instead of creating new PageManager
+        // This avoids file lock conflicts since engine already has PageManager instance
+        var engine = GetOrCreateStorageEngine();
 #if DEBUG
-            Console.WriteLine($"[ScanPageBasedTable] Got storage engine: {engine.GetType().Name}");
+        Console.WriteLine($"[ScanPageBasedTable] Got storage engine: {engine.GetType().Name}");
 #endif
-            
-            // Iterate all records using the engine
-            int recordCount = 0;
-            int deserializeFailureCount = 0; // NOSONAR:S1481 - counter is used in #if DEBUG diagnostics only.
-            foreach (var (_, data) in engine.GetAllRecords(Name))
+
+        // Iterate all records using the engine
+        int recordCount = 0;
+        foreach (var (_, data) in engine.GetAllRecords(Name))
+        {
+            recordCount++;
+#if DEBUG
+            if (recordCount <= 3)
             {
-                recordCount++;
-#if DEBUG
-                if (recordCount <= 3)
-                {
-                    Console.WriteLine($"[ScanPageBasedTable] Found record #{recordCount}, data length: {data.Length}");
-                }
-#endif
-                
-                try
-                {
-                    // Deserialize to row
-                    var row = DeserializeRowFromSpan(data);
-                    if (row == null)
-                    {
-#if DEBUG
-                        deserializeFailureCount++;
-                        Console.WriteLine($"[ScanPageBasedTable] ❌ Record #{recordCount} failed to deserialize");
-#endif
-                        continue;
-                    }
-                    
-                    // Apply WHERE filter if specified
-                    if (string.IsNullOrEmpty(where) || EvaluateWhere(row, where))
-                    {
-                        results.Add(row);
-                    }
-                }
-                catch
-                {
-                    // Exception during record processing - skip this record and continue
-                    // This handles malformed or corrupt records gracefully
-#if DEBUG
-                    Console.WriteLine($"[ScanPageBasedTable] Exception deserializing record #{recordCount}");
-#endif
-                }
+                Console.WriteLine($"[ScanPageBasedTable] Found record #{recordCount}, data length: {data.Length}");
             }
-            
-#if DEBUG
-            Console.WriteLine($"[ScanPageBasedTable] ✅ Total records found: {recordCount}, deserialization failures: {deserializeFailureCount}, after filtering: {results.Count}");
 #endif
+
+            // Issue #981: a record that cannot be decoded fails the statement. Skipping it — or returning the rows
+            // read so far — answered a read over a damaged file with a shorter row set and no error, the one place
+            // where a detected fault became a wrong answer instead of an error. A page whose bytes no longer match
+            // its checksum is refused the same way (ScdbCorruptionException on the single-file layout).
+            Dictionary<string, object>? row;
+            try
+            {
+                row = DeserializeRowFromSpan(data);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw new InvalidDataException(
+                    $"Record #{recordCount} of table '{Name}' could not be decoded ({ex.Message}). The statement fails instead of returning a partial result (issue #981).",
+                    ex);
+            }
+
+            if (row == null)
+            {
+                throw new InvalidDataException(
+                    $"Record #{recordCount} of table '{Name}' could not be decoded ({data?.Length ?? 0} bytes). The statement fails instead of returning a partial result (issue #981).");
+            }
+
+            // Apply WHERE filter if specified
+            if (string.IsNullOrEmpty(where) || EvaluateWhere(row, where))
+            {
+                results.Add(row);
+            }
         }
-        catch
-        {
-            // Exception during scan initialization - return empty results
-            // The WHERE clause evaluation or engine access may have failed
+
 #if DEBUG
-            Console.WriteLine($"[ScanPageBasedTable] Exception during scan");
+        Console.WriteLine($"[ScanPageBasedTable] ✅ Total records found: {recordCount}, after filtering: {results.Count}");
 #endif
-        }
-        
+
         return results;
     }
     

@@ -18,6 +18,12 @@ using System.IO;
 public partial class Table
 {
     /// <summary>
+    /// Test seam (issue #981): the storage engine this table reads through, so a test can write one raw record the
+    /// schema cannot decode and prove the scan fails the statement instead of returning a shorter row set.
+    /// </summary>
+    internal IStorageEngine EngineForTests => GetOrCreateStorageEngine();
+
+    /// <summary>
     /// Gets or creates the storage engine for this table based on StorageMode.
     /// Thread-safe lazy initialization with double-checked locking.
     /// </summary>

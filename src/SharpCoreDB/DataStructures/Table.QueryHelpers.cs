@@ -338,6 +338,12 @@ public partial class Table
     }
 
     /// <summary>
+    /// Test seam (issue #981): replaces the comparer <see cref="ApplyOrdering"/> sorts with, so a test can make a
+    /// comparison throw and prove the statement fails instead of returning the rows in insertion order.
+    /// </summary>
+    internal static IComparer<object?>? OrderingComparerOverride { get; set; }
+
+    /// <summary>
     /// Applies ORDER BY to a list of rows.
     /// </summary>
     private static List<Dictionary<string, object>> ApplyOrdering(
@@ -348,19 +354,23 @@ public partial class Table
         if (string.IsNullOrEmpty(orderBy) || results.Count == 0)
             return results;
 
+        // Issue #981: a sort that throws fails the statement. The catch that returned `results` answered a failed
+        // ORDER BY with the rows in insertion order — a wrong order, not an error.
+        // Sort using LINQ with custom comparer (cast to IComparer<object?> for nullability)
+        var comparer = OrderingComparerOverride ?? (IComparer<object?>)Comparer<object>.Default;
+        var sorted = asc
+            ? results.OrderBy(r => r.TryGetValue(orderBy, out var val) ? val : null, comparer)
+            : results.OrderByDescending(r => r.TryGetValue(orderBy, out var val) ? val : null, comparer);
+
         try
         {
-            // Sort using LINQ with custom comparer (cast to IComparer<object?> for nullability)
-            var sorted = asc
-                ? results.OrderBy(r => r.TryGetValue(orderBy, out var val) ? val : null, (IComparer<object?>)Comparer<object>.Default)
-                : results.OrderByDescending(r => r.TryGetValue(orderBy, out var val) ? val : null, (IComparer<object?>)Comparer<object>.Default);
-
             return sorted.ToList();
         }
-        catch
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // If sorting fails, return unsorted
-            return results;
+            throw new InvalidOperationException(
+                $"ORDER BY {orderBy} could not sort the rows: {ex.Message} The statement fails instead of returning rows in an unrelated order (issue #981).",
+                ex);
         }
     }
 }
