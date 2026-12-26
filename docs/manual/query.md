@@ -142,6 +142,18 @@ FORCE ORDER | KEEP PLAN)`. `WITH (INDEX(ix))` must name indexes the table has; t
 Refused by name — the engine takes no row, page or table locks: `UPDLOCK`, `XLOCK`, `HOLDLOCK`, `TABLOCK`, `TABLOCKX`,
 `PAGLOCK`, `SERIALIZABLE`, `READPAST`, `FORCESEEK`, `FORCESCAN`, `NOEXPAND`, and any unknown hint or query option.
 
+**T-SQL scalar functions (issue #942).** Under `TSql` these answer as SQL Server 2022 does — the values are pinned
+by `tests/Probes/Tsql/04-functions.json`, whose expectations were read from a live SQL Server run:
+
+| Group | Functions |
+|---|---|
+| String | `LEN` (trailing blanks excluded — `LEN('abc  ')` is 3), `CHARINDEX` (1-based, 0 when absent, optional start), `PATINDEX` (SQL Server's anchored pattern: `'%b%'` → 2, `'%b'` → 0 on `'abc'`), `STUFF`, `REPLICATE`, `SPACE`, `LEFT`, `RIGHT`, `DATALENGTH`, `QUOTENAME` |
+| Date/time | `DATEPART` (`year`, `quarter`, `month`, `dayofyear`, `day`, `week`, `weekday` — DATEFIRST 7, `hour`, `minute`, `second`, `millisecond`), `DATENAME`, `DATEFROMPARTS`, `DATETIMEFROMPARTS`, `EOMONTH`, `ISDATE`, `DATEADD`, `DATEDIFF` |
+| Conversion | `CONVERT(type, value)`; `CONVERT(type, value, style)` with styles `120`, `126`, `112`, `23`, `101` (an unknown style is refused by name, a text source passes through as on SQL Server); `TRY_CAST(expr AS type)` and `TRY_CONVERT(type, expr)` answer NULL where the plain cast fails |
+| Session / system | `ISNULL`, `GETDATE`, `GETUTCDATE`, `SYSDATETIME`, `SCOPE_IDENTITY`, `OBJECT_ID`/`OBJECT_NAME`/`COL_NAME`, `DB_NAME`/`SCHEMA_NAME`/`TYPE_NAME`, `@@IDENTITY`, `@@ROWCOUNT`, `@@TRANCOUNT`, `@@ERROR`, `@@VERSION`, `@@SERVERNAME`, `@@SPID` |
+
+`BEGIN TRAN` / `COMMIT TRAN` / `ROLLBACK TRAN` are the same statements as their `TRANSACTION` spellings.
+
 **Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`
 works on directory and single-file storage: a `(columns)` target filters which key conflicts react, DO UPDATE evaluates
 `excluded.*`, existing/qualified columns, literals and scalar expressions, an optional WHERE can skip the update, and

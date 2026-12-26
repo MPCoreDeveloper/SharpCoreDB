@@ -123,6 +123,19 @@
 | Removed hot-path debug I/O | No stray `D:\*.log` writes on SELECT/execute/transaction/INSERT |
 | Native AOT readiness | AOT-safe `TypeConverter`, `Option<T>` reader, source-gen DTOs/JSON (`tools/SharpCoreDB.AotSmoke`) |
 
+## T-SQL dialect profile (spec 013, `SqlDialectKind.TSql`)
+
+| Capability | Detail |
+|------------|--------|
+| Index DDL | `CREATE [UNIQUE] [NON]CLUSTERED INDEX … INCLUDE (…) WITH (…) ON [filegroup]`, `DROP INDEX … ON t`, `ALTER INDEX … REBUILD/REORGANIZE` (no-ops), filtered indexes refused by name, `CREATE CLUSTERED INDEX` refused (the primary key is the one ordered index) |
+| Index catalogue | `sys.indexes` in SQL Server's vocabulary (`index_id` 1 clustered key, 2.. nonclustered, 0 heap), `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `OBJECT_NAME`/`COL_NAME`, `EXEC sp_helpindex 't'` |
+| Constraint DDL | `PRIMARY KEY [NON]CLUSTERED`, `UNIQUE [NON]CLUSTERED`, per-column `ASC`/`DESC`, declared `CONSTRAINT [name]`, trailing `WITH (…) ON [PRIMARY]` through the `CREATE INDEX` option allow-list |
+| Script preamble | `SET NOCOUNT`/`ANSI_NULLS`/`QUOTED_IDENTIFIER`/`ANSI_PADDING`/`ANSI_WARNINGS`/`ARITHABORT`/`CONCAT_NULL_YIELDS_NULL`/`NUMERIC_ROUNDABORT`/`XACT_ABORT`/`STATISTICS IO|TIME`/`DATEFORMAT ymd` (the `OFF` spellings that would change an answer are refused), `USE [db]`, `SET IDENTITY_INSERT t ON|OFF` honoured per session (Msg 544/8101/8107 wording), `GO` batches, `BEGIN`/`COMMIT`/`ROLLBACK TRAN` |
+| Query syntax | `TOP n`, `TOP (n)`, `TOP n PERCENT` (ceiling of percent × rows), `TOP n WITH TIES`, `TOP` in a subquery, `UPDATE`/`DELETE TOP (n)`, `SELECT … INTO` (CTAS; `INTO #temp` refused), `CROSS`/`OUTER APPLY`, `N'…'`, `OUTPUT INSERTED/DELETED`, `OFFSET … FETCH` |
+| Hints | `WITH (NOLOCK)` and the legacy `(NOLOCK)` as no-ops; `UPDLOCK`/`XLOCK`/`HOLDLOCK`/`TABLOCK`/`TABLOCKX`/`PAGLOCK`/`SERIALIZABLE`/`READPAST`/`FORCESEEK`/`FORCESCAN`/`NOEXPAND` refused by name; `WITH (INDEX(ix))` validated; `OPTION (RECOMPILE | MAXDOP n | OPTIMIZE FOR (…) | HASH JOIN | … )` allow-list |
+| Scalar functions | `LEN` (trailing blanks), `CHARINDEX`, `PATINDEX`, `STUFF`, `REPLICATE`, `SPACE`, `LEFT`/`RIGHT`, `DATALENGTH`, `QUOTENAME`, `ISNULL`, `CONVERT` + styles `120`/`126`/`112`/`23`/`101`, `TRY_CAST`/`TRY_CONVERT`, `DATEPART`/`DATENAME`, `DATEFROMPARTS`/`DATETIMEFROMPARTS`, `EOMONTH`, `ISDATE`, `DATEADD`/`DATEDIFF`, `GETDATE`, `SCOPE_IDENTITY`, `@@TRANCOUNT`/`@@ERROR`/`@@VERSION`/`@@SERVERNAME`/`@@SPID`/`@@IDENTITY`/`@@ROWCOUNT` |
+| Differential probe | 90 cases in `tests/Probes/Tsql/` (indexes, DDL, query syntax, functions, error wording), every expectation read from a live SQL Server 2022 run; `TsqlDifferentialProbeTests` asserts them on directory and single-file, `scripts/run-tsql-probe.ps1` re-runs the corpus against a disposable SQL Server 2022 container |
+
 ## Core platform
 
 | Package | Purpose | Key capabilities in v2.0 |
