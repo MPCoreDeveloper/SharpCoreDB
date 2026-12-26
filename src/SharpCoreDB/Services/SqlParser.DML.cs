@@ -2051,6 +2051,10 @@ public partial class SqlParser
 
         string? whereStr = ExtractWhereClause(parts, whereIdx);
 
+        // Issue #977 (outside review E.4): a predicate that stops in the middle (`WHERE n > 15 OR`, `WHERE (n > 15`)
+        // is SQLite's "incomplete input" error, not a filter to run as far as it can be read.
+        SqlPredicateSyntax.ThrowIfIncomplete(whereStr);
+
         string? orderBy = null;
         bool asc = true;
         if (orderIdx > 0 && parts.Length > orderIdx + 2 && parts[orderIdx + 1].Equals(SqlConstants.BY, StringComparison.OrdinalIgnoreCase))
@@ -3058,6 +3062,7 @@ public partial class SqlParser
             throw new InvalidOperationException(SqlErrors.NoSuchTable(tableName));
 
         string? whereStr = ExtractWhereClause(parts, IndexOfKeyword(parts, SqlConstants.WHERE));
+        SqlPredicateSyntax.ThrowIfIncomplete(whereStr);   // issue #977: a predicate cut off mid-way is "incomplete input"
 
         // ✅ FIX: Pass WHERE clause to table.Select() so EvaluateCondition() can handle IN operator correctly
         var allRows = this.tables[tableName].Select(whereStr, orderBy: null, asc: true, noEncrypt: false);
@@ -4940,6 +4945,7 @@ public partial class SqlParser
 
         // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
         whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
+        SqlPredicateSyntax.ThrowIfIncomplete(whereClause);   // issue #977: a predicate cut off mid-way is "incomplete input"
         ThrowIfRowIdUpdateConflicts(tableName, table, setList, whereClause);
 
         // Bracket-aware split: `SET embedding = [0.5, 0.25]` is one assignment, not two
@@ -5127,6 +5133,7 @@ public partial class SqlParser
 
         // A double-quoted name that is not a column is SQLite's string literal (SqlParser.DoubleQuotedNames).
         whereClause = QuoteWhereStringLiterals(whereClause, tableName, table);
+        SqlPredicateSyntax.ThrowIfIncomplete(whereClause);   // issue #977: a predicate cut off mid-way is "incomplete input"
 
         // Issue #8: single-pass delete — DeleteAffectedRows deletes AND returns the affected rows,
         // so RETURNING + affected-count no longer need a separate full Select pass (the old code
@@ -5230,6 +5237,7 @@ public partial class SqlParser
 
         var table = tables[tableName];
         var where = string.IsNullOrWhiteSpace(whereClause) ? null : whereClause;
+        SqlPredicateSyntax.ThrowIfIncomplete(where);   // issue #977: a predicate cut off mid-way is "incomplete input"
         // A hidden column the statement names outside this select list (`WHERE rowid = (SELECT max(rowid) …)`) is read too.
         var allRows = _readsHiddenColumns
             ? SelectWithHiddenColumns(table, where, orderBy: null, asc: true, noEncrypt: false)

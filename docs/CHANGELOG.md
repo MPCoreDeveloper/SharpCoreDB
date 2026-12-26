@@ -281,6 +281,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
   TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
   `Update|Delete` 665/665.
+- **A statement that stops in the middle is refused instead of half-executed (issue #977, outside review E.4).**
+  `DELETE FROM t WHERE n > 15 AND` was accepted on both layouts and answered two different things — the directory layout
+  deleted rows 2 and 3, a single file deleted nothing — where SQLite reports `incomplete input` and touches no row: the
+  token evaluators split the predicate on `AND`/`OR` into an empty operand, which read as "match everything" in one and
+  "match nothing" in the other. The predicate is now syntax-checked before any statement runs
+  (`SqlPredicateSyntax.ThrowIfIncomplete`, called from the `DELETE`, `UPDATE`, `SELECT`, `COUNT(*)` and aggregate paths):
+  unbalanced parentheses (`WHERE (n > 15`, `WHERE n IN (15,`, an unclosed quote) and a trailing operator or keyword
+  (`AND`, `OR`, `NOT`, `LIKE`, `IN`, `IS`, `BETWEEN`, `=`, `>`, `<`, `+`, `-`, `,`, …; a trailing dot on a number stays
+  SQLite's own `1.` literal) raise `incomplete input: … (position N)` on both layouts and change no row. Pinned by
+  `DanglingPredicateSyntaxTests` (7 cases × both layouts: dangling `AND` in `DELETE` and `UPDATE`, dangling `OR` in
+  `SELECT`, unbalanced parenthesis, dangling operator, `IN (15,`, and a complete `AND` predicate that still runs);
+  **red proof 12 of 14 failed before the fix, 14/14 green after**; canaries `SqliteSyntaxOracleTests|SqlWhere|
+  ParserAudit|Case` 387/387.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no
