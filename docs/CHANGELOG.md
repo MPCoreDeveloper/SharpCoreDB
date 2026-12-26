@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL table and query hints: `WITH (NOLOCK)`, `FROM t (NOLOCK)`, `WITH (INDEX(ix))` and `OPTION ( … )`
+  (spec 013 FR-7, issue #938).** `Services/TsqlTableHints.cs` validates every hint and strips it before the statement
+  reaches the evaluator, so a hint never changes a result row. Honest no-ops — the engine takes no row locks, so a
+  weaker isolation guarantee costs nothing: `NOLOCK`, `READUNCOMMITTED`, `READCOMMITTED`, `ROWLOCK`, `NOWAIT`, the
+  legacy `FROM t (NOLOCK)` spelling (only when the parenthesis holds nothing but hint words and follows a table
+  reference, so an `IN ( … )` list is never touched), and the query hints `RECOMPILE`, `MAXDOP n`, `OPTIMIZE FOR (…)`,
+  `OPTIMIZE FOR UNKNOWN`, `HASH JOIN`, `LOOP JOIN`, `MERGE JOIN`, `FORCE ORDER`, `KEEP PLAN`. Refused **by name** —
+  each one promises a lock or an access path the engine cannot give: `UPDLOCK`, `XLOCK`, `HOLDLOCK`, `TABLOCK`,
+  `TABLOCKX`, `PAGLOCK`, `SERIALIZABLE`, `READPAST`, `FORCESEEK`, `FORCESCAN`, `NOEXPAND`, plus any unknown hint
+  (`Table hint 'BOGUS' is not supported under the T-SQL profile: the engine takes no row, page or table locks.`) and
+  any unknown query option (`Query hint 'BOGUS' is not supported under the T-SQL profile.`). `WITH (INDEX(ix))` is
+  checked against the table's declared indexes and refused in SQL Server's wording when one does not exist
+  (`Index 'nope' on table 'Orders' (specified in the FROM clause) does not exist.`); once it does, the hint is
+  advisory. Quoted text and bracketed names are never touched, so `'WITH (NOLOCK)'` survives as data. Pinned by the
+  new `TsqlTableHintTests` (11 cases, both layouts); **red proof 8/11 failed before, 11/11 green after**.
 - **`TOP` is rewritten at the token level, so a subquery keeps its own limit (spec 013 FR-9, issue #941, slice 5 —
   closes T023).** The one statement-anchored `TsqlTopPattern` regex is gone; `TsqlQuerySyntax.RewriteTop` walks the
   statement (quotes, bracketed names and nesting all respected) and rewrites every `SELECT … TOP` in place at the end
