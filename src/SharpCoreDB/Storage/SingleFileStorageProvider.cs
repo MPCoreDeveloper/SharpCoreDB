@@ -2532,6 +2532,21 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         _undoLog?.Clear();
     }
 
+    /// <summary>
+    /// Puts the rolled-back state on disk before the undo log is dropped (issue #970): the writes the rollback queued
+    /// (the restored rows) are drained, the block registry that describes them is persisted and the file is handed to
+    /// the OS. Without it a <c>ROLLBACK</c> returned while the restore was still in the write-behind queue — and the
+    /// next open, after a kill or after a connection closed inside the next transaction, found data pages and a
+    /// registry that never belonged to one state ("Checksum mismatch for block 'table:t:data'", outside review E.11).
+    /// A process kill is what this has to survive, so the OS handoff of <see cref="FlushInternalAsync"/> is enough; the
+    /// undo log's own promise stops at a power loss too.
+    /// </summary>
+    internal void FlushRolledBackState()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        FlushInternalAsync(CancellationToken.None, flushToDisk: false).GetAwaiter().GetResult();
+    }
+
     /// <inheritdoc/>
     public async Task CommitTransactionAsync(CancellationToken cancellationToken = default)
     {
@@ -2559,7 +2574,19 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     }
 
     /// <inheritdoc/>
-    public void RollbackTransaction()
+    public void RollbackTransaction() => RollbackTransactionCore(keepUndoCapture: false);
+
+    /// <summary>
+    /// Ends the transaction on the WAL but leaves the undo log capturing (issue #970). The callers that write the
+    /// restored state right after the rollback (the database's <c>CancelBatchUpdate</c>, the failed-commit path, a
+    /// connection closed inside a transaction) and then clear the log or leave it for the next open need every page of
+    /// that window in the log: with capture stopped, a kill or a close before the clear left pre-images of the data
+    /// pages beside a registry the restore had already rewritten, and the next open reported
+    /// <c>Checksum mismatch for block 'table:t:data'</c> (outside review E.11).
+    /// </summary>
+    internal void RollbackTransactionKeepingUndoCapture() => RollbackTransactionCore(keepUndoCapture: true);
+
+    private void RollbackTransactionCore(bool keepUndoCapture)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -2573,10 +2600,14 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _walManager.RollbackTransaction();
             _isInTransaction = false;
 
-            // Capture stops with the transaction; the entries stay until the rollback has put its restored state on disk
-            // (DiscardTransactionUndoImage), because until then they are the only thing that can undo the pages the
-            // transaction wrote.
-            _undoLog?.StopCapture();
+            // Capture stops with the transaction — unless the caller still has to write (and flush) the restored state:
+            // pages written after the capture stopped cannot be undone by the log's pre-images, which is what made the
+            // next open see a registry and data pages that never belonged to one state (issue #970). Those callers drop
+            // the log with DiscardTransactionUndoImage once the restored state is on disk.
+            if (!keepUndoCapture)
+            {
+                _undoLog?.StopCapture();
+            }
         }
     }
 
@@ -2635,7 +2666,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             if (_isInTransaction)
             {
-                RollbackTransaction();
+                // Issue #970: the forced flush below writes this unfinished transaction's pages (data, registry,
+                // header). The undo log has to capture them, or the next open restores the data pages from its
+                // pre-images and keeps the registry of the transaction — the checksum mismatch of the outside review
+                // (E.11, "connection closed inside the next transaction"). The log is left behind on purpose here.
+                RollbackTransactionKeepingUndoCapture();
             }
 
             // Cancel the write worker FIRST to prevent tight-loop spinning.

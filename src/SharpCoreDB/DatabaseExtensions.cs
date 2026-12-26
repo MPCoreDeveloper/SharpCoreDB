@@ -957,19 +957,27 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: ERROR during commit, rolling back\n");
 
-                // Rollback all tables
-                foreach (var table in _tables.Values)
+                // Rollback all tables. Issue #969: a table that is not in the transaction is skipped — a throw here
+                // stopped the loop before the storage rollback and left the connection inside the transaction, so
+                // later writes reported success and were gone after the reopen.
+                try
                 {
-                    if (table is SingleFileTable sft)
+                    foreach (var table in _tables.Values)
                     {
-                        sft.RollbackTransaction();
+                        if (table is SingleFileTable sft && sft.IsInTransaction)
+                        {
+                            sft.RollbackTransaction();
+                        }
                     }
+
+                    RollbackStorageTransaction();
+                    PersistRollbackAfterFailedCommit();
+                }
+                finally
+                {
+                    _isBatchUpdateActive = false;
                 }
 
-                _storageProvider.RollbackTransaction();
-                PersistRollbackAfterFailedCommit();
-
-                _isBatchUpdateActive = false;
                 throw;
             }
         }
@@ -989,7 +997,30 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
-        (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
+        if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+        {
+            // Issue #970: the restored rows reach the disk (drained, registry persisted, file handed to the OS) before
+            // the undo log goes — a kill before this line must find a file the next open can read.
+            singleFileProvider.FlushRolledBackState();
+            singleFileProvider.DiscardTransactionUndoImage();
+        }
+    }
+
+    /// <summary>
+    /// Rolls the storage transaction back. On the single-file layout the undo log keeps capturing, because the caller
+    /// writes (and flushes) the restored state right after this call and only then drops the log (issue #970): a kill
+    /// in that window must still be undoable from the log's pre-images.
+    /// </summary>
+    private void RollbackStorageTransaction()
+    {
+        if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+        {
+            singleFileProvider.RollbackTransactionKeepingUndoCapture();
+        }
+        else
+        {
+            _storageProvider.RollbackTransaction();
+        }
     }
 
     public void CancelBatchUpdate()
@@ -1003,34 +1034,53 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back transaction\n");
 
-            // ✅ CRITICAL FIX: Rollback all tables BEFORE rolling back storage transaction
-            // This restores the cache to pre-transaction state
-            foreach (var table in _tables.Values)
+            try
             {
-                if (table is SingleFileTable sft)
+                // ✅ CRITICAL FIX: Rollback all tables BEFORE rolling back storage transaction
+                // This restores the cache to pre-transaction state. Issue #969: a table that is not in the
+                // transaction is skipped — a throw from one table stopped the whole rollback and left the
+                // connection inside the transaction.
+                foreach (var table in _tables.Values)
                 {
-                    WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back table {sft.Name}\n");
-                    sft.RollbackTransaction();
+                    if (table is SingleFileTable sft && sft.IsInTransaction)
+                    {
+                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back table {sft.Name}\n");
+                        sft.RollbackTransaction();
+                    }
+                }
+
+                RollbackStorageTransaction();
+
+                // The rollback above restored each table's in-memory cache; make the file match it, because a
+                // row inserted inside the transaction may already have reached the data block (issue #546).
+                foreach (var table in _tables.Values)
+                {
+                    if (table is SingleFileTable sft)
+                    {
+                        sft.PersistRestoredStateAfterRollback();
+                    }
+                }
+
+                if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+                {
+                    // Issue #970: ROLLBACK returns with the restored state on disk — the queued restore writes drained,
+                    // the registry persisted, the file handed to the OS. The review measured a file the next open could
+                    // not read (10 of 10) when the process died right here or the connection closed inside the next
+                    // transaction; both now find the restored state instead of a half-applied restore.
+                    singleFileProvider.FlushRolledBackState();
+
+                    // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no
+                    // longer an undo — drop it, or a later open would restore this pre-transaction state over later
+                    // commits.
+                    singleFileProvider.DiscardTransactionUndoImage();
                 }
             }
-
-            _storageProvider.RollbackTransaction();
-
-            // The rollback above restored each table's in-memory cache; make the file match it, because a
-            // row inserted inside the transaction may already have reached the data block (issue #546).
-            foreach (var table in _tables.Values)
+            finally
             {
-                if (table is SingleFileTable sft)
-                {
-                    sft.PersistRestoredStateAfterRollback();
-                }
+                // Issue #969: the connection is out of the transaction whatever happened above — a flag left up made
+                // the next BEGIN answer "Batch update is already active" while the old log was still in force.
+                _isBatchUpdateActive = false;
             }
-
-            // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no longer an
-            // undo — drop it, or a later open would restore this pre-transaction state over later commits.
-            (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
-
-            _isBatchUpdateActive = false;
         }
     }
 
@@ -2095,6 +2145,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.CreateSql = SqliteSchemaText.Normalize(sql);
         DeclaredConstraintNames.Capture(table);
         _tables[tableName] = table;
+
+        // Issue #969: a table created inside a transaction joins it. Without this it had no snapshot and its
+        // CommitTransaction/RollbackTransaction threw "Table u is not in a transaction" — which stopped the commit,
+        // left the storage transaction open, and made the later writes (which reported success) disappear on reopen.
+        if (_isBatchUpdateActive)
+        {
+            table.BeginTransaction();
+        }
 
         // Register table schema with the directory manager so it persists on disk
         var columnEntries = BuildColumnEntries(table);

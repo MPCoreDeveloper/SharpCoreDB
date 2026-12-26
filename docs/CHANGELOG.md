@@ -158,6 +158,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
+  E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
+  transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no
+  snapshot, its `CommitTransaction`/`RollbackTransaction` threw, the loop stopped, the storage transaction stayed open
+  and the writes that came after it — which reported success — were undone by the next open's replay of that still-open
+  transaction (`SELECT SUM(n) FROM t` read 10 instead of 27). The single-file `CREATE TABLE` path now calls
+  `BeginTransaction()` on the new table when a batch update is active, so it takes part in the commit/rollback like
+  every table that existed at `BEGIN`; the commit/rollback loops skip a table that is not in the transaction
+  (`SingleFileTable.IsInTransaction`) instead of throwing, and `_isBatchUpdateActive` is cleared in a `finally` so the
+  connection is out of the transaction whatever happens. Pinned by `CreateTableInTransactionTests` (4 cases: the
+  `ROLLBACK` and the `COMMIT` sequence on both layouts, with the reopen; the two single-file cases failed before with
+  the reviewer's own messages, the directory cases already passed).
+- **A single-file `ROLLBACK` leaves a file the next open can read (issue #970, outside review E.11).** The review
+  measured two sequences 10 of 10 times on 2.3.21: `BEGIN; UPDATE; ROLLBACK;` followed by a process kill, and
+  `BEGIN; UPDATE; ROLLBACK;` followed by a second transaction in which the connection is closed (no crash at all). The
+  next open failed with `Checksum mismatch for block 'table:t:data'`: `ROLLBACK` returned while the restored rows were
+  still in the write-behind queue, the undo log was dropped at that point, and the undo capture had stopped before the
+  restore wrote (and flushed) its data pages, the block registry and the header — so the log's pre-images and the file
+  on disk no longer described one state. `CancelBatchUpdate` (and the failed-commit path) now flush the restored state
+  to the OS through `SingleFileStorageProvider.FlushRolledBackState` **before** the undo log is discarded, and the undo
+  log keeps capturing every page written until it is cleared or a new transaction begins (`RollbackTransaction` keeps
+  stopping capture for the page-based adapter; the database paths call the new `RollbackTransactionKeepingUndoCapture`).
+  A connection closed inside a transaction leaves the log for the next open, and that replay now restores data pages
+  and registry as one consistent state. Pinned by `RollbackDurabilityTests` (2 cases, both red before the fix with the
+  reviewer's own message: the kill case by copying the files at the moment the rollback returned, and the
+  closed-inside-the-next-transaction case).
 - **A filtered index (`CREATE [UNIQUE] INDEX … WHERE <pred>`) is refused instead of being created unfiltered
   (issue #936).** `CreateIndexInclude` read `USING` and `INCLUDE` after the key column list and stopped at the first
   other token, so a `WHERE` clause was dropped in silence: `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT
