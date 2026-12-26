@@ -1,0 +1,94 @@
+# Tasks: EF Core 11 feature support for the SharpCoreDB provider (epic #951)
+
+**Feature**: `specs/014-efcore-11-features` | **Created**: 2026-12-26
+
+**Status**: planning only. Phase 1 (plan + issues) is done; Phases 2–8 are the implementation tasks, each owned by a
+GitHub issue and **not started** by this delivery.
+
+## Phase 1 — Plan and issues (done, no product code)
+
+- [x] T001 Read EF Core 11 "What's New" and "breaking changes" (both updated 2026-12-14) and record every item.
+- [x] T002 Read the provider sources (`SharpCoreDBServiceCollectionExtensions.cs`, `Query/*`, `Storage/*`, `Migrations/*`,
+  `Temporal/*`, `Infrastructure/SharpCoreDBModelCustomizer.cs`) and the engine capabilities the EF 11 SQL leans on
+  (FULL OUTER JOIN, window functions, NULLIF, OCTET_LENGTH, group_concat/STRING_AGG/LISTAGG, CREATE VECTOR INDEX,
+  temporal history) and the two engine gaps (SQL/JSON, full-text SQL).
+- [x] T003 Write `specs/014-efcore-11-features/spec.md`, `plan.md`, `tasks.md`, `contracts/efcore-11-matrix.md`,
+  `quickstart.md`, `checklists/requirements.md`.
+- [x] T004 Open the child issues (#944–#950) with context, proposal, acceptance and references, and the epic #951.
+
+## Phase 2 — Compatibility matrix and breaking changes (issue #944, do first)
+
+- [ ] T005 Build `tests/SharpCoreDB.EntityFrameworkCore.Tests/EfCore11CompatibilityTests.cs` with one test per `free`
+  matrix row, asserting rows and `ToQueryString()` on directory and single-file.
+- [ ] T006 Pin the LINQ rows: split-query join pruning + `ORDER BY` key removal; `GroupBy` top-row and reference-nav
+  aggregate; single-result subquery reuse (`ROW_NUMBER`); `List.Exists`; `MaxBy`/`MinBy`; `NULLIF`; no-op `CAST`
+  stripping; `Queryable.FullJoin` (`FULL JOIN`); `byte[].Any()`.
+- [ ] T007 Pin the context rows: `ChangeTracker.GetEntriesForState`, `RemoveDbContext`, `AddPooledDbContextFactory`
+  overload, `EF1004` analyzer note.
+- [ ] T008 Audit and pin the seven breaking changes (no-migrations throw, migration class naming, `Property` vs
+  primitive collections, split-query concurrency throw, owned-instance reuse throw, owned JSON collection warning,
+  old-snapshot warning); note the `Microsoft.EntityFrameworkCore.Design` transitive reference guidance in the provider
+  README.
+- [ ] T009 Move any row that fails to its child issue with the failing test; update `contracts/efcore-11-matrix.md`
+  statuses; red proof where a fix was needed; `docs/CHANGELOG.md` entry.
+
+## Phase 3 — Complex types mapped to columns (issue #945)
+
+- [ ] T010 [US2] A `[ComplexType]` model round-trips on both layouts (insert, read, update, `AsNoTracking` projection of
+  nested members, nested `ExecuteUpdate`).
+- [ ] T011 [US2] `HasKey` on a complex-type property and `HasIndex(c => c.Address.PostalCode)` produce the flattened
+  columns and DDL; a query filtering on `Address.PostalCode` uses the index after reopen.
+- [ ] T012 [US2] Migration from an empty database to that model runs; generated SQL asserted; JSON-mapped complex type
+  fails with the named message (`blocked: engine SQL/JSON`).
+- [ ] T013 [US2] Cover the EF 11 bug-fix scenarios (nested comparison, null complex `ReloadAsync`, TPT, TPH JSON note);
+  red proof, EF suite green, `docs/CHANGELOG.md`.
+
+## Phase 4 — Vector support (issue #946)
+
+- [ ] T014 [US3] Vector CLR shape -> engine `VECTOR` column mapping with round-trip (confirm the engine storage path
+  first); `HasVectorIndex(p => p.Embedding, algorithm)` -> `CREATE VECTOR INDEX … HNSW|FLAT|DISKANN` in migrations and
+  `EnsureCreated`; `information_schema.indexes` reports it.
+- [ ] T015 [US3] `EF.Functions.VectorDistance(metric, a, b)` -> `vec_distance_*`; `VectorSearch(prop, query, k)` and
+  `.WithApproximate()` -> `ORDER BY vec_distance_*(…) LIMIT k`, same ordering as the hand-written engine query.
+- [ ] T016 [US3] `IsAutoLoaded = false` default: vector column omitted from the entity SELECT, loaded on explicit
+  projection, usable in `WHERE`/`ORDER BY`; `ToQueryString()` asserted; experimental diagnostic on the new APIs.
+- [ ] T017 [US3] Red proof, EF suite green, `docs/CHANGELOG.md`; hybrid search stays blocked in the matrix.
+
+## Phase 5 — Temporal CLR period properties and `IsHidden` (issue #947)
+
+- [ ] T018 [US4] EF 11-shaped temporal builder (`IsTemporal(t => t.HasPeriodStart(e => e.PeriodStart))` /
+  `HasPeriodEnd`) writing the existing annotations; existing `PropertyBuilder.HasPeriodStart()` chain keeps working.
+- [ ] T019 [US4] Mapped period properties: `ValueGenerated.OnAddOrUpdate`, excluded from INSERT/UPDATE, usable in LINQ
+  incl. `TemporalAll()`/`TemporalAsOf()`; `IsHidden(false)` includes them in the entity SELECT (default hidden).
+- [ ] T020 [US4] Red proof, `TemporalPeriodMappingTests` green, both layouts + reopen, `docs/CHANGELOG.md`.
+
+## Phase 6 — Ordered string aggregation (issue #949)
+
+- [ ] T021 [US5] Verify the engine's `LISTAGG … WITHIN GROUP (ORDER BY …)` on both layouts; record what it cannot express.
+- [ ] T022 [US5] Provider translator for `string.Join`/`string.Concat` over a grouping (ordered and unordered) ->
+  `LISTAGG … WITHIN GROUP` / `group_concat`; unsupported shapes fall back to client evaluation with a recorded reason.
+- [ ] T023 [US5] `ToQueryString()` + row equality against hand-written SQL; red proof, EF suite green,
+  `docs/CHANGELOG.md`.
+
+## Phase 7 — Type and member translation parity (issue #948)
+
+- [ ] T024 [US6] `Half` -> `REAL` and `UInt128` -> 39-digit zero-padded `TEXT` mappings + round-trip and ordering tests.
+- [ ] T025 [US6] `TimeOnly.Hour/Minute/Second` and `DateTimeOffset.DateTime/UtcDateTime/LocalDateTime/Offset.TotalMinutes`
+  translations; `Parse(string)` -> `CAST`; `ToOffset`, `new DateTimeOffset(...)`, `EF.Functions.DateTrunc`
+  (engine-backed or refused by name).
+- [ ] T026 [US6] `byte[].Any()` over a BLOB column; `ToQueryString()` assertions per translation; red proof, EF suite
+  green, `docs/CHANGELOG.md`.
+
+## Phase 8 — Migrations generator completeness (issue #950) and close-out
+
+- [ ] T027 [US7] Implement the missing operations: `AddPrimaryKey`/`DropPrimaryKey`, `AddForeignKeyConstraint`/
+  `DropForeignKeyConstraint`, `AddUniqueConstraint`/`DropUniqueConstraint`, `RenameColumn`, `RenameIndex`,
+  `EnsureSchema`, `UpdateData`, `SqlOperation` - SharpCoreDB-valid SQL, both layouts.
+- [ ] T028 [US7] EF 11-shaped migration (file-scoped namespace, class name with the migration ID) applied by `Migrate()`;
+  snapshot `LastMigrationId` round-trip; `ExcludeForeignKeyFromMigrations()`/`IsConstrained(false)` emit the index and no
+  FK constraint; no-migrations throw; old-snapshot warning.
+- [ ] T029 [US7] Tooling rows verified (`--add`, `--offline`, `--file`, `.config/dotnet-ef.json`, `-NoBuild`,
+  `--context '*'`); matrix updated; `docs/CHANGELOG.md`.
+- [ ] T030 [US1-US7] Close-out: update `contracts/efcore-11-matrix.md` with every pinned test, `docs/FEATURE_MATRIX.md`
+  EF row, measure SC-1..SC-7 (matrix coverage, EF suite count, SQL assertions, round-trips, suites green, Sonar gate).
+

@@ -1,0 +1,136 @@
+# Contract — EF Core 11 feature matrix for the SharpCoreDB provider (epic #951)
+
+One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking changes** (sources in §References of
+`../spec.md`). Status values:
+
+- **free** — EF-side; works if the engine runs the SQL EF 11 emits. Pinned by a test in
+  `EfCore11CompatibilityTests` (issue #944).
+- **provider** — needs provider work; the issue that owns it is named.
+- **blocked** — the engine cannot back it; the engine gap is named. Never emulated silently.
+- **n/a** — Azure Cosmos DB or SQL Server-only surface; not a SharpCoreDB target.
+
+## What's New in EF Core 11
+
+### Complex types
+
+| EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| Complex types and JSON columns on TPT/TPC inheritance | provider (columns) / blocked (JSON) | columns: EF flattens to `Details_BirthDate`; no complex-type coverage exists yet. JSON mapping: engine SQL/JSON absent | #945 |
+| Complex types in Azure Cosmos DB | n/a | Cosmos only | — |
+| Configuring complex type properties via lambda chaining (`Property(e => e.Details.Description)`) | free | EF-side model building | #944 |
+| Keys and indexes on complex type properties (`HasKey(c => c.CustomerId.Value)`, `HasIndex(c => c.Address.PostalCode)`, `HasIndex("Address.PostalCode")`) | provider | index/PK over flattened columns must create DDL and be usable | #945 |
+| Stabilization and bug fixes (nested comparison, nested `ExecuteUpdate` #37395, null complex `ReloadAsync` #37559, TPT #35392, TPH JSON #37404, projections #37551) | provider | exercise each fix against SharpCoreDB | #945 |
+
+### LINQ and SQL translation
+
+| EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| Better SQL for to-one joins (`AsSplitQuery` join pruning, redundant `ORDER BY` key removed) | free | emitted SQL changes; engine handles the shapes | #944 |
+| GroupBy enhancements (compose after `First`/`Single`/`Last`; aggregates over reference navigations via a join) | free | window functions + joins exist in the engine | #944 |
+| Reuse of single-result subqueries (`ROW_NUMBER` + `LEFT JOIN`) | free | window functions exist | #944 |
+| New collection predicate translations (`List.Exists`, `byte[].Any()` -> `length(x) > 0`) | free + provider for the length function | engine has `OCTET_LENGTH`/`length`; pin the translation | #944, #948 |
+| More compact SQL for null handling (`NULLIF`, null-propagation simplification) | free | `NULLIF` exists (`SqlParser.DML.cs:8954`) | #944 |
+| Support for the new .NET 11 `FullJoin` operator (`FULL JOIN`) | free | engine has `FULL OUTER JOIN` (`JoinExecutor.cs:34/132`); default relational generator emits the join text - pin it | #944 |
+| Stripping of no-op `CAST`s | free | EF post-processing; assert no `CAST` for an already-matching column | #944 |
+| `MaxBy` / `MinBy` | free | `ORDER BY … LIMIT 1` | #944 |
+| `EF.Functions.JsonPathExists()` | **blocked** | needs `JSON_PATH_EXISTS`/JSON path SQL; engine SQL/JSON not supported | — |
+
+### SQL Server provider features (mirrored or not)
+
+| EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| `VECTOR_SEARCH()` and vector indexes (`HasVectorIndex`, `VectorSearch`, `WithApproximate`) | provider | mirror the API shape on `CREATE VECTOR INDEX` + `ORDER BY vec_distance_* LIMIT k`; do not copy `VECTOR_SEARCH()` SQL | #946 |
+| Vector properties not loaded by default (`IsAutoLoaded = false`) | provider | same behaviour for the SharpCoreDB vector type | #946 |
+| Full-text search improvements (`HasFullTextIndex`, `ContainsTable`/`FreeTextTable`, hybrid search) | **blocked** | engine has no full-text SQL surface | — |
+| Contains operations using `JSON_CONTAINS` | **blocked** | engine SQL/JSON absent | — |
+| `EF.Functions.JsonContains()` (experimental `EF9106`) | **blocked** | engine SQL/JSON absent | — |
+| JSON indexes (`CREATE JSON INDEX ... FOR (...)`) | **blocked** | engine SQL/JSON absent | — |
+| Temporal period properties mapped to CLR properties (`IsTemporal(t => t.HasPeriodStart(e => e.PeriodStart))`) | provider | the #802 mapping is a `PropertyBuilder` chain; add the EF 11 shape beside it | #947 |
+| Visible temporal period columns (`TemporalPeriodPropertyBuilder.IsHidden(false)`) | provider | period columns are hidden; add `IsHidden` | #947 |
+| Translation of `Parse` methods (`int.Parse(code) > 5` -> `CAST`) | provider | no `Parse` translator; engine has `CAST` | #948 |
+| Additional `DateTimeOffset` and date/time translations (`DateTime`, `UtcDateTime`, `LocalDateTime`, `Offset.TotalMinutes`, `ToOffset`, `new DateTimeOffset(...)`, `EF.Functions.DateTrunc`) | provider | member/method translators over engine date functions; engine has no `DATETRUNC` (map or refuse by name) | #948 |
+| Other changes (compatibility level 160 default) | n/a | SQL Server only | — |
+
+### SQLite provider features (parity candidates)
+
+| EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| Ordering in string aggregation (`group_concat(x, sep ORDER BY y DESC)` from `string.Join`/`Concat`) | provider | no `string.Join`/`Concat` translator; engine has `LISTAGG … WITHIN GROUP`, no ordered `group_concat` | #949 |
+| `UInt128` support (zero-padded 39-digit `TEXT`) | provider | no mapping | #948 |
+| `Half` support (`REAL`) | provider | no mapping | #948 |
+| `TimeOnly` component translations (`Hour`/`Minute`/`Second` via `strftime`) | provider | no member translators | #948 |
+
+### Azure Cosmos DB provider (n/a for SharpCoreDB)
+
+Complex types as embedded JSON; indexes and indexing policy; transactional batches; bulk execution; session token
+management; modernized JSON serializer (`System.Text.Json`); consistent `undefined` projections; casts and conversions;
+retries on transient failures - all **n/a**.
+
+### Migrations
+
+| EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| Excluding foreign key constraints from migrations (`ExcludeForeignKeyFromMigrations()`) | provider | generator has no `AddForeignKeyConstraint` at all; EF 11 now suppresses the constraint while keeping the FK index | #950 |
+| Unconstrained relationships (`IsConstrained(false)`, navigation becomes a `LEFT JOIN`) | provider + free | model annotation + generator; the `LEFT JOIN` SQL is free | #950, #944 |
+| Latest migration ID recorded in model snapshot (`ModelSnapshot.LastMigrationId`) | audit | EF-side snapshot content; `Migrate()` must accept it and a merge conflict must surface in source control | #950 |
+| Create and apply migrations in one step (`dotnet ef database update --add`, PMC `-Add`) | tooling | no provider code expected; verify with the provider's design-time services | #950 |
+| File-scoped namespaces in generated migrations | provider (breaking) | EF 11 emits file-scoped namespaces and class names with the migration ID (`_20261118152232_AddBlog`, CA1707-sensitive); the generator must accept those migrations | #950 |
+| Warning for snapshots created by older EF versions (`OldMigrationVersionWarning`) | provider | `Migrate()` must log instead of throwing when the snapshot is from an older EF major version | #950 |
+| Index changes use `DROP_EXISTING` on SQL Server | n/a | SQL Server-only optimisation | — |
+| Other migrations improvements (no `ALTER COLUMN` for an unchanged computed column; TPC sequence switch; `migrations bundle` with CPM; `ProjectDepsFileName`) | free / tooling | EF-side; an unchanged computed column must not be altered or must be a no-op | #944 |
+| Connection and offline options for `migrations remove`/`database drop` (`--connection`, `--offline`) | tooling | no provider code expected | #950 |
+| File-based app support in `dotnet ef` (`--file`, `--startup-file`) | tooling | verify design-time discovery for a single-file app | #950 |
+| Configuration file for `dotnet ef` (`.config/dotnet-ef.json`) | tooling | no provider code expected | #950 |
+| `-NoBuild` for PMC migrations commands | tooling | no provider code expected | #950 |
+| Wildcard context support (`--context "*"`) | tooling | multiple contexts against SharpCoreDB databases; no provider code expected | #950 |
+
+### Change tracking and DbContext configuration
+
+| EF 11 item | Status | Pin / issue |
+|---|---|---|
+| Getting tracked entries by state (`ChangeTracker.GetEntriesForState`) | free | #944 |
+| Removing DbContext registrations (`RemoveDbContext`) | free | #944 |
+| Pooled factory without a configuration delegate (`AddPooledDbContextFactory`) | free | #944 |
+
+### Other improvements
+
+| EF 11 item | Status | Pin / issue |
+|---|---|---|
+| EF CLI writes logging to stderr, stdout only for output | tooling | #944 |
+| `EF1004` analyzer (warns on `ToAsyncEnumerable`) | free | #944 |
+
+## EF Core 11 breaking changes
+
+| Breaking change | Status | SharpCoreDB today / what it needs | Pin / issue |
+|---|---|---|---|
+| Cosmos: unmapped properties are no longer preserved | n/a | Cosmos only | — |
+| Cosmos: sync I/O has been fully removed | n/a | Cosmos only | — |
+| `Microsoft.Data.SqlClient` updated to 7.0 | n/a | not used by the provider | — |
+| Cosmos: illegal `id` characters no longer escaped | n/a | Cosmos only | — |
+| Cosmos: exception thrown when a projection evaluates to `undefined` | n/a | Cosmos only | — |
+| Cosmos: `__jObject` removed, `JObject` no longer used | n/a | Cosmos only | — |
+| SQL Server compatibility level defaults to 160 | n/a | SQL Server only | — |
+| EF Core now throws by default when no migrations are found (`RelationalEventId.MigrationsNotFound`) | audit | `Migrate()` on an empty migration list throws EF 11's error; a project relying on the old silence ignores/logs the event | #944, #950 |
+| Scaffolded migration class names include the migration ID | audit | `_20261118152232_AddBlog` names (CA1707 guidance in `.editorconfig`); the generator must handle them | #950 |
+| `EFOptimizeContext` MSBuild property removed | n/a | build-time EF tooling; nothing in the provider relies on it (verify) | #944 |
+| EF tools packages no longer reference `Microsoft.EntityFrameworkCore.Design` | audit | a consuming project must add `Microsoft.EntityFrameworkCore.Design` directly; document in the provider README | #944 |
+| `SqlVector<T>` properties no longer loaded by default | provider (mirror) | SQL Server only today; the SharpCoreDB vector type follows the same `IsAutoLoaded = false` default | #946 |
+| Cosmos: empty owned collections return an empty collection | n/a | Cosmos only | — |
+| Cosmos: discriminator named `Discriminator` | n/a | Cosmos only | — |
+| Cosmos: floating-point values truncated to fixed point | n/a | Cosmos only | — |
+| Owned JSON collections without an explicit key are obsolete (`OwnedEntityMappedToJsonCollectionWarning`) | audit | blocked anyway on engine JSON; pin that the warning surfaces and the mapping fails with the named message | #944, #945 |
+| `Property` no longer configures primitive collections | audit | no primitive-collection mapping of its own; verify a `List<int>`/`byte[]` model maps as before | #944 |
+| Split queries now throw when concurrent modifications are detected (`DbQueryConcurrencyException`) | audit | EF-side; pin that a stable split query is unaffected and a concurrent change surfaces EF's exception | #944 |
+| Assigning the same owned instance to more than one navigation throws | audit | EF-side; pin the throw | #944 |
+| Microsoft.Data.Sqlite breaking changes | n/a | not the SharpCoreDB runtime | — |
+
+## Blocked rows (engine gaps)
+
+| Row | Blocked by |
+|---|---|
+| JSON columns / complex types mapped to JSON (`ToJson`), JSON indexes, `EF.Functions.JsonPathExists`, `EF.Functions.JsonContains`, `JSON_CONTAINS` translations | Engine SQL/JSON: `CONFORMANCE.md` *Not supported*; 0 hits for `json_extract`/`JSON_VALUE`/`JSON_PATH_EXISTS`/`OPENJSON` in `src/SharpCoreDB` |
+| `HasFullTextIndex`, `FreeTextTable`, `ContainsTable`, hybrid vector + full-text search | Engine full-text SQL: `IIndexKey.FullText` exists, no `CONTAINS`/`FREETEXT`/TVF surface (1 hit in `src/SharpCoreDB`) |
+
+A blocked row may only change status when the engine gains the capability (its own spec), not inside this epic.
+
+
