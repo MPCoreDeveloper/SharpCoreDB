@@ -12,6 +12,13 @@ Entity Framework Core 10 provider for `SharpCoreDB`.
 -  **A generated (computed) column stays out of the statements SaveChanges writes** - the database computes it, as SQLite does, and a statement that assigns one is refused.
 -  Aligned package metadata and version references to the synchronized 2.3.21 release line.
 
+## Test coverage
+
+`tests/SharpCoreDB.EntityFrameworkCore.Tests` runs in the CI gate. The shared SQLite oracle corpus
+(`tests/Probes/Sqlite/*.json`) does **not** run through this provider yet: `SqliteSyntaxOracleTests` covers the engine
+and the ADO.NET provider (`SharpCoreDBConnection`), so a statement that differs only on the EF Core translation path is
+caught by this provider's own suite and not by the corpus (issue #985, outside review §7 recommendation 5).
+
 ## What this package covers
 
 `SharpCoreDB.EntityFrameworkCore` gives EF Core applications a maintained provider entry point for SharpCoreDB with:
