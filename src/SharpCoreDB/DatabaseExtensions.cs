@@ -965,7 +965,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     }
                 }
 
-                _storageProvider.RollbackTransaction();
+                RollbackStorageTransaction();
                 PersistRollbackAfterFailedCommit();
 
                 _isBatchUpdateActive = false;
@@ -988,7 +988,30 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
         }
 
-        (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
+        if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+        {
+            // Issue #970: the restored rows reach the disk (drained, registry persisted, file handed to the OS) before
+            // the undo log goes — a kill before this line must find a file the next open can read.
+            singleFileProvider.FlushRolledBackState();
+            singleFileProvider.DiscardTransactionUndoImage();
+        }
+    }
+
+    /// <summary>
+    /// Rolls the storage transaction back. On the single-file layout the undo log keeps capturing, because the caller
+    /// writes (and flushes) the restored state right after this call and only then drops the log (issue #970): a kill
+    /// in that window must still be undoable from the log's pre-images.
+    /// </summary>
+    private void RollbackStorageTransaction()
+    {
+        if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+        {
+            singleFileProvider.RollbackTransactionKeepingUndoCapture();
+        }
+        else
+        {
+            _storageProvider.RollbackTransaction();
+        }
     }
 
     public void CancelBatchUpdate()
@@ -1013,7 +1036,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
             }
 
-            _storageProvider.RollbackTransaction();
+            RollbackStorageTransaction();
 
             // The rollback above restored each table's in-memory cache; make the file match it, because a
             // row inserted inside the transaction may already have reached the data block (issue #546).
@@ -1025,9 +1048,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
             }
 
-            // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no longer an
-            // undo — drop it, or a later open would restore this pre-transaction state over later commits.
-            (_storageProvider as SharpCoreDB.Storage.SingleFileStorageProvider)?.DiscardTransactionUndoImage();
+            if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
+            {
+                // Issue #970: ROLLBACK returns with the restored state on disk — the queued restore writes drained, the
+                // registry persisted, the file handed to the OS. The review measured a file the next open could not
+                // read (10 of 10) when the process died right here or the connection closed inside the next
+                // transaction; both now find the restored state instead of a half-applied restore.
+                singleFileProvider.FlushRolledBackState();
+
+                // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no longer
+                // an undo — drop it, or a later open would restore this pre-transaction state over later commits.
+                singleFileProvider.DiscardTransactionUndoImage();
+            }
 
             _isBatchUpdateActive = false;
         }
