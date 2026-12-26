@@ -307,6 +307,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A read that cannot decode a record fails the statement instead of returning a shorter or empty row set; a sort
+  that throws fails the statement instead of returning rows in insertion order (issue #981, outside review §1.5).**
+  On the directory layout the page-based scan (`Table.PageBasedScan.cs`) skipped an undecodable record and returned
+  what it had when the scan threw, the parallel scan skipped the same records, `Table.Scanning.cs`'s columnar scan
+  dropped them, and `Table.QueryHelpers.cs`'s `ApplyOrdering` answered a failed comparison with the rows unsorted; the
+  fixed-width codec (`FixedWidthCodec.DeserializeRow`) turned a truncated record into a row with the columns decoded
+  so far. A detected fault had become a wrong answer. Now a record that cannot be decoded throws
+  `InvalidDataException` naming the record/table, a failed sort throws `InvalidOperationException` naming the ORDER BY
+  column, and the sort comparer of `ApplyOrdering` has an internal test seam (`Table.OrderingComparerOverride`) plus
+  `Table.EngineForTests` / `Database.StorageProviderForTests` / `SingleFileDatabase.StorageProviderForTests` to inject
+  a corrupt record in a test. Pinned by `SwallowedScanFailureTests` — the four reference rows of the acceptance table:
+  `Scan_UndecodableRecord_FailsStatement` (a raw record inserted through the page-based engine: red on master — it
+  answered 4 rows, one of them empty), `Scan_UndecodableRecord_FailsStatement_SingleFile` (a flipped byte in the
+  table's `table:t:data` block: already refused by the block checksum, now pinned), `OrderBy_ComparisonFails_FailsStatement`
+  (red on master: returned the rows in insertion order), `Aggregate_UndecodableRow_FailsStatement` (red on master:
+  `SELECT SUM(n)` answered over the shortened row set). Canaries: `AggregateQueryTests` 84/84, FixedWidth / legacy
+  migration / StructRowQuery 97/97.
 - **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
   behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
   directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,
