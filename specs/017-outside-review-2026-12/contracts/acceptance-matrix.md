@@ -133,10 +133,10 @@ table agree on both index kinds. **Owned by spec 013 / #932** (see `spec.md` §6
 
 | # | Statement, with the state it runs in | Reference result | Test name |
 |---|---|---|---|
-| 1 | `CREATE INDEX ix ON t(a) USING BTREE INCLUDE (n)`; `BEGIN`; `UPDATE t SET n=0 WHERE id=1`; `ROLLBACK`; `SELECT n FROM t WHERE a BETWEEN 'w' AND 'xx' ORDER BY n` | `10,20` | `Rollback_CoveringBtreeIndex_ReturnsRestoredPayload_BothLayouts` |
+| 1 | `CREATE INDEX ix ON t(a) USING BTREE INCLUDE (n)`; `BEGIN`; `UPDATE t SET n=0 WHERE id=1`; `ROLLBACK`; `SELECT n FROM t WHERE a BETWEEN 'w' AND 'xx' ORDER BY n` | `10` (only `'x'` is in the range: `'y'` sorts after `'xx'`) | `Rollback_CoveringBtreeIndex_ReturnsRestoredPayload_BothLayouts` |
 | 2 | same; `SELECT id, n FROM t WHERE a='x'` (index-only read) | `1,10` | `Rollback_CoveringBtreeIndex_IndexOnlyRead_ReturnsRestoredValue_BothLayouts` |
-| 3 | same with the hash covering index | `10,20` | `Rollback_CoveringHashIndex_ReturnsRestoredPayload_BothLayouts` |
-| 4 | #1 then close and reopen | `10,20` | `Rollback_CoveringBtreeIndex_ThenReopen_KeepsRestoredValue_BothLayouts` |
+| 3 | same with the hash covering index | `10` (only `'x'` is in the range: `'y'` sorts after `'xx'`) | `Rollback_CoveringHashIndex_ReturnsRestoredPayload_BothLayouts` |
+| 4 | #1 then close and reopen | `10` | `Rollback_CoveringBtreeIndex_ThenReopen_KeepsRestoredValue_BothLayouts` |
 
 ## SQLSTATE — #980 · reference: PostgreSQL 18 (real server, Npgsql, single-writer mode)
 
