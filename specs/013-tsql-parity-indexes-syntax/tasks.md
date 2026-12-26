@@ -204,7 +204,11 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
   string literal is read. **`N'…'` done 2026-12-26 (issue #941, slice 1):**
   `TsqlQuerySyntax.RewriteUnicodeLiterals` drops the prefix outside quoted regions and bracketed names only (an `N`
   before a quote inside a literal is data); `TsqlQuerySyntaxTests.UnicodeStringLiteral_KeepsItsValue`. **`CROSS/OUTER
-  APPLY` still open.**
+  APPLY` done 2026-12-26 (issue #941, slice 2):** `TsqlQuerySyntax.RewriteApply` rewrites an applied subquery —
+  `CROSS APPLY ( … ) x` to `CROSS JOIN LATERAL ( … ) x`, `OUTER APPLY ( … ) x` to `LEFT JOIN LATERAL ( … ) x ON 1 = 1`
+  — reusing the executor's per-outer-row lateral join; an APPLY that is not applied to a subquery is left for the
+  parser to refuse. `TsqlQuerySyntaxTests.CrossApply_AndOuterApply_AnswerAsSqlServerDoes` (red 2/10 before, 10/10
+  after); T-SQL + LATERAL classes 118/118. **T025 closed.**
 - [ ] T026 [US5] #938: table hints (`WITH ( … )`, legacy `(NOLOCK)`), `INDEX(ix)` existence validation, `OPTION ( … )`
   allow-list; lock-promising hints refused by name.
 - [ ] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.

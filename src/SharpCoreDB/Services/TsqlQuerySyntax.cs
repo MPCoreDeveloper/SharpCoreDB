@@ -80,6 +80,72 @@ internal static class TsqlQuerySyntax
     }
 
     /// <summary>
+    /// Rewrites T-SQL's <c>CROSS APPLY</c> and <c>OUTER APPLY</c> into the engine's lateral joins:
+    /// <c>CROSS JOIN LATERAL ( … ) x</c> and <c>LEFT JOIN LATERAL ( … ) x ON 1 = 1</c>, which the SELECT executor
+    /// already evaluates per outer row (the OUTER form keeps an unmatched left row with NULLs). Only an applied
+    /// subquery (<c>APPLY ( … )</c>) is rewritten — APPLY over a table-valued function or a bare table has no lateral
+    /// equivalent here and is left for the parser to refuse. Quoted regions and bracketed names are copied verbatim.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement rewritten.</returns>
+    internal static string RewriteApply(string sql)
+    {
+        if (sql.IndexOf("APPLY", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return sql;
+        }
+
+        var builder = new StringBuilder(sql.Length + 16);
+        int i = 0;
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                int end = close < 0 ? sql.Length : close + 1;
+                builder.Append(sql, i, end - i);
+                i = end;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                int end = close < 0 ? sql.Length : close + 1;
+                builder.Append(sql, i, end - i);
+                i = end;
+                continue;
+            }
+
+            if (IsKeywordAt(sql, i, "CROSS")
+                && NextIsApply(sql, i + "CROSS".Length, out int afterCrossApply)
+                && AppliedSourceEnd(sql, afterCrossApply) > 0)
+            {
+                builder.Append("CROSS JOIN LATERAL");
+                i = afterCrossApply;
+                continue;
+            }
+
+            if (IsKeywordAt(sql, i, "OUTER")
+                && NextIsApply(sql, i + "OUTER".Length, out int afterOuterApply)
+                && AppliedSourceEnd(sql, afterOuterApply) is int sourceEnd and > 0)
+            {
+                builder.Append("LEFT JOIN LATERAL");
+                builder.Append(sql, afterOuterApply, sourceEnd - afterOuterApply);
+                builder.Append(" ON 1 = 1");
+                i = sourceEnd;
+                continue;
+            }
+
+            builder.Append(c);
+            i++;
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
     /// Rewrites <c>SELECT &lt;list&gt; INTO &lt;table&gt; &lt;rest&gt;</c> into the engine's
     /// <c>CREATE TABLE &lt;table&gt; AS SELECT &lt;list&gt; &lt;rest&gt;</c>. The <c>INTO</c> clause is looked for at
     /// the statement's own level only (not inside a literal, a name or a parenthesis), and an <c>INTO #name</c> is
@@ -165,6 +231,115 @@ internal static class TsqlQuerySyntax
         string head = sql[..intoStart].TrimEnd();
         string tail = sql[nameEnd..];
         return $"CREATE TABLE {name} AS {head}{tail}";
+    }
+
+    /// <summary>Whether the keyword <c>APPLY</c> follows <paramref name="index"/> (after whitespace).</summary>
+    private static bool NextIsApply(string sql, int index, out int afterApply)
+    {
+        afterApply = SkipWhitespace(sql, index);
+        if (!IsKeywordAt(sql, afterApply, "APPLY"))
+        {
+            return false;
+        }
+
+        afterApply += "APPLY".Length;
+        return true;
+    }
+
+    /// <summary>
+    /// The index just past the applied table expression — an applied subquery with its optional alias and optional
+    /// column list (<c>(SELECT …) x</c>, <c>(SELECT …) AS x(a, b)</c>) — or -1 when APPLY is not applied to a
+    /// subquery.
+    /// </summary>
+    private static int AppliedSourceEnd(string sql, int afterApply)
+    {
+        int open = SkipWhitespace(sql, afterApply);
+        if (open >= sql.Length || sql[open] != '(')
+        {
+            return -1;
+        }
+
+        int close = FindMatchingParen(sql, open);
+        if (close < 0)
+        {
+            return -1;
+        }
+
+        int end = close + 1;
+        int aliasStart = SkipWhitespace(sql, end);
+        if (IsKeywordAt(sql, aliasStart, "AS"))
+        {
+            aliasStart = SkipWhitespace(sql, aliasStart + "AS".Length);
+        }
+
+        int aliasEnd = ReadNameEnd(sql, aliasStart);
+        if (aliasEnd <= aliasStart)
+        {
+            return end;
+        }
+
+        end = aliasEnd;
+        int columns = SkipWhitespace(sql, end);
+        if (columns < sql.Length && sql[columns] == '(')
+        {
+            int columnsClose = FindMatchingParen(sql, columns);
+            if (columnsClose > 0)
+            {
+                end = columnsClose + 1;
+            }
+        }
+
+        return end;
+    }
+
+    /// <summary>The closing parenthesis that matches <paramref name="open"/>, honouring literals and nested pairs.</summary>
+    private static int FindMatchingParen(string sql, int open)
+    {
+        int depth = 0;
+        for (int i = open; i < sql.Length;)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                if (close < 0)
+                {
+                    return -1;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                if (close < 0)
+                {
+                    return -1;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+
+            i++;
+        }
+
+        return -1;
     }
 
     private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' or '@' or '#';

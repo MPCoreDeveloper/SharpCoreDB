@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL `CROSS APPLY` / `OUTER APPLY` (spec 013 FR-9, issue #941, slice 2).**
+  `TsqlQuerySyntax.RewriteApply` rewrites an applied subquery into the lateral join the engine already evaluates per
+  outer row: `FROM [t] CROSS APPLY (SELECT …) x` → `CROSS JOIN LATERAL (SELECT …) x`, and
+  `FROM [t] OUTER APPLY (SELECT …) x` → `LEFT JOIN LATERAL (SELECT …) x ON 1 = 1`, so the OUTER form keeps an
+  unmatched left row with NULLs while the CROSS form drops it — SQL Server's answers row for row. The applied
+  subquery can read the outer row's columns, quoted regions and bracketed names are copied verbatim, and an APPLY
+  that is not applied to a subquery (a table-valued function, a bare table) is left for the parser to refuse rather
+  than being rewritten into something else. Pinned by
+  `TsqlQuerySyntaxTests.CrossApply_AndOuterApply_AnswerAsSqlServerDoes` (both layouts); **red proof 2/10 failed before,
+  10/10 green after**. This closes T025; `TOP … PERCENT` / `WITH TIES` and `TOP` on `UPDATE`/`DELETE` (T023) are the
+  remaining part of #941.
 - **T-SQL query spellings: `N'…'` literals and `SELECT … INTO <table>` (spec 013 FR-9, issue #941, slice 1).**
   `Services/TsqlQuerySyntax.cs` walks the statement instead of running a regular expression over it:
   `RewriteUnicodeLiterals` drops the `N` prefix of a T-SQL Unicode literal outside quoted regions and bracketed names

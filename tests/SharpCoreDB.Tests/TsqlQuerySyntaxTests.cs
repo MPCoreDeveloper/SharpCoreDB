@@ -73,6 +73,39 @@ public sealed class TsqlQuerySyntaxTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void CrossApply_AndOuterApply_AnswerAsSqlServerDoes(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INT PRIMARY KEY, [name] TEXT)");
+            db.ExecuteSQL("INSERT INTO [t] ([id], [name]) VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+
+            // CROSS APPLY: one row per inner row the applied subquery returns for that outer row.
+            var cross = db.ExecuteQuery(
+                "SELECT [t].[id], x.[v] FROM [t] CROSS APPLY (SELECT [t].[id] * 10 AS [v]) x ORDER BY [t].[id]");
+            Assert.Equal(["10", "20", "30"], Text(cross, "v"));
+
+            // A subquery that returns nothing for an outer row drops that row in the CROSS form...
+            var crossEmpty = db.ExecuteQuery(
+                "SELECT [t].[id] FROM [t] CROSS APPLY (SELECT 1 AS [v] WHERE [t].[id] > 1) x ORDER BY [t].[id]");
+            Assert.Equal(["2", "3"], Text(crossEmpty, "id"));
+
+            // ...and keeps it with NULLs in the OUTER form.
+            var outer = db.ExecuteQuery(
+                "SELECT [t].[id], x.[v] FROM [t] OUTER APPLY (SELECT 1 AS [v] WHERE [t].[id] > 1) x ORDER BY [t].[id]");
+            Assert.Equal(["1", "2", "3"], Text(outer, "id"));
+            Assert.Equal(["NULL", "1", "1"], Text(outer, "v"));
+
+            // The applied subquery can read the outer row's columns (the lateral part).
+            var correlated = db.ExecuteQuery(
+                "SELECT [t].[id], x.[name] AS [copy] FROM [t] OUTER APPLY (SELECT [t].[name] FROM [t] n WHERE n.[id] = [t].[id] AND [t].[id] = 2) x ORDER BY [t].[id]");
+            Assert.Equal(["NULL", "b", "NULL"], Text(correlated, "copy"));
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void PlainSelectWithIntoInALiteral_IsNotRewritten(bool singleFile)
     {
         Run(singleFile, db =>
@@ -100,5 +133,7 @@ public sealed class TsqlQuerySyntaxTests
     }
 
     private static string[] Text(System.Collections.Generic.IEnumerable<System.Collections.Generic.Dictionary<string, object>> rows, string column) =>
-        [.. rows.Select(row => Convert.ToString(row[column], System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)];
+        [.. rows.Select(row => row[column] is null or DBNull
+            ? "NULL"
+            : Convert.ToString(row[column], System.Globalization.CultureInfo.InvariantCulture) ?? "NULL")];
 }
