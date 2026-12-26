@@ -1665,6 +1665,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     /// <summary>
+    /// Whether this table is inside a transaction. Issue #969: the database's commit/rollback loops must skip a table
+    /// that is not — a throw from one table stopped the whole rollback and left the storage transaction open.
+    /// </summary>
+    internal bool IsInTransaction => _isInTransaction;
+
+    /// <summary>
     /// ✅ CRITICAL FIX: Begins a table-level transaction by creating a snapshot of the current cache.
     /// This allows rollback to restore the pre-transaction state.
     /// </summary>
