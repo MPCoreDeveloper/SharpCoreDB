@@ -370,6 +370,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
   TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
   `Update|Delete` 665/665.
+- **A statement that stops in the middle is refused instead of half-executed (issue #977, outside review E.4).**
+  `DELETE FROM t WHERE n > 15 AND` was accepted on both layouts and answered two different things — the directory layout
+  deleted rows 2 and 3, a single file deleted nothing — where SQLite reports `incomplete input` and touches no row: the
+  token evaluators split the predicate on `AND`/`OR` into an empty operand, which read as "match everything" in one and
+  "match nothing" in the other. The predicate is now syntax-checked before any statement runs
+  (`SqlPredicateSyntax.ThrowIfIncomplete`, called from the `DELETE`, `UPDATE`, `SELECT`, `COUNT(*)` and aggregate paths):
+  unbalanced parentheses (`WHERE (n > 15`, `WHERE n IN (15,`, an unclosed quote) and a trailing operator or keyword
+  (`AND`, `OR`, `NOT`, `LIKE`, `IN`, `IS`, `BETWEEN`, `=`, `>`, `<`, `+`, `-`, `,`, …; a trailing dot on a number stays
+  SQLite's own `1.` literal) raise `incomplete input: … (position N)` on both layouts and change no row. Pinned by
+  `DanglingPredicateSyntaxTests` (7 cases × both layouts: dangling `AND` in `DELETE` and `UPDATE`, dangling `OR` in
+  `SELECT`, unbalanced parenthesis, dangling operator, `IN (15,`, and a complete `AND` predicate that still runs);
+  **red proof 12 of 14 failed before the fix, 14/14 green after**; canaries `SqliteSyntaxOracleTests|SqlWhere|
+  ParserAudit|Case` 387/387.
 - **A `CASE` expression in the `WHERE` of an `UPDATE` / `DELETE` matches the rows the `SELECT` matches (issue #973,
   outside review E.2).** On both layouts `DELETE FROM t WHERE CASE WHEN n > 15 THEN 1 ELSE 0 END = 1` and the `UPDATE`
   with the same predicate reported success with 0 rows affected while `SELECT … WHERE` the same predicate returned
