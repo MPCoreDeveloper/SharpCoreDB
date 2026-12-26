@@ -14,7 +14,7 @@ public partial class SqlParser
     private const string TsqlUnionAll = " UNION ALL ";
 
     private static readonly Regex TsqlSysCatalogPattern = new(
-        @"\bFROM\s+(?:\[sys\]|sys)\s*\.\s*(?<view>\[tables\]|tables|\[columns\]|columns|\[objects\]|objects|\[views\]|views|\[indexes\]|indexes|\[procedures\]|procedures|\[schemas\]|schemas|\[databases\]|databases|\[types\]|types)",
+        @"\b(?<prefix>FROM|JOIN)\s+(?:\[sys\]|sys)\s*\.\s*(?<view>\[tables\]|tables|\[columns\]|columns|\[objects\]|objects|\[views\]|views|\[indexes\]|indexes|\[index_columns\]|index_columns|\[key_constraints\]|key_constraints|\[procedures\]|procedures|\[schemas\]|schemas|\[databases\]|databases|\[types\]|types)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -129,7 +129,10 @@ public partial class SqlParser
         return TsqlSysCatalogPattern.Replace(sql, match =>
         {
             string view = UnquoteTsqlIdentifier(match.Groups["view"].Value).ToLowerInvariant();
-            return "FROM (" + BuildTsqlCatalogQuery(view) + ")";
+
+            // A catalogue view is answered as a derived table wherever it appears — after FROM or after JOIN, so
+            // `sys.index_columns ic JOIN sys.columns c ON …` (issue #937) reads like it does on SQL Server.
+            return match.Groups["prefix"].Value + " (" + BuildTsqlCatalogQuery(view) + ")";
         });
     }
 
@@ -140,6 +143,8 @@ public partial class SqlParser
         "columns" => BuildTsqlObjectRows(includeColumns: true, includeViews: false),
         "views" => BuildTsqlViewRows(),
         "indexes" => BuildTsqlIndexRows(),
+        "index_columns" => BuildTsqlIndexColumnRows(),
+        "key_constraints" => BuildTsqlKeyConstraintRows(),
         "procedures" => BuildTsqlProcedureRows(),
         "schemas" => "SELECT 1 AS schema_id, 'dbo' AS name UNION ALL SELECT 4 AS schema_id, 'sys' AS name UNION ALL SELECT 3 AS schema_id, 'INFORMATION_SCHEMA' AS name",
         "databases" => "SELECT 1 AS database_id, 'master' AS name UNION ALL SELECT 2 AS database_id, 'SharpCoreDB' AS name",
@@ -213,33 +218,9 @@ public partial class SqlParser
         int objectId = 1;
         foreach (var pair in tables)
         {
-            bool hasPrimaryKey = false;
-            int nextIndexId = 2; // 0 is the heap, 1 the clustered index: SQL Server numbers nonclustered indexes from 2
-            foreach (var (indexName, _, _, isUnique, isPrimaryKey) in IndexCatalog.DistinctDefinitions(pair.Value))
+            foreach (var entry in ReadTsqlIndexEntries(pair.Value))
             {
-                if (isPrimaryKey)
-                {
-                    // A keyless table's hidden `_rowid` is the engine's storage key, not a key the user declared:
-                    // SQL Server reports such a table as a heap (index_id 0), so the internal row is not an index row.
-                    if (Constants.PersistenceConstants.IsHiddenInternalColumnName(indexName))
-                    {
-                        continue;
-                    }
-
-                    hasPrimaryKey = true;
-                    rows.Add(BuildTsqlIndexRow(pair.Key, objectId, 1, indexName, 1, "CLUSTERED", isUnique, 1, 0));
-                    continue;
-                }
-
-                int uniqueConstraint = IsTsqlUniqueConstraint(pair.Value, indexName) ? 1 : 0;
-                rows.Add(BuildTsqlIndexRow(
-                    pair.Key, objectId, nextIndexId++, indexName, 2, "NONCLUSTERED", isUnique, 0, uniqueConstraint));
-            }
-
-            if (!hasPrimaryKey)
-            {
-                // SQL Server reports a table without a clustered index as a heap: one row, index_id 0, no name.
-                rows.Add(BuildTsqlIndexRow(pair.Key, objectId, 0, null, 0, "HEAP", isUnique: false, 0, 0));
+                rows.Add(BuildTsqlIndexRow(pair.Key, objectId, entry));
             }
 
             objectId++;
@@ -248,23 +229,257 @@ public partial class SqlParser
         return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
     }
 
-    private static string BuildTsqlIndexRow(
-        string tableName,
-        int objectId,
-        int indexId,
-        string? indexName,
-        int type,
-        string typeDesc,
-        bool isUnique,
-        int isPrimaryKey,
-        int isUniqueConstraint)
+    /// <summary>
+    /// One <c>sys.indexes</c> row of a table — the id and name the T-SQL catalogue assigns an index, which
+    /// <c>sys.indexes</c>, <c>sys.index_columns</c> and <c>sys.key_constraints</c> all read so they number an index
+    /// the same way (<c>index_id</c> 0 heap, 1 the key's index, 2.. the declared indexes).
+    /// </summary>
+    /// <param name="Name">The index name, or <see langword="null"/> for the heap row.</param>
+    /// <param name="IndexId">The <c>index_id</c>.</param>
+    /// <param name="IsPrimaryKey">Whether this is the primary key's index.</param>
+    /// <param name="IsUnique">Whether the index is unique.</param>
+    /// <param name="IsHeap">Whether this is the heap row of a table without a primary key.</param>
+    /// <param name="IsUniqueConstraint">Whether the index is the one a declared UNIQUE constraint names.</param>
+    private readonly record struct TsqlIndexEntry(
+        string? Name, int IndexId, bool IsPrimaryKey, bool IsUnique, bool IsHeap, bool IsUniqueConstraint);
+
+    /// <summary>
+    /// Reads a table's <c>sys.indexes</c> rows: the primary key's index as <c>index_id</c> 1, every declared index
+    /// from <c>index_id</c> 2, and the heap row of a table without a primary key. A keyless table's hidden
+    /// <c>_rowid</c> is the engine's storage key, not a key the user declared, so it is not an index row — such a
+    /// table is a heap, as it is on SQL Server.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <returns>The index entries in <c>index_id</c> order.</returns>
+    private static List<TsqlIndexEntry> ReadTsqlIndexEntries(Interfaces.ITable table)
     {
+        List<TsqlIndexEntry> entries = [];
+        bool hasPrimaryKey = false;
+        int nextIndexId = 2; // 0 is the heap, 1 the clustered index: SQL Server numbers nonclustered indexes from 2
+        foreach (var (indexName, _, _, isUnique, isPrimaryKey) in IndexCatalog.DistinctDefinitions(table))
+        {
+            if (isPrimaryKey)
+            {
+                if (Constants.PersistenceConstants.IsHiddenInternalColumnName(indexName))
+                {
+                    continue;
+                }
+
+                hasPrimaryKey = true;
+                entries.Add(new TsqlIndexEntry(indexName, 1, true, isUnique, false, false));
+                continue;
+            }
+
+            entries.Add(new TsqlIndexEntry(
+                indexName, nextIndexId++, false, isUnique, false,
+                IsTsqlUniqueConstraint(table, indexName)));
+        }
+
+        if (!hasPrimaryKey)
+        {
+            entries.Insert(0, new TsqlIndexEntry(null, 0, false, false, true, false));
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    /// <c>sys.index_columns</c> (issue #937): one row per key column of an index (<c>key_ordinal</c> 1..) and per
+    /// <c>INCLUDE</c> column (<c>key_ordinal</c> 0, <c>is_included_column</c> 1), with the <c>column_id</c>
+    /// <c>sys.columns</c> numbers the same column by, so a T-SQL client can join the two views.
+    /// </summary>
+    private string BuildTsqlIndexColumnRows()
+    {
+        var rows = new List<string>();
+        int objectId = 1;
+        foreach (var pair in tables)
+        {
+            foreach (var entry in ReadTsqlIndexEntries(pair.Value))
+            {
+                if (entry.IsHeap)
+                {
+                    continue;
+                }
+
+                int indexColumnId = 0;
+                int keyOrdinal = 0;
+                foreach (var column in TsqlIndexKeyColumns(pair.Value, entry))
+                {
+                    rows.Add(BuildTsqlIndexColumnRow(
+                        objectId, entry.IndexId, ++indexColumnId, TsqlColumnId(pair.Value, column), ++keyOrdinal, isIncluded: 0));
+                }
+
+                foreach (var column in TsqlIndexIncludedColumns(pair.Value, entry))
+                {
+                    rows.Add(BuildTsqlIndexColumnRow(
+                        objectId, entry.IndexId, ++indexColumnId, TsqlColumnId(pair.Value, column), 0, isIncluded: 1));
+                }
+            }
+
+            objectId++;
+        }
+
+        return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
+    }
+
+    private static string BuildTsqlIndexColumnRow(
+        int objectId, int indexId, int indexColumnId, int columnId, int keyOrdinal, int isIncluded) =>
+        $"SELECT {objectId} AS object_id, {indexId} AS index_id, {indexColumnId} AS index_column_id, " +
+        $"{columnId} AS column_id, {keyOrdinal} AS key_ordinal, 0 AS partition_ordinal, " +
+        $"0 AS is_descending_key, {isIncluded} AS is_included_column";
+
+    /// <summary>The key columns of an index, in key order: the table's key ordinals for the key's index.</summary>
+    private static List<string> TsqlIndexKeyColumns(Interfaces.ITable table, TsqlIndexEntry entry)
+    {
+        if (entry.IsPrimaryKey)
+        {
+            List<string> keyColumns = [];
+            var columns = table.Columns;
+            foreach (var ordinal in DataStructures.MetadataProjection.KeyOrdinals(table, out _))
+            {
+                if (ordinal >= 0 && ordinal < columns.Count
+                    && !Constants.PersistenceConstants.IsHiddenInternalColumnName(columns[ordinal]))
+                {
+                    keyColumns.Add(columns[ordinal]);
+                }
+            }
+
+            return keyColumns;
+        }
+
+        return TsqlRegisteredDefinition(table, entry.Name) is { Columns: { Count: > 0 } declared }
+            ? [.. declared]
+            : [];
+    }
+
+    /// <summary>The <c>INCLUDE</c> columns of a declared index (issue #931), in declaration order; none for the key.</summary>
+    private static List<string> TsqlIndexIncludedColumns(Interfaces.ITable table, TsqlIndexEntry entry) =>
+        !entry.IsPrimaryKey && TsqlRegisteredDefinition(table, entry.Name) is { IncludedColumns: { Count: > 0 } included }
+            ? [.. included]
+            : [];
+
+    private static PersistedIndexDto? TsqlRegisteredDefinition(Interfaces.ITable table, string? name) =>
+        name is null
+            ? null
+            : table.RegisteredIndexDefinitions.FirstOrDefault(
+                definition => string.Equals(definition.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The 1-based <c>column_id</c> a column has in <c>sys.columns</c> — the hidden internal columns are skipped, as
+    /// <c>AddTsqlColumnRows</c> numbers them. 0 when the table has no such column.
+    /// </summary>
+    private static int TsqlColumnId(Interfaces.ITable table, string columnName)
+    {
+        int columnId = 0;
+        foreach (var column in table.Columns)
+        {
+            if (Constants.PersistenceConstants.IsHiddenInternalColumnName(column))
+            {
+                continue;
+            }
+
+            columnId++;
+            if (column.Equals(columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return columnId;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// <c>sys.key_constraints</c> (issue #937): the primary key and every UNIQUE constraint of a table, under the name
+    /// the engine reports them by — the declared <c>CONSTRAINT name</c>, or the deterministic name an unnamed one is
+    /// reported under (<c>&lt;table&gt;_pkey</c> for the key under this profile) — with SQL Server's <c>PK</c> /
+    /// <c>UQ</c> type codes. <c>unique_index_id</c> is the <c>sys.indexes.index_id</c> of the index that backs the
+    /// constraint: 1 for the primary key, the id of a declared index of the same name when there is one, and
+    /// <see langword="null"/> for a UNIQUE constraint the catalogue models as a constraint only.
+    /// </summary>
+    private string BuildTsqlKeyConstraintRows()
+    {
+        var rows = new List<string>();
+        int objectId = 1;
+        int constraintObjectId = 1000; // constraint object ids sit apart from the table/view/procedure ids
+        foreach (var pair in tables)
+        {
+            foreach (var (name, type, typeDesc, uniqueIndexId, isSystemNamed) in ReadTsqlKeyConstraints(pair.Key, pair.Value))
+            {
+                string indexId = uniqueIndexId is null
+                    ? "NULL"
+                    : uniqueIndexId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                rows.Add(
+                    $"SELECT {ParameterBinder.FormatParameter(name)} AS name, {constraintObjectId++} AS object_id, " +
+                    $"{objectId} AS parent_object_id, {ParameterBinder.FormatParameter(type)} AS type, " +
+                    $"{ParameterBinder.FormatParameter(typeDesc)} AS type_desc, {indexId} AS unique_index_id, " +
+                    $"{(isSystemNamed ? 1 : 0)} AS is_system_named");
+            }
+
+            objectId++;
+        }
+
+        return rows.Count == 0 ? TsqlEmptyCatalog : string.Join(TsqlUnionAll, rows);
+    }
+
+    /// <summary>The key constraints of one table, read by <see cref="BuildTsqlKeyConstraintRows"/>.</summary>
+    private static List<(string Name, string Type, string TypeDesc, int? UniqueIndexId, bool IsSystemNamed)> ReadTsqlKeyConstraints(
+        string tableName, Interfaces.ITable table)
+    {
+        List<(string Name, string Type, string TypeDesc, int? UniqueIndexId, bool IsSystemNamed)> constraints = [];
+        var entries = ReadTsqlIndexEntries(table);
+
+        // The primary key, when one was declared: the hidden `_rowid` storage key of a keyless table is not a constraint.
+        if (entries.Any(static entry => entry.IsPrimaryKey))
+        {
+            string? declared = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.PrimaryKeyKey);
+            constraints.Add((
+                declared ?? DeclaredConstraintNames.DefaultPrimaryKeyName(tableName, SqlDialectKind.TSql),
+                "PK",
+                "PRIMARY_KEY_CONSTRAINT",
+                1,
+                declared is null));
+        }
+
+        int compositeKey = TableKeyAlterations.CompositeKeyUniqueIndex(table);
+        for (int i = 0; i < table.UniqueConstraints.Count; i++)
+        {
+            if (i == compositeKey)
+            {
+                continue; // a directory table's composite key is the key, not a constraint of its own
+            }
+
+            var columns = table.UniqueConstraints[i];
+            string? declared = DeclaredConstraintNames.Find(table, DeclaredConstraintNames.UniqueKey(columns));
+            string name = declared ?? $"UNIQUE:{tableName}:{string.Join(",", columns)}";
+            int? backingIndexId = entries.FirstOrDefault(entry => entry.Name is not null
+                && entry.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { IndexId: > 0 } backing
+                ? backing.IndexId
+                : null;
+            constraints.Add((name, "UQ", "UNIQUE_CONSTRAINT", backingIndexId, declared is null));
+        }
+
+        return constraints;
+    }
+
+    /// <summary>One <c>sys.indexes</c> row: SQL Server's vocabulary and numbering for one index entry.</summary>
+    /// <param name="tableName">The table the index belongs to (<c>table_name</c>, an engine extra column).</param>
+    /// <param name="objectId">The <c>object_id</c> of that table.</param>
+    /// <param name="entry">The index the row describes.</param>
+    private static string BuildTsqlIndexRow(string tableName, int objectId, TsqlIndexEntry entry)
+    {
+        (string typeDesc, int type) = entry switch
+        {
+            { IsHeap: true } => ("HEAP", 0),
+            { IsPrimaryKey: true } => ("CLUSTERED", 1),
+            _ => ("NONCLUSTERED", 2),
+        };
+
         // The heap row has no name: NULL, as SQL Server reports it.
-        string name = indexName is null ? "NULL" : ParameterBinder.FormatParameter(indexName);
-        return $"SELECT {name} AS name, {objectId} AS object_id, {indexId} AS index_id, {type} AS type, " +
-               $"{ParameterBinder.FormatParameter(typeDesc)} AS type_desc, {(isUnique ? 1 : 0)} AS is_unique, " +
-               $"{isPrimaryKey} AS is_primary_key, {isUniqueConstraint} AS is_unique_constraint, 0 AS has_filter, " +
-               "NULL AS filter_definition, 0 AS is_disabled, 0 AS fill_factor, " +
+        string name = entry.Name is null ? "NULL" : ParameterBinder.FormatParameter(entry.Name);
+        return $"SELECT {name} AS name, {objectId} AS object_id, {entry.IndexId} AS index_id, {type} AS type, " +
+               $"{ParameterBinder.FormatParameter(typeDesc)} AS type_desc, {(entry.IsUnique ? 1 : 0)} AS is_unique, " +
+               $"{(entry.IsPrimaryKey ? 1 : 0)} AS is_primary_key, {(entry.IsUniqueConstraint ? 1 : 0)} AS is_unique_constraint, " +
+               "0 AS has_filter, NULL AS filter_definition, 0 AS is_disabled, 0 AS fill_factor, " +
                $"{ParameterBinder.FormatParameter(tableName)} AS table_name";
     }
 

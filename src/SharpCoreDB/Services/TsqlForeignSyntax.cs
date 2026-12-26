@@ -58,20 +58,13 @@ internal static class TsqlForeignSyntax
 
         string? previousWord = null;
         bool firstToken = true;
-        for (int i = 0; i < sql.Length;)
+        int i = 0;
+        while (i < sql.Length)
         {
             char c = sql[i];
-            if (c is '\'' or '"' or '`')
+            if (c is '\'' or '"' or '`' or '[')
             {
-                i = SkipQuoted(sql, i, c);
-                previousWord = null;
-                firstToken = false;
-                continue;
-            }
-
-            if (c == '[')
-            {
-                i = SkipBracketed(sql, i);
+                i = c == '[' ? SkipBracketed(sql, i) : SkipQuoted(sql, i, c);
                 previousWord = null;
                 firstToken = false;
                 continue;
@@ -82,35 +75,48 @@ internal static class TsqlForeignSyntax
                 throw new InvalidOperationException(CastOperatorRefused);
             }
 
-            if (char.IsLetter(c) || c is '_' or '#')
+            if (!IsWordStart(c))
             {
-                int start = i;
-                while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '#' or '$'))
+                // Whitespace keeps the previous word (so `ON   CONFLICT` still reads as one phrase); any other
+                // punctuation ends the phrase.
+                if (!char.IsWhiteSpace(c))
                 {
-                    i++;
+                    previousWord = null;
+                    firstToken = false;
                 }
 
-                string word = sql[start..i];
-                bool isVariable = start > 0 && sql[start - 1] == '@';
-                if (!isVariable)
-                {
-                    RefuseWord(word, previousWord, firstToken);
-                    previousWord = word;
-                }
-
-                firstToken = false;
+                i++;
                 continue;
             }
 
-            if (!char.IsWhiteSpace(c))
+            int start = i;
+            string word = ReadWord(sql, ref i);
+            if (start == 0 || sql[start - 1] != '@')
             {
-                previousWord = null;
-                firstToken = false;
+                // A `@variable` that spells a refused word is data, not syntax.
+                RefuseWord(word, previousWord, firstToken);
+                previousWord = word;
             }
 
-            i++;
+            firstToken = false;
         }
     }
+
+    private static bool IsWordStart(char c) => char.IsLetter(c) || c is '_' or '#';
+
+    /// <summary>Reads the word (identifier run) that starts at <paramref name="i"/> and advances past it.</summary>
+    private static string ReadWord(string sql, ref int i)
+    {
+        int start = i;
+        while (i < sql.Length && IsWordPart(sql[i]))
+        {
+            i++;
+        }
+
+        return sql[start..i];
+    }
+
+    private static bool IsWordPart(char c) => char.IsLetterOrDigit(c) || c is '_' or '#' or '$';
 
     private static void RefuseWord(string word, string? previousWord, bool firstToken)
     {
