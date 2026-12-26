@@ -13,11 +13,6 @@ using System.Text.RegularExpressions;
 /// </summary>
 public partial class SqlParser
 {
-    private static readonly Regex TsqlTopPattern = new(
-        @"\bSELECT\s+(?<distinct>DISTINCT\s+)?TOP\s*(?:\(\s*(?<n1>\d+)\s*\)|(?<n2>\d+))\s+(?<rest>.+)$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
-
     private static readonly Regex TsqlInsertOutputPattern = new(
         @"^(?<head>\s*INSERT\s+INTO\s+(?:""[^""]+""|\[[^\]]+\]|[^\s(]+)\s*(?:\([^)]*\))?\s+)OUTPUT\s+(?<output>.+?)\s+(?<tail>(?:VALUES|SELECT|WITH)\b.+)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
@@ -50,35 +45,17 @@ public partial class SqlParser
         TsqlForeignSyntax.Refuse(sql);
 
         sql = RewriteTsqlVariables(sql);
-        sql = RewriteTsqlTop(sql);
+        sql = TsqlQuerySyntax.RewriteTop(sql);
+        sql = TsqlQuerySyntax.RewriteUnicodeLiterals(sql);
+        sql = TsqlQuerySyntax.RewriteSelectInto(sql);
+        sql = TsqlQuerySyntax.RewriteApply(sql);
+        sql = TsqlQuerySyntax.RewriteTopOnDml(sql);
         sql = RewriteTsqlUpdateDeleteFrom(sql);
         sql = RewriteTsqlOutput(sql);
         sql = RewriteTsqlDatePartArguments(sql);
         sql = RewriteTsqlConvert(sql);
         sql = RewriteTsqlSystemVariables(sql);
         return RewriteTsqlSystemCatalogs(sql);
-    }
-
-    private static string RewriteTsqlTop(string sql)
-    {
-        if (!sql.Contains("TOP", StringComparison.OrdinalIgnoreCase))
-        {
-            return sql;
-        }
-
-        return TsqlTopPattern.Replace(sql, static match =>
-        {
-            string count = match.Groups["n1"].Success ? match.Groups["n1"].Value : match.Groups["n2"].Value;
-            string distinct = match.Groups["distinct"].Success ? "DISTINCT " : string.Empty;
-            string rest = match.Groups["rest"].Value.TrimEnd();
-            bool semicolon = rest.EndsWith(';');
-            if (semicolon)
-            {
-                rest = rest[..^1].TrimEnd();
-            }
-
-            return $"SELECT {distinct}{rest} LIMIT {count}" + (semicolon ? ";" : string.Empty);
-        });
     }
 
     private static string RewriteTsqlOutput(string sql)

@@ -55,10 +55,11 @@ public partial class EnhancedSqlParser
         }
 
         // Outer standard paging (OFFSET … ROWS / FETCH …) applies to the combined result.
-        ParsePaging(out var limit, out var offset, out var withTies);
+        ParsePaging(out var limit, out var offset, out var withTies, out var limitPercent);
         node.Limit = limit;
         node.Offset = offset;
         node.WithTies = withTies;
+        node.LimitPercent = limitPercent;
 
         return node;
     }
@@ -109,11 +110,13 @@ public partial class EnhancedSqlParser
     /// <param name="limit">The row limit, or <see langword="null"/> for all rows.</param>
     /// <param name="offset">The rows to skip, or <see langword="null"/> for none.</param>
     /// <param name="withTies">Whether <c>WITH TIES</c> was requested.</param>
-    private void ParsePaging(out int? limit, out int? offset, out bool withTies)
+    /// <param name="limitPercent">The <c>PERCENT</c> of <c>FETCH FIRST n PERCENT ROWS ONLY</c>, or <see langword="null"/>.</param>
+    private void ParsePaging(out int? limit, out int? offset, out bool withTies, out double? limitPercent)
     {
         limit = null;
         offset = null;
         withTies = false;
+        limitPercent = null;
 
         if (MatchKeyword("LIMIT") && TryParsePagingExpression(out long rawLimit))
         {
@@ -146,19 +149,20 @@ public partial class EnhancedSqlParser
             MatchKeyword("ROWS");
             if (MatchKeyword("FETCH"))
             {
-                ParseFetchClause(ref limit, ref withTies);
+                ParseFetchClause(ref limit, ref withTies, ref limitPercent);
             }
         }
         else if (MatchKeyword("FETCH"))
         {
-            ParseFetchClause(ref limit, ref withTies);
+            ParseFetchClause(ref limit, ref withTies, ref limitPercent);
         }
     }
 
-    /// <summary>Parses <c>FIRST|NEXT [n] ROW|ROWS ONLY|WITH TIES</c> after <c>FETCH</c>.</summary>
+    /// <summary>Parses <c>FIRST|NEXT [n] [PERCENT] ROW|ROWS ONLY|WITH TIES</c> after <c>FETCH</c>.</summary>
     /// <param name="limit">Receives the row count (1 when omitted).</param>
     /// <param name="withTies">Receives whether <c>WITH TIES</c> was requested.</param>
-    private void ParseFetchClause(ref int? limit, ref bool withTies)
+    /// <param name="limitPercent">Receives the <c>PERCENT</c> value when the count is a percentage of the result.</param>
+    private void ParseFetchClause(ref int? limit, ref bool withTies, ref double? limitPercent)
     {
         if (!MatchKeyword("FIRST") && !MatchKeyword("NEXT"))
         {
@@ -166,6 +170,11 @@ public partial class EnhancedSqlParser
         }
 
         limit = ParseInteger() ?? 1;
+        if (MatchKeyword("PERCENT"))
+        {
+            limitPercent = limit.Value;
+        }
+
         if (!MatchKeyword("ROW") && !MatchKeyword("ROWS"))
         {
             RecordError("Expected ROW or ROWS after FETCH FIRST/NEXT");
@@ -542,10 +551,11 @@ public partial class EnhancedSqlParser
                 }
 
                 // Parse LIMIT/OFFSET or standard OFFSET … ROWS / FETCH FIRST|NEXT … clause
-                ParsePaging(out var limit, out var offset, out var withTies);
+                ParsePaging(out var limit, out var offset, out var withTies, out var limitPercent);
                 node.Limit = limit;
                 node.Offset = offset;
                 node.WithTies = withTies;
+                node.LimitPercent = limitPercent;
             }
         }
         catch (Exception ex)

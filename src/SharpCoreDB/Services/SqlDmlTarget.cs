@@ -45,8 +45,9 @@ internal static class SqlDmlTarget
     /// <param name="sql">The statement, without its <c>RETURNING</c> clause.</param>
     /// <returns>The table token, the alias-normalised predicate and the statement to hand to the AST route.</returns>
     /// <exception cref="InvalidOperationException">The statement is not a DELETE this engine can read whole.</exception>
-    internal static Parsed ParseDelete(string sql)
+    internal static Parsed ParseDelete(string sql, bool allowRowLimit = false)
     {
+        (sql, int? rowLimit) = allowRowLimit ? CutTrailingLimit(sql) : (sql, null);
         var text = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "DELETE", out int cursor) ||
             !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "FROM", out cursor) ||
@@ -85,7 +86,7 @@ internal static class SqlDmlTarget
         var normalized = predicate.Length == 0
             ? "DELETE FROM " + tableToken
             : "DELETE FROM " + tableToken + " WHERE " + predicate;
-        return new Parsed(tableToken, predicate, normalized, alias);
+        return new Parsed(tableToken, predicate, normalized, alias, rowLimit);
     }
 
     /// <summary>
@@ -94,8 +95,9 @@ internal static class SqlDmlTarget
     /// <param name="sql">The statement, without its <c>RETURNING</c> clause.</param>
     /// <returns>The table token, the alias-normalised text after <c>SET</c> and the statement to hand to the AST route.</returns>
     /// <exception cref="InvalidOperationException">The statement is not an UPDATE this engine can read whole.</exception>
-    internal static Parsed ParseUpdate(string sql)
+    internal static Parsed ParseUpdate(string sql, bool allowRowLimit = false)
     {
+        (sql, int? rowLimit) = allowRowLimit ? CutTrailingLimit(sql) : (sql, null);
         var text = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, "UPDATE", out int cursor) ||
             !TryReadNameToken(text, cursor, out int tableStart, out int tableEnd))
@@ -120,8 +122,81 @@ internal static class SqlDmlTarget
             throw Invalid(sql, "UPDATE");
         }
 
-        return new Parsed(tableToken, setAndWhere, "UPDATE " + tableToken + " SET " + setAndWhere, alias);
+        return new Parsed(tableToken, setAndWhere, "UPDATE " + tableToken + " SET " + setAndWhere, alias, rowLimit);
     }
+
+    /// <summary>
+    /// Splits a trailing <c>LIMIT &lt;n&gt;</c> off the statement — the row-limited DML spelling a T-SQL
+    /// <c>UPDATE TOP (n)</c> / <c>DELETE TOP (n)</c> is rewritten to. The keyword is looked for at the statement's own
+    /// level only: the <c>LIMIT</c> of a subquery (inside parentheses), a word inside a string literal and a quoted
+    /// name stay where they are, and only a <c>LIMIT &lt;integer&gt;</c> that ends the statement counts.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement without its row limit, and the limit (<see langword="null"/> when there is none).</returns>
+    private static (string Sql, int? RowLimit) CutTrailingLimit(string sql)
+    {
+        int depth = 0;
+        int limitAt = -1;
+        int limitCountAt = -1;
+        for (int i = 0; i < sql.Length;)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"' or '`')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                if (close < 0)
+                {
+                    return (sql, null);
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                if (close < 0)
+                {
+                    return (sql, null);
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c is '(' or ')')
+            {
+                depth += c == '(' ? 1 : -1;
+                i++;
+                continue;
+            }
+
+            if (depth == 0
+                && (i == 0 || !IsWordChar(sql[i - 1]))
+                && SqlIdentifierScanner.TrySkipKeyword(sql.AsSpan(), i, "LIMIT", out int afterLimit))
+            {
+                limitAt = i;
+                limitCountAt = afterLimit;
+                i = afterLimit;
+                continue;
+            }
+
+            i++;
+        }
+
+        if (limitAt < 0)
+        {
+            return (sql, null);
+        }
+
+        string count = sql[limitCountAt..].Trim().TrimEnd(';').Trim();
+        return int.TryParse(count, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int rowLimit)
+            ? (sql[..limitAt].TrimEnd(), rowLimit)
+            : (sql, null);
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     private static InvalidOperationException Invalid(string sql, string verb) =>
         new($"Invalid {verb} syntax: {sql}");
@@ -333,5 +408,6 @@ internal static class SqlDmlTarget
     /// <param name="Tail">The predicate (DELETE) or the text after SET (UPDATE), with the row alias removed.</param>
     /// <param name="NormalizedSql">The statement with the alias normalised away, for the AST route and the WAL.</param>
     /// <param name="Alias">The row alias the statement declared, or <see langword="null"/>.</param>
-    internal readonly record struct Parsed(string TableToken, string Tail, string NormalizedSql, string? Alias);
+    /// <param name="RowLimit">The trailing <c>LIMIT n</c> the statement carried (T-SQL's <c>UPDATE/DELETE TOP (n)</c> is rewritten to it), or <see langword="null"/>.</param>
+    internal readonly record struct Parsed(string TableToken, string Tail, string NormalizedSql, string? Alias, int? RowLimit = null);
 }

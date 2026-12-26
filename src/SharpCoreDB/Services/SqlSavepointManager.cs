@@ -32,6 +32,9 @@ internal static class SqlSavepointManager
         /// <summary>Directory layout: the storage transaction buffers, which hold all write-behind work.</summary>
         public object? StorageState { get; init; }
 
+        /// <summary>Directory layout: each table data file's length at the savepoint (issue #995 follow-up cases).</summary>
+        public Dictionary<string, long>? DirectoryFileLengths { get; init; }
+
         /// <summary>Single-file layout: the visible rows of every table (the row cache is authoritative there).</summary>
         public List<(string TableName, List<Dictionary<string, object>> Rows)>? Tables { get; init; }
 
@@ -64,7 +67,13 @@ internal static class SqlSavepointManager
         RequireTransaction(database, "SAVEPOINT");
         var ddlMark = DdlTransactionLog.For(database).Mark();
         var snapshot = database is Database directoryDatabase
-            ? new Snapshot { Name = name, StorageState = directoryDatabase.CaptureStorageSavepoint(), DdlMark = ddlMark }
+            ? new Snapshot
+            {
+                Name = name,
+                StorageState = directoryDatabase.CaptureStorageSavepoint(),
+                DirectoryFileLengths = directoryDatabase.CaptureSavepointFileLengths(),
+                DdlMark = ddlMark,
+            }
             : new Snapshot { Name = name, Tables = CaptureTables(database), DdlMark = ddlMark };
         GetState(database).Savepoints.Add(snapshot);
     }
@@ -107,6 +116,14 @@ internal static class SqlSavepointManager
         if (snapshot.StorageState is not null && database is Database directoryDatabase)
         {
             directoryDatabase.RestoreStorageSavepoint(snapshot.StorageState);
+
+            // Issue #995 (follow-up cases): a read inside the transaction flushed the write-behind appends to the
+            // file, so restoring the buffers alone left those rows on disk and the following COMMIT wrote them.
+            // Truncate each data file back to the length it had at the savepoint, then rebuild the indexes from what
+            // is left — the in-memory indexes were maintained from the writes the restore just undid, which kept a
+            // rolled-back key reserved and let a covering index answer with the rolled-back value.
+            directoryDatabase.RestoreSavepointFileLengths(snapshot.DirectoryFileLengths);
+            directoryDatabase.RebuildIndexesAfterSavepointRollback();
         }
         else
         {
