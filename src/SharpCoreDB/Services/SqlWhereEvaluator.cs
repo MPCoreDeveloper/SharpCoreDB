@@ -70,6 +70,28 @@ internal sealed class SqlWhereEvaluator(
         }
         if (parts.Count < 3)
         {
+            // Issue #1003: a comparison written without spaces (`n<20`, `t.n<20`, `a<>'y'`) is ONE token, so the
+            // whitespace splitter cannot see the operator and the truth test below read the whole token as a column
+            // name: `WHERE n<20` matched no row and `WHERE NOT n<20` matched every row. Compile it as a comparison
+            // instead (ungated — there is no whitespace to key a gate on); a shape that still cannot be compiled is
+            // refused at the bottom of this block instead of matching nothing or everything.
+            string? inline = parts.Count == 1
+                ? parts[0]
+                : parts.Count == 2 && parts[0].Equals("NOT", StringComparison.OrdinalIgnoreCase) ? parts[1] : null;
+            if (inline is not null && HasInlineComparisonOperator(inline))
+            {
+                if (!SqlScalarExpression.TryEvaluateAnyCondition(row, inline, out var inlineMatch))
+                {
+                    // The acceptance of #1003: a WHERE text the evaluator does not understand is refused — it never
+                    // means "no row" or "every row" (the same rule as #977).
+                    throw new InvalidOperationException($"WHERE predicate is not supported: {where}");
+                }
+
+                return parts.Count == 2
+                    ? !SqlInPredicate.IsUnknown(row, inline) && !inlineMatch
+                    : inlineMatch;
+            }
+
             // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated
             // (`WHERE NOT is_active`) — both are the shapes linq2db's SQLite dialect emits for a boolean property
             // used as a predicate. Treating it as "no condition" returned every row.
@@ -403,6 +425,23 @@ internal sealed class SqlWhereEvaluator(
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Issue #1003: whether a WHERE token carries a comparison operator without surrounding whitespace
+    /// (<c>n&lt;20</c>, <c>t.n&gt;=3</c>, <c>a&lt;&gt;'y'</c>). A token that starts with a single quote is a string
+    /// literal and may contain any of these characters, so it is not read as a comparison.
+    /// </summary>
+    /// <param name="token">The token from the top-level whitespace splitter.</param>
+    /// <returns><c>true</c> when the token contains a comparison operator character.</returns>
+    private static bool HasInlineComparisonOperator(string token)
+    {
+        if (token.Length < 3 || token[0] == '\'')
+        {
+            return false;
+        }
+
+        return token.IndexOfAny(['<', '>', '=', '!']) >= 0;
     }
 
     /// <summary>
