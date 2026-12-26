@@ -243,6 +243,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   BINARY order, after reopen) and `StructRowQueryTests.ExecuteQueryStruct_OrderBy_ThrowsNotSupported`; the single-file
   layout was correct and is pinned. `FullyQualifiedName~StructRow|~OrderBy|~SimpleSelect` 141/141,
   `~ParserAudit9|~CompiledQuery` 32/32.
+- **A transaction reads its own `UPDATE` and `DELETE` in a scan, an aggregate and a point lookup alike (issue #975,
+  outside review E.12).** On the directory layout a transaction is write-behind: an in-place `UPDATE` is held as a
+  sealed overwrite and a `DELETE` as a commit-time tombstone, while the table file still holds the old record. The point
+  lookup (`Storage.ReadBytesFrom`) overlaid both, but the record walk the scan and the aggregate read
+  (`Storage.ReadAllRecords`, and the plaintext module of `ReadBytesWithRecordOffsets`) only merged buffered appends — so
+  inside one transaction `BEGIN; UPDATE t SET n=0 WHERE id=1` returned `0` from `SELECT n FROM t WHERE id=1` and `10`
+  from `SELECT n FROM t ORDER BY id` / `SUM(n)`, and a deleted row was still counted and still found by a point lookup.
+  `ReadAllRecords` now skips tombstoned records and substitutes the buffered overwrite payload, `ReadBytesFrom` returns
+  nothing for a pending tombstone, `ReadBufferedAppends` skips a row appended and deleted in the same transaction, and
+  `ReadBytesWithRecordOffsets` re-packs the record walk (physical offsets preserved, so the stale-row check still holds)
+  when the file has buffered changes — the raw read stays the fast path when it has none. Pinned by
+  `TransactionReadYourWritesTests` (10 cases × both layouts: own UPDATE seen by point read / scan / aggregate / an index
+  `WHERE`; own DELETE removed from scan, count and point read; own INSERT; after ROLLBACK, after `ROLLBACK TO SAVEPOINT`,
+  a second transaction, after COMMIT and reopen); **red proof 6 of 20 failed before the fix, 20/20 green after**; the
+  single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
+  TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
+  `Update|Delete` 665/665.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no
