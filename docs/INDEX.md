@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.20` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.21` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,11 +23,14 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.20]` (a patch on the concurrent-writers release:
-`ConcurrencyMode` as an ADO.NET connection-string option, with both connection pools keyed by the mode and a `.scdb`
-path refusing `MultiWriter` (#917); the `mvcc.layout` marker that makes a single-writer open of a multi-writer
-directory a refusal naming the mode instead of an empty database; and the single-file flush race fix (#921), pinned in
-a fixed order), `[2.3.18]` (the concurrent-writers release — requirement R-CW,
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.21]` (crash-atomic transactions on both layouts — the
+single-file page-level undo log `<db>.scdb.txn.bak`, the directory `batch.commit` journal with its end marker and the
+block-by-block verification of a 2.3.20 image (#930) — SQL Server's covering-index DDL `CREATE [UNIQUE]
+[NON]CLUSTERED INDEX … INCLUDE (…)` with `information_schema.indexes.included_columns` (#931), and `NULLS FIRST|LAST` /
+`COLLATE` in a grouped `ORDER BY`), `[2.3.20]` (a patch on the concurrent-writers release: multi-writer transactions
+on the MVCC store for every embedded entry point (#927, #929), the single-writer directory refused as MultiWriter with
+`DatabaseFactory.ConvertToMultiWriter` beside it (#926) and crash-atomic uncommitted transactions on both layouts
+(#928)), `[2.3.18]` (the concurrent-writers release — requirement R-CW,
 issue #917: `ConcurrencyMode.MultiWriter` on an MVCC store, row locks `FOR UPDATE`/`NOWAIT`/`SKIP LOCKED` including
 the subquery and CTE lifts with a bound `LIMIT` — plus the PostgreSQL-wire feature pass (advisory locks with the
 shared forms and `pg_advisory_unlock_all()`, `LISTEN`/`NOTIFY`, `CREATE POLICY`, the dropped-clause notice, the kill -9

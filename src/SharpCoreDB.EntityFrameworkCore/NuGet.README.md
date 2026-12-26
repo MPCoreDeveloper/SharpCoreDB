@@ -1,6 +1,6 @@
-# SharpCoreDB.EntityFrameworkCore 2.3.20
+# SharpCoreDB.EntityFrameworkCore 2.3.21
 
-> Current package version **2.3.20**; the release notes below describe the version they name.
+> Current package version **2.3.21**; the release notes below describe the version they name.
 **Entity Framework Core Provider for SharpCoreDB**
 
 Full EF Core integration with SharpCoreDB's encryption and performance for modern .NET applications.
@@ -11,14 +11,14 @@ Full EF Core integration with SharpCoreDB's encryption and performance for moder
 - Root cause was missing Guid normalization during INSERT parameter binding (now aligned with DateTime handling).
 - The recommended pattern now works reliably with Guid primary keys and foreign keys.
 
-## Patch updates in v2.3.20
+## Patch updates in v2.3.21
 
--  **No Entity Framework Core provider change in 2.3.20** - the provider fixes that shipped in 2.3.18 (culture-invariant `FormatSqlValue` literals, a generated column kept out of the statements `SaveChanges` writes, the `DateTime`/`DateTimeOffset`/`DateOnly`/`TimeOnly`/`TimeSpan` round-trips) stand.
--  Aligned package metadata and version references to the synchronized 2.3.20 release line.
+-  **No Entity Framework Core provider change in 2.3.21** - the provider fixes that shipped in 2.3.18 (culture-invariant `FormatSqlValue` literals, a generated column kept out of the statements `SaveChanges` writes, the `DateTime`/`DateTimeOffset`/`DateOnly`/`TimeOnly`/`TimeSpan` round-trips) stand.
+-  Aligned package metadata and version references to the synchronized 2.3.21 release line.
 
 ## Features
 
--  Inherits the engine changes of SharpCoreDB v2.3.20
+-  Inherits the engine changes of SharpCoreDB v2.3.21
 -  Entity Framework Core integration
 -  Enterprise distributed features support
 -  Zero breaking changes
@@ -61,10 +61,10 @@ var users = await context.Users.Where(u => u.IsActive).ToListAsync();
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.20
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.21
 ```
 
-**Requires:** SharpCoreDB v2.3.20+, EntityFrameworkCore v8.0+
+**Requires:** SharpCoreDB v2.3.21+, EntityFrameworkCore v8.0+
 
 ---
 

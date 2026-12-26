@@ -2,13 +2,13 @@
 
 SIMD-accelerated vector similarity search for `SharpCoreDB`.
 
-**Version:** `v2.3.20`
+**Version:** `v2.3.21`
 **Package:** `SharpCoreDB.VectorSearch`
 
-## Patch updates in v2.3.20
+## Patch updates in v2.3.21
 
--  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
--  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
+-  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,9 +18,9 @@ SIMD-accelerated vector similarity search for `SharpCoreDB`.
 - Vector serialization/storage support
 - Designed for semantic search and RAG pipelines on .NET 11
 
-## Changes in v2.3.20
+## Changes in v2.3.21
 
-- Package/docs aligned to `v2.3.20`
+- Package/docs aligned to `v2.3.21`
 - Documentation refreshed for production vector-search workflows
 - Inherits core parser/metadata durability improvements
 - No intended breaking changes from v1.5.0
@@ -28,7 +28,7 @@ SIMD-accelerated vector similarity search for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.20
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.21
 ```
 
 ## Documentation

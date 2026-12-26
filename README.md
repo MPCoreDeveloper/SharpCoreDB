@@ -26,7 +26,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.20
+dotnet add package SharpCoreDB --version 2.3.21
 ```
 
 ```csharp
@@ -103,15 +103,15 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.20 (2026-12-25)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.21 (2026-12-26)** — the .NET 11 / C# 15 line on `master`.
 
-A patch on top of the concurrent-writers release:
+A patch that makes a crash harmless and SQL Server's index scripts run:
 
-- **Multi-writer from the ADO.NET provider** — `ConcurrencyMode` is a connection-string option (`SingleWriter` default, `MultiWriter`), carried into `DatabaseConfig`; the connection pools key it, so a single-writer and a multi-writer handle of one path never share an instance. A `.scdb` path opened as `MultiWriter` is refused with `NotSupportedException` (issue #917).
-- **A multi-writer database records its layout** — `mvcc.layout` is written beside the store, and a single-writer open of a multi-writer directory is refused with an `InvalidOperationException` naming `ConcurrencyMode.MultiWriter` instead of reporting an empty database (requirement R-CW, phase 4 readiness).
-- **Single-file flush race** — a write queued while a flush is in its tail is persisted by that flush: the pending flag is raised after the enqueue, and a flush clears it only when the queue is empty and the registry holds nothing dirty, re-draining anything that arrived meanwhile. Pinned in a fixed order by `SingleFileWriteQueueFlushTests` (issue #921).
+- **A process kill during a transaction no longer destroys or half-applies data** — single-file logs only the pages a transaction changes to a reused undo log (`<db>.scdb.txn.bak`: a header with the file's old length, a CRC per entry, one write and one flush per captured range) and replays them on the next open; directory storage commits through one `batch.commit` journal whose end marker is the commit point. A 2.3.20 whole-file image is restored only after block-by-block verification. Pinned by `TransactionCrashAtomicityTests` and `RandomKillLoopTests` (issue #930).
+- **SQL Server's covering-index DDL is accepted** — `CREATE [UNIQUE] [NON]CLUSTERED INDEX … ON t (c) [USING BTREE|HASH] INCLUDE (c, …)`: the included columns are validated against the table, stored with the definition and reported in `information_schema.indexes.included_columns`, and `CREATE CLUSTERED INDEX` is refused with its own message (issue #931).
+- **Grouped `ORDER BY` reads `NULLS FIRST|LAST` and `COLLATE`** — `ORDER BY a NULLS LAST` and `ORDER BY b COLLATE NOCASE` on a grouped query are answered instead of refused, and a descending order places NULLs as declared.
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.18 (2026-12-25)**, was the concurrent-writers release (requirement R-CW, issue #917) with the PostgreSQL-wire feature pass, temporal and queue fixes.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.20 (2026-12-25)**, ran multi-writer transactions on the MVCC store for every embedded entry point (ADO.NET `BeginTransaction`, SQL `BEGIN`, the engine API and EF Core; issues #927, #929), refused a single-writer directory as MultiWriter with `DatabaseFactory.ConvertToMultiWriter` beside it (#926) and made uncommitted transactions crash-atomic on both layouts (#928).
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

@@ -1,6 +1,6 @@
-# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.20
+# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.21
 
-> Current package version **2.3.20**; the release notes below describe the version they name.
+> Current package version **2.3.21**; the release notes below describe the version they name.
 Network database server libraries for `SharpCoreDB` — the gRPC-first server that a database studio (SCDMS), an
 application or a service connects to.
 
@@ -12,10 +12,10 @@ application or a service connects to.
 
 ## What's new in 2.3.x (server side)
 
-- **2.3.20 — engine fixes only on the server side.** No server API or wire change: the release carries the multi-writer
+- **2.3.21 — engine fixes only on the server side.** No server API or wire change: the release carries the multi-writer
   layout marker (a single-writer open of a multi-writer directory is now refused with the mode named instead of read as
   an empty database), `ConcurrencyMode` as an ADO.NET connection-string option, and the single-file flush race fix
-  (#921). See `docs/CHANGELOG.md` › `[2.3.20]`.
+  (#921). See `docs/CHANGELOG.md` › `[2.3.21]`.
 - **2.3.18 — multi-writer sessions, row locks over the wire, and the PostgreSQL-wire feature set.** A database hosted
   with `ConcurrencyMode.MultiWriter` runs each session's transaction on the MVCC store (a write conflict answers
   retryable `40001`, gRPC `Aborted`); `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows rather than the
@@ -63,8 +63,8 @@ application or a service connects to.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.20
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.20
+dotnet add package SharpCoreDB.Server.Core --version 2.3.21
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.21
 ```
 
 ## Documentation

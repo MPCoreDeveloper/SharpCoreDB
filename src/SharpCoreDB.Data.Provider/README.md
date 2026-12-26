@@ -5,7 +5,7 @@
 
   **ADO.NET Data Provider for SharpCoreDB**
 
-  **Version:** 2.3.20
+  **Version:** 2.3.21
   **Status:** Production Ready
 
   [![NuGet Version](https://img.shields.io/nuget/v/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
@@ -18,10 +18,10 @@
 
 ---
 
-## Patch updates in v2.3.20
+## Patch updates in v2.3.21
 
--  **Aligned package metadata and version references to the synchronized 2.3.20 release line.**
--  Inherits the core 2.3.20 engine changes: `ConcurrencyMode` as an ADO.NET connection-string option (a single-writer and a multi-writer handle of one path never share a pool instance), a multi-writer database's layout marker (a single-writer open of one is refused with the mode named), and the single-file flush race fix (#921).
+-  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
+-  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
 -  No public API removed and no breaking change from 2.3.16.
 
 -  **Full ADO.NET Compliance** - Standard interfaces
@@ -37,9 +37,9 @@
 
 ---
 
-## Changes in v2.3.20
+## Changes in v2.3.21
 
-- Package version standardized to `v2.3.20`
+- Package version standardized to `v2.3.21`
 - Documentation refreshed to align with current provider behavior
 - Inherits core metadata durability and parser reliability fixes
 
@@ -48,7 +48,7 @@
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.20
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.21
 ```
 
 **Requirements:** .NET 11.0+
@@ -242,5 +242,5 @@ MIT License - See [LICENSE](../../LICENSE)
 
 ---
 
-**Last Updated:** April 26, 2026 | Version 2.3.20
+**Last Updated:** April 26, 2026 | Version 2.3.21
 

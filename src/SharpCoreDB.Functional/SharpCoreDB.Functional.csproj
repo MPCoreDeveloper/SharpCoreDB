@@ -7,13 +7,13 @@
     <Nullable>enable</Nullable>
 
     <PackageId>SharpCoreDB.Functional</PackageId>
-    <Version>2.3.20</Version>
+    <Version>2.3.21</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB.Functional</Product>
     <Description>Functional facade for SharpCoreDB with zero-dependency Option, Fin, Seq, and Unit types, fluent composition, and low-allocation wrappers for .NET 11 and C# 15.</Description>
     <Copyright>Copyright (c) 2026 MPCoreDeveloper</Copyright>
-    <PackageReleaseNotes>v2.3.20 (2026-12-25): transactions on a multi-writer database run on the MVCC store for every embedded entry point (ADO.NET BeginTransaction, SQL BEGIN, the engine API and EF Core; #927, #929) with per-connection handles and isolation; a single-writer directory is refused as MultiWriter and can be converted with DatabaseFactory.ConvertToMultiWriter (#926); an uncommitted transaction no longer survives a killed process (batch.undo journal and a single-file pre-transaction image, with a real process-kill test in CI; #928); the single-file flush tail persists a registry that turned dirty again (#921 follow-up). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.21 (2026-12-26): a process kill during a transaction no longer destroys or half-applies a database: single-file logs only the pages a transaction changes to a reused undo log (one write and one flush per captured range) and replays them on the next open, directory storage commits through one batch.commit journal with an end marker, and a random-kill loop runs in CI (#930); SQL Server's covering-index DDL is accepted (CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...): validated, stored with the definition and reported in information_schema.indexes.included_columns; #931); a grouped query's ORDER BY reads NULLS FIRST|LAST and COLLATE. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
     <PackageTags>sharpcoredb;functional;option;result;fin;monad;net11;csharp15</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/MPCoreDeveloper/SharpCoreDB</PackageProjectUrl>

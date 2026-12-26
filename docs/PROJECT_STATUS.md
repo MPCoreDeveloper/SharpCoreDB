@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.20 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.20 release on the main branch · ✅ 0 open issues · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 25, 2026
+**Version:** 2.3.21 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.21 release on the main branch · ✅ 0 open issues · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 26, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -24,19 +24,27 @@ all four are fixed at the sink (the metadata path oracle in `Database.ResolveDat
 see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
 *State 2026-12-12*.
 
-The **current release is `2.3.20` (2026-12-25)** — **a patch on the concurrent-writers release**. `ConcurrencyMode` is
-an ADO.NET connection-string option (`SingleWriter` default, `MultiWriter`; an unknown value throws), carried into
-`DatabaseConfig` and keyed by both connection pools, so a single-writer and a multi-writer handle of one path never
-share an instance; a `.scdb` path opened as `MultiWriter` is refused by the factory with `NotSupportedException`
-instead of opening as single-writer (#917). A multi-writer database records its layout in `mvcc.layout`, and a
-single-writer open of one is refused with an `InvalidOperationException` naming `ConcurrencyMode.MultiWriter` instead of
-reporting an empty database (requirement R-CW, phase 4 readiness). A single-file flush that races a queued write no
-longer leaves that write behind: the pending flag is raised after the enqueue, and a flush clears it only when the
-queue is empty and the registry holds nothing dirty, re-draining what arrived meanwhile — pinned in a fixed order by
-`SingleFileWriteQueueFlushTests.AWriteQueuedWhileAFlushIsInItsTail_IsPersistedByThatFlush` (#921). Suites on the release
-tree: 15 projects, 12 809 tests, 0 failed; **0 open issues**. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.20]`.
+The **current release is `2.3.21` (2026-12-26)** — **crash-atomic transactions on both layouts, SQL Server's
+covering-index DDL and grouped `ORDER BY` NULLS/COLLATE**. A process kill during a transaction no longer destroys or
+half-applies a database: single-file logs only the pages a transaction changes to a reused undo log
+(`<db>.scdb.txn.bak`, a header with the file's old length and a CRC per entry, one write and one flush per captured
+range) and replays them on the next open; directory storage commits through one `batch.commit` journal whose end
+marker is the commit point; a 2.3.20 whole-file image is restored only after block-by-block verification (#930; 2.3.20
+was unlisted on NuGet). `CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)` is accepted: the included columns are
+validated and stored with the definition (`PersistedIndexDto.IncludedColumns`), `information_schema.indexes` reports
+`included_columns`, and `CREATE CLUSTERED INDEX` is refused with its own message (#931). A grouped `ORDER BY` reads
+`NULLS FIRST|LAST` and `COLLATE`. Pinned by `TransactionCrashAtomicityTests`, `RandomKillLoopTests` and
+`CreateIndexIncludeClauseTests`. Core suite on the release tree: 10 081 tests, 0 failed, 1 skipped; **0 open issues**.
+Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.21]`.
 
-The **previous release was `2.3.18` (2026-12-25)** — **the concurrent-writers release (requirement R-CW, issue #917) plus
+The **previous release was `2.3.20` (2026-12-25)** — **a patch on the concurrent-writers release**: multi-writer
+transactions on the MVCC store for every embedded entry point (ADO.NET `BeginTransaction()`, SQL `BEGIN`, the engine
+API and EF Core, with per-connection handles; #927, #929), a single-writer directory refused as MultiWriter before
+anything is written, with `DatabaseFactory.ConvertToMultiWriter` to convert one (#926), and crash-atomic uncommitted
+transactions on both layouts (`batch.undo` journal and the single-file pre-transaction image; #928). 2.3.20 was
+unlisted on NuGet.org after the #930 report.
+
+The **2.3.18 release (2026-12-25)** was **the concurrent-writers release (requirement R-CW, issue #917) plus
 a PostgreSQL-wire feature pass**. `ConcurrencyMode.MultiWriter` puts a database's tables on an MVCC store:
 commit-LSN snapshots, append-only row versions with per-row first-committer-wins conflicts, a crash-safe log that is its
 own WAL, durable `DROP TABLE`, secondary indexes on the store, one shared `WHERE` evaluator for both layouts, and the

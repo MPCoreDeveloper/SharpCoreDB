@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.20 · 2026-12-25 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.21 · 2026-12-26 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -210,6 +210,14 @@ databases and the per-tenant databases a tenant gets provisioned with.
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.21 - crash-atomic transactions on both layouts, SQL Server's covering-index DDL, grouped ORDER BY NULLS/COLLATE (2026-12-26)
+
+- **#930** A process kill during a transaction no longer destroys or half-applies data. Single-file: a page-level undo log (`<db>.scdb.txn.bak`) logs only the pages a transaction changes — a header with the file's old length, one CRC per entry, one write and one flush per captured range — and the restore replays the entries and truncates back; the log file is opened once per handle and reused. Directory: `batch.commit` is the single commit point (appends, in-place overwrites and tombstone markers with an end marker: present = replay, absent = roll back). A 2.3.20 whole-file image is verified block by block before it replaces a database. Pinned by `TransactionCrashAtomicityTests` and `RandomKillLoopTests` (four random kills per layout in the default CI filter); 2.3.20 was unlisted on NuGet.
+- **#931** SQL Server's covering-index spelling: `CREATE [UNIQUE] [NON]CLUSTERED INDEX ... ON t (c) [USING BTREE|HASH] INCLUDE (c, ...)`. `NONCLUSTERED` is accepted, `CLUSTERED` is refused with its own message, the `INCLUDE` list is validated (visible column, not a key column, no duplicates) and stored with the definition (`PersistedIndexDto.IncludedColumns`) on all three layouts and through a logical copy; `information_schema.indexes` gains `included_columns`; a `USING` written after `INCLUDE` is honoured. Pinned by `CreateIndexIncludeClauseTests`.
+- **Grouped ORDER BY** reads `NULLS FIRST|LAST` and `COLLATE` (found by the seeded SQLite oracle).
+
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) - `[2.3.21]`.
 
 ### v2.3.20 - multi-writer transactions for every embedded entry point, the layout guard and conversion, crash-atomic transactions (2026-12-25)
 
@@ -521,9 +529,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.20)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.21)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.20**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.21**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

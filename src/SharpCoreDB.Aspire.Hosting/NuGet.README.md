@@ -10,7 +10,7 @@ var builder = DistributedApplication.CreateBuilder(args);
 
 var db = builder.AddSharpCoreDB("db")
     .WithServerContainer()
-    .WithImageTag("2.3.20")
+    .WithImageTag("2.3.21")
     .WithJwtSecret("replace-with-a-secret-of-at-least-32-characters");
 
 builder.Build().Run();

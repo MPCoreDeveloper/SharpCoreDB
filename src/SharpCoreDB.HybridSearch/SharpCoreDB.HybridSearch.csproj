@@ -12,7 +12,7 @@
     <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309</NoWarn>
 
     <PackageId>SharpCoreDB.HybridSearch</PackageId>
-    <Version>2.3.20</Version>
+    <Version>2.3.21</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB.HybridSearch</Product>
@@ -25,7 +25,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageIcon>SharpCoreDB.jpg</PackageIcon>
     <PackageReadmeFile>NuGet.README.md</PackageReadmeFile>
-    <PackageReleaseNotes>v2.3.20 (2026-12-25): transactions on a multi-writer database run on the MVCC store for every embedded entry point (ADO.NET BeginTransaction, SQL BEGIN, the engine API and EF Core; #927, #929) with per-connection handles and isolation; a single-writer directory is refused as MultiWriter and can be converted with DatabaseFactory.ConvertToMultiWriter (#926); an uncommitted transaction no longer survives a killed process (batch.undo journal and a single-file pre-transaction image, with a real process-kill test in CI; #928); the single-file flush tail persists a registry that turned dirty again (#921 follow-up). Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.21 (2026-12-26): a process kill during a transaction no longer destroys or half-applies a database: single-file logs only the pages a transaction changes to a reused undo log (one write and one flush per captured range) and replays them on the next open, directory storage commits through one batch.commit journal with an end marker, and a random-kill loop runs in CI (#930); SQL Server's covering-index DDL is accepted (CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...): validated, stored with the definition and reported in information_schema.indexes.included_columns; #931); a grouped query's ORDER BY reads NULLS FIRST|LAST and COLLATE. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

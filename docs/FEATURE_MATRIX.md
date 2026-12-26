@@ -1,20 +1,24 @@
-# SharpCoreDB Feature Matrix (2.3.20)
+# SharpCoreDB Feature Matrix (2.3.21)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.20** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.21** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status measured 2026-12-25 on `master` (Release build, CI filter): core suite **10 000 / 0 failed / 1 skipped**,
-> server integration **999 / 0 / 0**, VectorSearch **372 / 0**, EF Core **180 / 0**, linq2db **99 / 0**, plus nine
-> further test projects (Analytics 393, CQRS 99, EventSourcing 90, Functional 98, Functional.Dapper 3,
-> Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Provider.Sync 137, Search 272 — **1 159 / 0**):
-> **12 809 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
+> Status measured 2026-12-26 on `master` (Release build, CI filter): core suite **10 081 / 0 failed / 1 skipped**;
+> the package suites as last measured on 2026-12-25: server integration **999 / 0 / 0**, VectorSearch **372 / 0**,
+> EF Core **180 / 0**, linq2db **99 / 0**, plus nine further test projects (Analytics 393, CQRS 99, EventSourcing 90,
+> Functional 98, Functional.Dapper 3, Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44,
+> Provider.Sync 137, Search 272 — **1 159 / 0**): **12 890 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
-> **2.3.20** is a patch on the concurrent-writers release: `ConcurrencyMode` as an ADO.NET connection-string option
-> (`SingleWriter` default, `MultiWriter`), carried into `DatabaseConfig` with both connection pools keyed by the mode and
-> a `.scdb` path refusing `MultiWriter` (#917); the `mvcc.layout` marker that makes a single-writer open of a
-> multi-writer directory a refusal naming the mode instead of an empty database (R-CW phase 4 readiness); and the
-> single-file flush race fix (#921) — the pending flag raised after the enqueue, a flush clearing it only on an empty
-> queue and a clean registry, and a fixed-order test that is red on the pre-fix logic — see
-> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.20]`.
+> **2.3.21** makes a process kill during a transaction harmless on both layouts: single-file logs only the pages a
+> transaction changes to a reused undo log (`<db>.scdb.txn.bak`, one write and one flush per captured range), directory
+> storage commits through one `batch.commit` journal with an end marker, and a 2.3.20 whole-file image is verified
+> block by block before it replaces a database (#930; 2.3.20 was unlisted on NuGet). It accepts SQL Server's
+> covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, validated and reported in
+> `information_schema.indexes.included_columns`; `CREATE CLUSTERED INDEX` refused with its own message; #931) and reads
+> `NULLS FIRST|LAST` and `COLLATE` in a grouped `ORDER BY` — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.21]`.
+> **2.3.20** was a patch on the concurrent-writers release: multi-writer transactions on the MVCC store for every
+> embedded entry point (ADO.NET `BeginTransaction`, SQL `BEGIN`, the engine API and EF Core; #927, #929), a
+> single-writer directory refused as MultiWriter with `DatabaseFactory.ConvertToMultiWriter` beside it (#926), and
+> crash-atomic uncommitted transactions on both layouts (#928) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.20]`.
 > **2.3.18** was the concurrent-writers release (requirement R-CW, issue #917) plus a PostgreSQL-wire feature pass:
 > `ConcurrencyMode.MultiWriter` on an MVCC store (commit-LSN snapshots, first-committer-wins row conflicts, a
 > crash-safe log that is its own WAL, durable `DROP TABLE`, secondary indexes, one shared `WHERE` evaluator, the
