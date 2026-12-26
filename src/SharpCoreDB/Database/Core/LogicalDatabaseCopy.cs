@@ -307,8 +307,14 @@ internal static class LogicalDatabaseCopy
                 {
                     var unique = definition.IsUnique ? "UNIQUE " : string.Empty;
                     var usingClause = definition.Kind == PersistedIndexDto.BTreeKind ? " USING BTREE" : string.Empty;
+
+                    // Issue #931: a covering index's INCLUDE list is part of the definition; rebuilding the statement
+                    // from the DTO without it made the copy describe a different index than the source.
+                    var includeClause = definition.IncludedColumns is { Count: > 0 } included
+                        ? $" INCLUDE ({string.Join(", ", included.Select(Quote))})"
+                        : string.Empty;
                     target.ExecuteSQL(
-                        $"CREATE {unique}INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){usingClause}");
+                        $"CREATE {unique}INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){usingClause}{includeClause}");
                 }
             }
             catch (Exception exception)

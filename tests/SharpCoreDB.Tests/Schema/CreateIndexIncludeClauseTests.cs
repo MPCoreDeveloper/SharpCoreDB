@@ -211,6 +211,31 @@ public sealed class CreateIndexIncludeClauseTests : IDisposable
         Assert.Equal("classification1,classification2", Convert.ToString(row["included_columns"]));
     }
 
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("page-based")]
+    public void LogicalCopy_PreservesTheIncludedColumns(string mode)
+    {
+        // The logical copy (backup, password change, conversion, directory-to-single-file) rebuilds every index from its
+        // definition; a rebuilt statement without the INCLUDE list described a different index than the source.
+        var sourcePath = Path.Combine(this._root, "copy_source_" + mode);
+        CreateAndClose(mode, sourcePath, "CREATE NONCLUSTERED INDEX ix_notes_body ON notes(body) INCLUDE (classification1, classification2)");
+
+        var targetPath = Path.Combine(this._root, "copy_target_" + mode);
+        var source = Open(mode, sourcePath);
+        var target = Open(mode, targetPath);
+        LogicalDatabaseCopy.Copy(source, target);
+        target.Flush();
+        (target as IDisposable)?.Dispose();
+        this._opened.Remove(target);
+
+        var rows = Open(mode, targetPath).ExecuteQuery(
+            "SELECT included_columns FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'ix_notes_body'");
+
+        var row = Assert.Single(rows);
+        Assert.Equal("classification1,classification2", Convert.ToString(row["included_columns"]));
+    }
+
     private static void CreateNotes(IDatabase db)
     {
         db.ExecuteSQL("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, classification1 INTEGER, classification2 INTEGER)");
@@ -229,9 +254,12 @@ public sealed class CreateIndexIncludeClauseTests : IDisposable
 
     private IDatabase Open(string mode, string path)
     {
-        var db = mode == "single-file"
-            ? _factory.CreateWithOptions(path, "pw", DatabaseOptions.CreateSingleFileDefault())
-            : _factory.Create(path, "pw");
+        var db = mode switch
+        {
+            "single-file" => _factory.CreateWithOptions(path, "pw", DatabaseOptions.CreateSingleFileDefault()),
+            "page-based" => _factory.Create(path, "pw", config: new DatabaseConfig { StorageEngineType = StorageEngineType.PageBased }),
+            _ => _factory.Create(path, "pw"),
+        };
 
         this._opened.Add(db);
         return db;
