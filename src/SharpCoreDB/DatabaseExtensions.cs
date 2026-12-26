@@ -2549,6 +2549,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         bool droppedImpliedSchema = isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase)
             && DropSingleFileSchemaTables(sql);
 
+        // Issue #974 follow-up (D1): a view statement inside an open transaction joins it. The parser owns the view
+        // registry but its DDL hook keys on the directory layout's database, so the single-file layout records the
+        // undo here: the view the statement replaced (or null) comes back and the catalog block is rewritten.
+        string? viewDdlName = isView && _isBatchUpdateActive ? TryReadViewDdlName(sql) : null;
+        ViewDefinition? previousView = viewDdlName is null ? null : GetSqlParser().TryGetView(viewDdlName);
+
         if (!droppedImpliedSchema)
         {
             ExecuteDMLInternal(sql, null);
@@ -2563,7 +2569,70 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             PersistCatalog();
         }
 
+        if (viewDdlName is not null)
+        {
+            var restoredView = previousView;
+            var viewNameForUndo = viewDdlName;
+            Services.DdlTransactionLog.For(this).Record(undo: () =>
+            {
+                var undoParser = GetSqlParser();
+                if (restoredView is null)
+                {
+                    undoParser.RemoveViewForUndo(viewNameForUndo);
+                }
+                else
+                {
+                    undoParser.RegisterPersistedView(
+                        restoredView.Name, restoredView.SelectQuery, restoredView.IsMaterialized,
+                        restoredView.Columns, restoredView.WithCheckOption);
+                }
+
+                PersistCatalog();
+            });
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// Reads the view name of a <c>CREATE [MATERIALIZED] VIEW [IF NOT EXISTS] name</c> or <c>DROP VIEW [IF EXISTS]
+    /// name</c> statement (issue #974 follow-up: the undo of a view DDL needs the name of the view).
+    /// </summary>
+    /// <param name="sql">The statement as written.</param>
+    /// <returns>The unquoted view name, or <see langword="null"/> when the statement is not one of the two.</returns>
+    private static string? TryReadViewDdlName(string sql)
+    {
+        var tokens = Services.SqlStatementTokenizer.Tokenize(sql);
+        int index = 0;
+        if (tokens.Count == 0)
+        {
+            return null;
+        }
+
+        bool isCreate = tokens[index].Equals("CREATE", StringComparison.OrdinalIgnoreCase);
+        if (!isCreate && !tokens[index].Equals("DROP", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        index++;
+        if (isCreate && index < tokens.Count && tokens[index].Equals("MATERIALIZED", StringComparison.OrdinalIgnoreCase))
+        {
+            index++;
+        }
+
+        if (index >= tokens.Count || !tokens[index].Equals("VIEW", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        index++;
+        if (index + 1 < tokens.Count && tokens[index].Equals("IF", StringComparison.OrdinalIgnoreCase))
+        {
+            index += 2; // IF [NOT] EXISTS
+        }
+
+        return index < tokens.Count ? tokens[index].Trim('"', '`', '[', ']') : null;
     }
 
     /// <summary>
@@ -2649,6 +2718,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// so a capture cannot drop an object this handle did not touch. The table-level CHECK section is left untouched —
     /// it is maintained by the table DDL paths.
     /// </remarks>
+    /// <summary>
+    /// Issue #974 follow-up (D1): rewrites the catalog block after a rolled-back view DDL restored the parser's
+    /// registry, so the next handle reads the undone state.
+    /// </summary>
+    internal void PersistCatalogForDdlUndo() => PersistCatalog();
+
     private void PersistCatalog()
     {
         if (_sqlParser is null)
@@ -2786,6 +2861,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
         // the index instead of only replacing the record.
+        var previousDefinition = table.RegisteredIndexDefinitions.FirstOrDefault(
+            existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
         if (dropExisting)
         {
             table.RemoveIndexDefinition(indexName);
@@ -2802,6 +2879,22 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         });
 
         PersistTableCatalog(tableName, table);
+
+        // Issue #974 follow-up (D1): a CREATE INDEX inside an open transaction joins it — ROLLBACK drops the index
+        // again (or puts back the declaration it replaced) and rewrites the catalog entry.
+        if (_isBatchUpdateActive)
+        {
+            Services.DdlTransactionLog.For(this).Record(undo: () =>
+            {
+                table.RemoveIndexDefinition(indexName);
+                if (previousDefinition is not null)
+                {
+                    table.RegisterIndexDefinition(previousDefinition);
+                }
+
+                PersistTableCatalog(tableName, table);
+            });
+        }
     }
 
     private void ExecuteDropIndexInternal(string sql)
@@ -2829,6 +2922,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 throw IndexMaintenanceSql.MissingTable(onTable);
             }
 
+            var droppedOnTable = owner.RegisteredIndexDefinitions.FirstOrDefault(
+                existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
             if (!owner.RemoveIndexDefinition(indexName))
             {
                 if (!ifExists)
@@ -2840,17 +2935,45 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             PersistTableCatalog(onTable, owner);
+
+            // Issue #974 follow-up (D1): a DROP INDEX inside an open transaction joins it — ROLLBACK puts the
+            // declaration back and rewrites the catalog entry.
+            if (_isBatchUpdateActive && droppedOnTable is not null)
+            {
+                var restore = droppedOnTable;
+                Services.DdlTransactionLog.For(this).Record(undo: () =>
+                {
+                    owner.RegisterIndexDefinition(restore);
+                    PersistTableCatalog(onTable, owner);
+                });
+            }
+
             return;
         }
 
         foreach (var (tableName, table) in _tables)
         {
+            var droppedOnTable = table.RegisteredIndexDefinitions.FirstOrDefault(
+                existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
             if (!table.RemoveIndexDefinition(indexName))
             {
                 continue;
             }
 
             PersistTableCatalog(tableName, table);
+
+            // Issue #974 follow-up (D1): a DROP INDEX inside an open transaction joins it — ROLLBACK puts the
+            // declaration back and rewrites the catalog entry.
+            if (_isBatchUpdateActive && droppedOnTable is not null)
+            {
+                var restore = droppedOnTable;
+                Services.DdlTransactionLog.For(this).Record(undo: () =>
+                {
+                    table.RegisterIndexDefinition(restore);
+                    PersistTableCatalog(tableName, table);
+                });
+            }
+
             return;
         }
 

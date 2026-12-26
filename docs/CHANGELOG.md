@@ -327,6 +327,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction are undone by `ROLLBACK` (issue #974 follow-up,
+  decision D1).** The DDL transaction log covered `CREATE TABLE`, `DROP TABLE` and `ALTER TABLE … ADD COLUMN`, but an
+  index or a view created inside `BEGIN` survived the rollback and a dropped one stayed gone — SQLite undoes those
+  too. Both layouts now record the step in `DdlTransactionLog`: `SqlParser` for the directory layout
+  (`ExecuteCreateIndex`, `ExecuteDropIndex` — both the SQLite and the T-SQL `ON table` spelling —, `ExecuteCreateView`,
+  `ExecuteDropView`), the single-file database for its own index path (`ExecuteCreateIndexInternal`,
+  `ExecuteDropIndexInternal`, which also rewrites the table's catalog entry) and its view path (`ExecuteCatalogDdl`
+  restores the parser's view registry and the catalog block). A replaced definition (a second `CREATE INDEX` of the same
+  name, `DROP_EXISTING = ON`) is restored, not just removed. Pinned by `DdlIndexViewInTransactionTests` (6 cases × both
+  layouts, each checked after a reopen: rollback/commit after `CREATE INDEX`, rollback after `DROP INDEX`, rollback/commit
+  after `CREATE VIEW`, rollback after `DROP VIEW`): red on master 8 of 12 (the four rollback cases on both layouts),
+  green 12/12; canaries `DdlInTransactionTests`, `SavepointFollowupTests`, `ViewPersistenceTests`,
+  `CreateUniqueIndexDuplicatesTests` 67/67. Still open on the multi-writer (MVCC) layout, recorded for a follow-up:
+  `DROP TABLE` inside an open MVCC transaction is refused ("DDL is exclusive"), while `CREATE INDEX` / `CREATE VIEW`
+  there are accepted and not undone by `ROLLBACK`.
+
 - **`ALTER TABLE … ADD COLUMN` after a write in the same transaction no longer loses committed rows (issue #1004).**
   On the directory layout `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER; COMMIT;` left
   only `(1, 0)` after a reopen (rows 2 and 3 gone), and `DELETE` before the `ALTER` lost row 2 — the transaction
