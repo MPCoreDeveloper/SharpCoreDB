@@ -155,6 +155,67 @@ public sealed class TsqlQuerySyntaxTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INT PRIMARY KEY, [v] TEXT)");
+            db.ExecuteSQL("INSERT INTO [t] ([id], [v]) VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+
+            // UPDATE TOP (n): exactly one row is updated, the others keep their value.
+            db.ExecuteSQL("UPDATE TOP (1) [t] SET [v] = 'x'");
+            Assert.Equal(1, db.ExecuteQuery("SELECT [id] FROM [t] WHERE [v] = 'x'").Count());
+            Assert.Equal(2, db.ExecuteQuery("SELECT [id] FROM [t] WHERE [v] <> 'x'").Count());
+
+            // With a WHERE clause and the un-parenthesised count.
+            db.ExecuteSQL("UPDATE TOP 1 [t] SET [v] = 'y' WHERE [v] <> 'x'");
+            Assert.Equal(1, db.ExecuteQuery("SELECT [id] FROM [t] WHERE [v] = 'y'").Count());
+
+            // DELETE TOP (1) FROM t removes one row; DELETE TOP n t (no FROM) works too.
+            db.ExecuteSQL("DELETE TOP (1) FROM [t]");
+            Assert.Equal(2, db.ExecuteQuery("SELECT [id] FROM [t]").Count());
+            db.ExecuteSQL("DELETE TOP 5 [t]");
+            Assert.Empty(db.ExecuteQuery("SELECT [id] FROM [t]"));
+
+            // A TOP larger than the matched set deletes what matches and no more.
+            db.ExecuteSQL("INSERT INTO [t] ([id], [v]) VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+            db.ExecuteSQL("DELETE TOP (10) FROM [t] WHERE [v] = 'b'");
+            Assert.Equal(2, db.ExecuteQuery("SELECT [id] FROM [t]").Count());
+
+            // The subquery route (WHERE … IN (SELECT …)) is limited the same way.
+            db.ExecuteSQL("CREATE TABLE [u] ([id] INT PRIMARY KEY)");
+            db.ExecuteSQL("INSERT INTO [u] ([id]) VALUES (1), (2), (3)");
+            db.ExecuteSQL("DELETE TOP (1) FROM [u] WHERE [id] IN (SELECT [id] FROM [u])");
+            Assert.Equal(2, db.ExecuteQuery("SELECT [id] FROM [u]").Count());
+        });
+    }
+
+    [Fact]
+    public void RewriteTopOnDml_TurnsTopIntoATrailingLimit()
+    {
+        Assert.Equal("UPDATE [t] SET [v] = 'x' LIMIT 1", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTopOnDml("UPDATE TOP (1) [t] SET [v] = 'x'"));
+        Assert.Equal("DELETE FROM [t] WHERE [v] = 'a' LIMIT 2", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTopOnDml("DELETE TOP (2) FROM [t] WHERE [v] = 'a'"));
+        Assert.Equal("DELETE FROM [t] LIMIT 1", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTopOnDml("DELETE TOP 1 [t]"));
+        Assert.Equal("SELECT TOP (1) [id] FROM [t]", SharpCoreDB.Services.TsqlQuerySyntax.RewriteTopOnDml("SELECT TOP (1) [id] FROM [t]"));
+    }
+
+    [Fact]
+    public void ParseUpdate_ReadsTheTrailingLimitAndKeepsTheSetList()
+    {
+        var parsed = SharpCoreDB.Services.SqlDmlTarget.ParseUpdate("UPDATE [t] SET [v] = 'x' LIMIT 1", allowRowLimit: true);
+        Assert.Equal(1, parsed.RowLimit);
+        Assert.Equal("[v] = 'x'", parsed.Tail);
+
+        // Without the T-SQL row-limit reading the LIMIT stays leftover text, as before (the other profiles do not
+        // read a row-limited UPDATE, and a row-limited DELETE is refused as leftover text — DeleteAliasTests).
+        var plain = SharpCoreDB.Services.SqlDmlTarget.ParseUpdate("UPDATE [t] SET [v] = 'x' LIMIT 1");
+        Assert.Null(plain.RowLimit);
+        Assert.Contains("LIMIT 1", plain.Tail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void PlainSelectWithIntoInALiteral_IsNotRewritten(bool singleFile)
     {
         Run(singleFile, db =>

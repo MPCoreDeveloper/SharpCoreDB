@@ -443,6 +443,63 @@ public interface ITable
         throw new NotSupportedException($"{GetType().Name} does not support a DELETE through a row predicate.");
 
     /// <summary>
+    /// Updates at most <paramref name="rowLimit"/> rows matching <paramref name="where"/> and returns the number of
+    /// affected rows: the row-limited UPDATE that a T-SQL <c>UPDATE TOP (n)</c> is rewritten to (issue #941). A
+    /// <see langword="null"/> limit is the unrestricted statement. The default implementation refuses a limit — it
+    /// would otherwise update every matching row — and <see cref="DataStructures.Table"/> and
+    /// <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="where">The where clause string.</param>
+    /// <param name="updates">The updates to apply.</param>
+    /// <param name="rowLimit">The most rows to update, or <see langword="null"/> for all of them.</param>
+    /// <returns>The number of affected rows.</returns>
+    int UpdateAffectedCount(string? where, Dictionary<string, object> updates, int? rowLimit) =>
+        rowLimit is null
+            ? UpdateAffectedCount(where, updates)
+            : throw new NotSupportedException($"{GetType().Name} does not support a row-limited UPDATE (TOP n).");
+
+    /// <summary>
+    /// Updates at most <paramref name="rowLimit"/> rows for which <paramref name="rowPredicate"/> is true: the
+    /// predicate form, for a row-limited UPDATE whose WHERE holds a subquery. The default implementation refuses a
+    /// limit; <see cref="DataStructures.Table"/> and <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="updates">The column updates to apply.</param>
+    /// <param name="rowLimit">The most rows to update, or <see langword="null"/> for all of them.</param>
+    /// <returns>The number of affected rows.</returns>
+    int UpdateAffectedCount(Func<Dictionary<string, object>, bool> rowPredicate, Dictionary<string, object> updates, int? rowLimit) =>
+        rowLimit is null
+            ? UpdateAffectedCount(rowPredicate, updates)
+            : throw new NotSupportedException($"{GetType().Name} does not support a row-limited UPDATE (TOP n).");
+
+    /// <summary>
+    /// Deletes at most <paramref name="rowLimit"/> rows matching <paramref name="where"/> and returns them: the
+    /// row-limited DELETE that a T-SQL <c>DELETE TOP (n)</c> is rewritten to (issue #941). A <see langword="null"/>
+    /// limit is the unrestricted statement. The default implementation refuses a limit and
+    /// <see cref="DataStructures.Table"/> and <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="where">The where clause string.</param>
+    /// <param name="rowLimit">The most rows to delete, or <see langword="null"/> for all of them.</param>
+    /// <returns>The rows that were deleted (pre-delete values).</returns>
+    List<Dictionary<string, object>> DeleteAffectedRows(string? where, int? rowLimit) =>
+        rowLimit is null
+            ? DeleteAffectedRows(where)
+            : throw new NotSupportedException($"{GetType().Name} does not support a row-limited DELETE (TOP n).");
+
+    /// <summary>
+    /// Deletes at most <paramref name="rowLimit"/> rows for which <paramref name="rowPredicate"/> is true and returns
+    /// them: the predicate form, for a row-limited DELETE whose WHERE holds a subquery. The default implementation
+    /// refuses a limit; <see cref="DataStructures.Table"/> and <see cref="SingleFileTable"/> implement it.
+    /// </summary>
+    /// <param name="rowPredicate">The predicate a row must satisfy.</param>
+    /// <param name="rowLimit">The most rows to delete, or <see langword="null"/> for all of them.</param>
+    /// <returns>The rows that were deleted (pre-delete values).</returns>
+    List<Dictionary<string, object>> DeleteAffectedRows(Func<Dictionary<string, object>, bool> rowPredicate, int? rowLimit) =>
+        rowLimit is null
+            ? DeleteAffectedRows(rowPredicate)
+            : throw new NotSupportedException($"{GetType().Name} does not support a row-limited DELETE (TOP n).");
+
+    /// <summary>
     /// Finds a single row by primary key value, bypassing SQL parsing.
     /// Returns null if not found.
     /// </summary>

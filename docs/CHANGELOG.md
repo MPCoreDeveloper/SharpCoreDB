@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`UPDATE TOP (n)` and `DELETE TOP (n)` (spec 013 FR-9, issue #941, slice 4 — T023's row-limited DML).**
+  `TsqlQuerySyntax.RewriteTopOnDml` rewrites the statement's own verb: `UPDATE TOP (1) [t] SET [v] = 'x'` →
+  `UPDATE [t] SET [v] = 'x' LIMIT 1`, `DELETE TOP (1) FROM [t] …` → `DELETE FROM [t] … LIMIT 1` (a `DELETE TOP (1) [t]`
+  without `FROM` gains it). The trailing `LIMIT <n>` is read by `SqlDmlTarget` (`Parsed.RowLimit`, only when the T-SQL
+  profile asks for it, so Native and Sqlite keep refusing a `LIMIT` left over after a DML statement) — at the statement's
+  own level, so a `LIMIT` inside a subquery or a literal is untouched — and the row cap is enforced where the rows are:
+  `Table.UpdateAffectedCount(where, updates, rowLimit)` / `DeleteAffectedRows(where, rowLimit)` (first *n* matched rows)
+  and the same four overloads on `SingleFileTable`, with the predicate forms carrying a counting wrapper for the
+  subquery routes (`DELETE TOP (1) FROM [u] WHERE [id] IN (SELECT …)` removes one row). `ITable` gained the four
+  members with default implementations that refuse a limit for third-party tables. `UPDATE TOP (n)` with a value
+  computed from the row (`SET col = expression`) is refused by name rather than updating every row.
+  Pinned by `TsqlQuerySyntaxTests.UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows`,
+  `RewriteTopOnDml_TurnsTopIntoATrailingLimit` and `ParseUpdate_ReadsTheTrailingLimitAndKeepsTheSetList` (both layouts);
+  **red proof 2/16 failed before, 18/18 green after**.
 - **`TOP n PERCENT` and `TOP n WITH TIES` (spec 013 FR-9, issue #941, slice 3).** The T-SQL `TOP` rewrite now reads
   the two clauses SQL Server puts after the count: `TOP n PERCENT` becomes `FETCH FIRST n PERCENT ROWS ONLY` and the
   count is read from the result set — **ceiling(n × rows / 100)**, SQL Server's "fractional values are rounded up to

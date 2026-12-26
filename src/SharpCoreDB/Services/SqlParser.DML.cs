@@ -4903,7 +4903,9 @@ public partial class SqlParser
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
         // Parse UPDATE SQL: UPDATE table [[AS] alias] SET col=val WHERE condition
-        var updateTarget = SqlDmlTarget.ParseUpdate(sqlWithoutReturning);
+        // The trailing LIMIT of a row-limited UPDATE is the T-SQL spelling's internal form (issue #941), so only the
+        // T-SQL profile reads it; another profile still refuses the leftover text.
+        var updateTarget = SqlDmlTarget.ParseUpdate(sqlWithoutReturning, allowRowLimit: IsTSqlProfile);
 
         var tableName = SqlIdentifierScanner.IdentifierText(updateTarget.TableToken.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
@@ -4930,7 +4932,9 @@ public partial class SqlParser
         // A subquery in the WHERE or a SET value is answered by the AST evaluator (SqlParser.DML.Subqueries).
         if (ContainsSubquery(setList) || ContainsSubquery(whereClause))
         {
-            ExecuteUpdateThroughAst(updateTarget.NormalizedSql, tableName, table, wal, withExecutor, returningColumns, setDefaults);
+            ExecuteUpdateThroughAst(
+                updateTarget.NormalizedSql, tableName, table, wal, withExecutor, returningColumns, setDefaults,
+                updateTarget.RowLimit);
             return;
         }
 
@@ -5024,8 +5028,14 @@ public partial class SqlParser
         // count, so change-tracking no longer needs a separate full Select pass (the old code
         // materialized every matching row just to count them).
         var affectedCount = computed is null
-            ? table.UpdateAffectedCount(whereClause, updates)
-            : table.UpdateAffectedCount(whereClause, updates!, computed);
+            ? (updateTarget.RowLimit is { } updateLimit
+                ? table.UpdateAffectedCount(whereClause, updates, updateLimit)
+                : table.UpdateAffectedCount(whereClause, updates))
+            : (updateTarget.RowLimit is null
+                ? table.UpdateAffectedCount(whereClause, updates!, computed)
+                : throw new NotSupportedException(
+                    "UPDATE TOP (n) with a value computed from the row (SET col = expression) is not supported: " +
+                    "only constant SET values can be limited by TOP."));
         LastChanges = affectedCount;
         _totalChanges += affectedCount;
 
@@ -5110,7 +5120,7 @@ public partial class SqlParser
         var returningColumns = TryExtractReturningColumns(sql, out var sqlWithoutReturning);
 
         // Parse DELETE SQL: DELETE FROM table [[AS] alias] [WHERE condition]
-        var deleteTarget = SqlDmlTarget.ParseDelete(sqlWithoutReturning);
+        var deleteTarget = SqlDmlTarget.ParseDelete(sqlWithoutReturning, allowRowLimit: IsTSqlProfile);
 
         var tableName = SqlIdentifierScanner.IdentifierText(deleteTarget.TableToken.AsSpan()).Trim('\'');
         if (!tables.TryGetValue(tableName, out var table))
@@ -5143,8 +5153,8 @@ public partial class SqlParser
         SqlForeignKeyEnforcement.BeforeDelete(tables, tableName, table, whereClause);
 
         var affectedRows = ContainsSubquery(whereClause)
-            ? DeleteThroughAst(deleteTarget.NormalizedSql, tableName, table, withExecutor)
-            : table.DeleteAffectedRows(whereClause);
+            ? DeleteThroughAst(deleteTarget.NormalizedSql, tableName, table, withExecutor, deleteTarget.RowLimit)
+            : table.DeleteAffectedRows(whereClause, deleteTarget.RowLimit);
         var affectedCount = affectedRows.Count;
 
         if (returningColumns is not null)

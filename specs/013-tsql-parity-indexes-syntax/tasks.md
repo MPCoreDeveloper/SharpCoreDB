@@ -196,7 +196,12 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
   `PERCENT`, `ApplyWindowing` taking `ceiling(n × rows / 100)`) and `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`,
   refused without a top-level `ORDER BY` with SQL Server's wording (`TsqlQuerySyntax.HasTopLevelOrderBy`).
   `TsqlQuerySyntaxTests.TopPercent_CountsInSqlServersRounding` / `TopWithTies_KeepsTheRowsTiedOnTheOrderKey` (red 4/14
-  before, 14/14 after); T-SQL + paging/set-operation classes 321/321. **Still open:** `TOP` on `UPDATE`/`DELETE`, and
+  before, 14/14 after); T-SQL + paging/set-operation classes 321/321. **`UPDATE`/`DELETE TOP (n)` done 2026-12-26
+  (issue #941, slice 4):** `TsqlQuerySyntax.RewriteTopOnDml` appends a trailing `LIMIT n` (read by
+  `SqlDmlTarget.Parsed.RowLimit`) and `Table`/`SingleFileTable` cap the matched rows
+  (`UpdateAffectedCount(where, updates, rowLimit)`, `DeleteAffectedRows(where, rowLimit)` plus the predicate forms for
+  the subquery routes); `ITable` has the four members as default-refusing members.
+  `TsqlQuerySyntaxTests.UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows` (red 2/16 before, 18/18 after). **Still open:**
   the token-level rewrite (`TsqlTopPattern` is still one statement-anchored regex, so a `TOP` inside a subquery is not
   rewritten in place).
 - [ ] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.

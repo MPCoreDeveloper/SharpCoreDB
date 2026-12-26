@@ -80,6 +80,95 @@ internal static class TsqlQuerySyntax
     }
 
     /// <summary>
+    /// Rewrites T-SQL's row-limited DML into the engine's spelling: <c>UPDATE TOP (n) t SET …</c> →
+    /// <c>UPDATE t SET … LIMIT n</c> and <c>DELETE TOP (n) FROM t …</c> → <c>DELETE FROM t … LIMIT n</c> (a
+    /// <c>DELETE TOP (n) t …</c> without <c>FROM</c> gains it). Only the statement's own opening verb is read, so a
+    /// <c>TOP</c> in a subquery or in a select list is untouched, and a <c>TOP n PERCENT</c> on DML is left for the
+    /// parser to refuse rather than being rewritten into an absolute count.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement rewritten.</returns>
+    internal static string RewriteTopOnDml(string sql)
+    {
+        int start = SkipWhitespace(sql, 0);
+        if (IsKeywordAt(sql, start, "UPDATE"))
+        {
+            if (TryReadTopClause(sql, start + "UPDATE".Length, out int afterTop, out int count))
+            {
+                return WithTrailingLimit(sql[..start] + "UPDATE " + sql[afterTop..].TrimStart(), count);
+            }
+        }
+        else if (IsKeywordAt(sql, start, "DELETE"))
+        {
+            if (TryReadTopClause(sql, start + "DELETE".Length, out int afterTop, out int count))
+            {
+                string rest = sql[afterTop..].TrimStart();
+                return WithTrailingLimit(
+                    sql[..start] + "DELETE " + (IsKeywordAt(rest, 0, "FROM") ? rest : "FROM " + rest), count);
+            }
+        }
+
+        return sql;
+    }
+
+    /// <summary>Appends <c>LIMIT &lt;n&gt;</c> to the statement, keeping a trailing semicolon last.</summary>
+    private static string WithTrailingLimit(string statement, int count)
+    {
+        string trimmed = statement.TrimEnd();
+        bool semicolon = trimmed.EndsWith(';');
+        if (semicolon)
+        {
+            trimmed = trimmed[..^1].TrimEnd();
+        }
+
+        return trimmed + " LIMIT " + count.ToString(System.Globalization.CultureInfo.InvariantCulture) + (semicolon ? ";" : string.Empty);
+    }
+
+    /// <summary>Reads <c>TOP ( n )</c> or <c>TOP n</c> at <paramref name="index"/>; false when there is none.</summary>
+    private static bool TryReadTopClause(string sql, int index, out int afterTop, out int count)
+    {
+        afterTop = index;
+        count = 0;
+        int at = SkipWhitespace(sql, index);
+        if (!IsKeywordAt(sql, at, "TOP"))
+        {
+            return false;
+        }
+
+        at = SkipWhitespace(sql, at + "TOP".Length);
+        bool parenthesised = at < sql.Length && sql[at] == '(';
+        if (parenthesised)
+        {
+            at = SkipWhitespace(sql, at + 1);
+        }
+
+        int digits = at;
+        while (at < sql.Length && char.IsAsciiDigit(sql[at]))
+        {
+            at++;
+        }
+
+        if (at == digits || !int.TryParse(sql.AsSpan(digits, at - digits), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out count))
+        {
+            return false;
+        }
+
+        if (parenthesised)
+        {
+            at = SkipWhitespace(sql, at);
+            if (at >= sql.Length || sql[at] != ')')
+            {
+                return false;
+            }
+
+            at++;
+        }
+
+        afterTop = at;
+        return true;
+    }
+
+    /// <summary>
     /// Rewrites T-SQL's <c>CROSS APPLY</c> and <c>OUTER APPLY</c> into the engine's lateral joins:
     /// <c>CROSS JOIN LATERAL ( … ) x</c> and <c>LEFT JOIN LATERAL ( … ) x ON 1 = 1</c>, which the SELECT executor
     /// already evaluates per outer row (the OUTER form keeps an unmatched left row with NULLs). Only an applied
