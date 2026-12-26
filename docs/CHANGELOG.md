@@ -370,6 +370,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
   TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
   `Update|Delete` 665/665.
+- **`CREATE UNIQUE INDEX` refuses to build over rows that already violate the key, on the directory layout too (issue
+  #978, outside review E.5).** With rows `(1,'x',10)` and `(2,'x',20)` the directory layout accepted
+  `CREATE UNIQUE INDEX ux ON t(a)` and left a "unique" index holding two rows with the same key — a declared constraint
+  that was not enforced, created by a statement that reported success; the single-file layout and SQLite refuse it
+  (`UNIQUE constraint failed: t.a`). The single-file path validated through `SingleFileTable.VerifyUniqueIndexCanBeCreated`
+  before recording the definition; the directory `ExecuteCreateIndex` did not.
+  `Table.VerifyUniqueIndexCanBeCreated` is the directory twin — it walks the table's rows and builds each key with the
+  shared `CompositeKey` (collation-aware, composite keys included, a NULL in any key column never conflicts, as in
+  SQLite) — and `ExecuteCreateIndex` calls it before the index is registered, so a refused statement leaves no index in
+  the catalogue and none after a reopen. Pinned by `CreateUniqueIndexDuplicatesTests` (6 cases × both layouts: unique
+  over existing duplicates, composite over existing duplicates, composite over distinct pairs succeeding and then
+  refusing a duplicate `INSERT`, duplicate `INSERT` and `UPDATE` after a successful unique index, no index left behind
+  after the refusal on the open connection and after a reopen); **red proof 3 of 12 failed before the fix, 12/12 green
+  after**; canaries `Unique|CreateIndex|IndexDefinition|CompositeIndex` 193/193 (1 pre-existing skip).
 - **A statement that stops in the middle is refused instead of half-executed (issue #977, outside review E.4).**
   `DELETE FROM t WHERE n > 15 AND` was accepted on both layouts and answered two different things — the directory layout
   deleted rows 2 and 3, a single file deleted nothing — where SQLite reports `incomplete input` and touches no row: the
