@@ -51,6 +51,8 @@ public partial class SqlParser
 
         sql = RewriteTsqlVariables(sql);
         sql = RewriteTsqlTop(sql);
+        sql = TsqlQuerySyntax.RewriteUnicodeLiterals(sql);
+        sql = TsqlQuerySyntax.RewriteSelectInto(sql);
         sql = RewriteTsqlUpdateDeleteFrom(sql);
         sql = RewriteTsqlOutput(sql);
         sql = RewriteTsqlDatePartArguments(sql);

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL query spellings: `N'…'` literals and `SELECT … INTO <table>` (spec 013 FR-9, issue #941, slice 1).**
+  `Services/TsqlQuerySyntax.cs` walks the statement instead of running a regular expression over it:
+  `RewriteUnicodeLiterals` drops the `N` prefix of a T-SQL Unicode literal outside quoted regions and bracketed names
+  only (an `N` before a quote inside a literal is data: `'xN''y'` stays `xN'y`), and `RewriteSelectInto` turns
+  `SELECT [id], [name] INTO [copy] FROM [t]` into the engine's `CREATE TABLE [copy] AS SELECT [id], [name] FROM [t]`
+  — the `INTO` clause is looked for at the statement's own level, so an `INTO` inside a literal or a nested query is
+  left alone — and refuses `INTO #stage` by name (`local temporary tables are not supported under the T-SQL profile`).
+  The rewrite is wired into the parser's T-SQL preprocessor (directory layout) and into
+  `SingleFileDatabase.ExecuteSQLCore` before the statement routing, because `SELECT … INTO` arrives as a query and the
+  single-file DML parser has no table factory. Pinned by the new `TsqlQuerySyntaxTests` (8 cases, both layouts);
+  **red proof 6/8 failed before, 8/8 green after**. Still open on #941: `TOP … PERCENT` / `WITH TIES`, `TOP` on
+  `UPDATE`/`DELETE`, `CROSS`/`OUTER APPLY`, and a token-level `TOP` rewrite for subqueries.
 - **`SET IDENTITY_INSERT <table> ON|OFF` now governs INSERTs (issue #940, third pass — the INSERT side).** With the
   flag off (the default) an INSERT that gives the `IDENTITY` column a value is refused with SQL Server's wording,
   `Cannot insert explicit value for identity column in table 'Statuses' when IDENTITY_INSERT is set to OFF.`

@@ -188,8 +188,19 @@ T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
 - [ ] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
   never inside a literal or a bracketed name; a `TOP` in a subquery rewritten in place. Replace `TsqlTopPattern`.
 - [ ] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.
+  **Done 2026-12-26 (issue #941, slice 1):** `Services/TsqlQuerySyntax.RewriteSelectInto` walks the statement (quote-,
+  bracket- and parenthesis-aware, so an `INTO` in a literal or a nested query is left alone) and rewrites
+  `SELECT <list> INTO <table> <rest>` to `CREATE TABLE <table> AS SELECT <list> <rest>`; `#name` is refused with
+  `SELECT ... INTO #name: local temporary tables are not supported under the T-SQL profile — the name '#name' is a
+  session-scoped temporary table in SQL Server.` Wired in `SqlParser.TSql.PreprocessTSqlSql` (directory layout) and in
+  `DatabaseExtensions` `SingleFileDatabase.ExecuteSQLCore` before the routing, because `SELECT … INTO` arrives as a
+  query and the single-file DML parser has no table factory. `TsqlQuerySyntaxTests.SelectInto_CreatesTheTableWithItsRows`,
+  `SelectInto_TempTableIsRefusedByName`, `PlainSelectWithIntoInALiteral_IsNotRewritten` (both layouts).
 - [ ] T025 [US5] `CROSS APPLY` / `OUTER APPLY` -> `JOIN LATERAL` / `LEFT JOIN LATERAL`; `N'…'` accepted wherever a
-  string literal is read.
+  string literal is read. **`N'…'` done 2026-12-26 (issue #941, slice 1):**
+  `TsqlQuerySyntax.RewriteUnicodeLiterals` drops the prefix outside quoted regions and bracketed names only (an `N`
+  before a quote inside a literal is data); `TsqlQuerySyntaxTests.UnicodeStringLiteral_KeepsItsValue`. **`CROSS/OUTER
+  APPLY` still open.**
 - [ ] T026 [US5] #938: table hints (`WITH ( … )`, legacy `(NOLOCK)`), `INDEX(ix)` existence validation, `OPTION ( … )`
   allow-list; lock-promising hints refused by name.
 - [ ] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.
