@@ -61,6 +61,45 @@ the claims that are *not* true yet are listed under **Do not say**.
 
 ---
 
+## Variant C — origin story, short (recommended; pairs with either image)
+
+> **DiskANN ended up in SharpCoreDB almost by accident — and it belongs there.**
+>
+> I wanted to use **Munarium**, Tyler Jensen's retrieval engine written in Rust, together with SharpCoreDB. He was
+> generous about it: port it, he said. So I started porting it to .NET.
+>
+> Halfway in, the shape of the thing became clear. The part that made vector search fast was not application logic — it
+> was an *index*. And an index belongs one layer down, in the database.
+>
+> So DiskANN lives in the engine now:
+>
+> 🔹 `VectorSearch/Index/DiskAnnIndex.Graph.cs` — a real Vamana graph (robust prune, α 1.2, greedy beam search)
+> 🔹 `DiskAnnIndex.Incremental.cs` — insert without a rebuild; tombstones + compaction
+> 🔹 `DiskAnnIndex.GraphBytes.cs` — the sealed graph artifact, verified like the rest of the index
+> 🔹 `CREATE VECTOR INDEX … USING DISKANN` in SQL
+>
+> 100,000 vectors: **7.0× the exact scan at 80.6% recall@10**, 22.5× at 73.0% — 184 bytes per query.
+>
+> Munarium.NET still gets its DiskANN. It calls the engine instead of owning it.
+>
+> Thank you Tyler 🙏
+>
+> 🔗 https://github.com/MPCoreDeveloper/SharpCoreDB
+> 📄 docs/Vectors/DISKANN.md
+>
+> #dotnet #csharp #diskann #vectorsearch #rag #opensource
+
+**Even shorter (hook only, ~70 words)** — use it when you want the image to carry the detail:
+
+> **DiskANN ended up in SharpCoreDB almost by accident.**
+>
+> I wanted to use Munarium — Tyler Jensen's Rust retrieval engine — with SharpCoreDB. He said: port it. Halfway through
+> I realised the fast part wasn't application logic, it was an index. And an index belongs in the database, not above it.
+>
+> So `CREATE VECTOR INDEX … USING DISKANN` is engine code now, and Munarium.NET calls it instead of owning it.
+>
+> Thanks Tyler 🙏 → github.com/MPCoreDeveloper/SharpCoreDB
+
 ## Alt text (accessibility — paste into LinkedIn's "alt text" field)
 
 **`did-you-know-diskann.png`**
