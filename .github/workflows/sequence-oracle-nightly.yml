@@ -67,7 +67,7 @@ jobs:
           echo "start=$start" >> "$GITHUB_OUTPUT"
           echo "Seed window: $start .. $(( start + SEEDS - 1 ))"
 
-      - name: Sequences (gate scope: single-file, DDL allowed)
+      - name: 'Sequences (gate scope: single-file, DDL allowed)'
         shell: bash
         env:
           SQLITE_SEQUENCE_SEEDS: ${{ env.SEEDS }}
