@@ -468,6 +468,11 @@ internal static class SqlInPredicate
             {
                 depth = Math.Max(0, depth - 1);
             }
+            else if (depth == 0 && SqlScalarExpression.TrySkipCaseExpression(text, ref i))
+            {
+                // A CASE expression is one operand: an AND/OR inside its WHEN/THEN belongs to the CASE, not to the
+                // condition around it (issue #973, outside review E.2).
+            }
             else if (IsLogicalKeywordAt(text, i, keyword, depth))
             {
                 parts.Add(text[start..i].Trim());

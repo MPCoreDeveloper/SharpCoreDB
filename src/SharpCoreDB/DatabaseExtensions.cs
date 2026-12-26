@@ -1576,6 +1576,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql)
         {
             Services.TsqlForeignSyntax.Refuse(sql);
+
+            // Issue #941: T-SQL SELECT ... INTO <table> is a table creation (CTAS). It is routed to the table creator
+            // below, which runs the query, creates the table from its result columns and inserts the rows; left to
+            // the DML parser it had no table factory on this layout.
+            if (sql.AsSpan().TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+            {
+                sql = Services.TsqlQuerySyntax.RewriteSelectInto(sql);
+            }
         }
 
         // Transaction statements (BEGIN / START TRANSACTION / COMMIT / ROLLBACK) drive the transaction engine directly:
