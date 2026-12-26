@@ -183,6 +183,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   being told where to look — the review's prototype did, in 12 seconds per layout; this is the same generator inside
   the project's own oracle.
 
+- **CI runs the engine and EF Core suites in a second time zone and culture (issue #987, outside review §7
+  recommendation 9).** The gate ran in one time zone and one culture — no test and no workflow set a time zone, and a
+  UTC `DateTime` read back through EF Core had just been reported as shifted by the machine's UTC offset. The
+  `test-other-locale` job now runs `SharpCoreDB.Tests` and `SharpCoreDB.EntityFrameworkCore.Tests` under
+  `TZ=Pacific/Auckland` and `LANG`/`LC_ALL=nl_NL.UTF-8`.
+
 ### Fixed
 
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
