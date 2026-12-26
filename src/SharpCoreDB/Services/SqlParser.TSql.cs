@@ -57,6 +57,7 @@ public partial class SqlParser
         sql = RewriteTsqlUpdateDeleteFrom(sql);
         sql = RewriteTsqlOutput(sql);
         sql = RewriteTsqlDatePartArguments(sql);
+        sql = RewriteTsqlTryCast(sql);
         sql = RewriteTsqlConvert(sql);
         sql = RewriteTsqlSystemVariables(sql);
         return RewriteTsqlSystemCatalogs(sql);

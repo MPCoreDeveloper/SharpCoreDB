@@ -384,6 +384,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 isReadOnly: _options.IsReadOnly,
                 queryCache: _queryCache,
                 config: _options.DatabaseConfig);
+            _sqlParser.HostDatabase = this;
 
             // Views and stored procedures are restored here rather than at open time: a handle that only reads tables
             // never creates a parser, and a client's metadata route opens one of those per call.
