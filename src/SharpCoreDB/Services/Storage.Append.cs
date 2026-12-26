@@ -444,12 +444,41 @@ public partial class Storage
 
         foreach (var (payload, offset) in snapshot)
         {
+            // Issue #975: a row appended and deleted in the same transaction has a pending tombstone; it is gone
+            // for every reader, not only for ReadBytesFrom.
+            if (IsTombstonePending(path, offset))
+            {
+                continue;
+            }
+
             byte[]? record = DecryptBufferedAppendPayload(path, payload);
             if (record is not null)
             {
                 yield return (offset, record);
             }
         }
+    }
+
+    /// <summary>
+    /// Returns a copy of the transaction's buffered in-place overwrite payload at <paramref name="offset"/> — the
+    /// payload as the file stores it (a sealed encrypted frame when the file's records are encrypted, the plaintext
+    /// payload otherwise), which is exactly what <see cref="ReadBytesFrom"/> decrypts. False when no overwrite is
+    /// buffered for the offset.
+    /// </summary>
+    private bool TryGetBufferedOverwritePayload(string path, long offset, out byte[] payload)
+    {
+        if (!bufferedOverwrites.IsEmpty &&
+            bufferedOverwrites.TryGetValue(path, out var overwrites) &&
+            overwrites.TryGetValue(offset, out var record))
+        {
+            // Copy: the buffer owns its array and the caller owns the yielded record.
+            payload = new byte[record.Length];
+            Buffer.BlockCopy(record, 0, payload, 0, record.Length);
+            return true;
+        }
+
+        payload = null!;
+        return false;
     }
 
     /// <summary>
@@ -1084,6 +1113,38 @@ public partial class Storage
 
             list.Add(offset);
         }
+    }
+
+    /// <summary>
+    /// Whether the open transaction holds buffered record changes for <paramref name="path"/> — a commit-time
+    /// tombstone, a sealed in-place overwrite or a buffered append — that the file on disk does not show yet.
+    /// </summary>
+    /// <param name="path">The table file.</param>
+    /// <returns>True when a record read must overlay the transaction's buffers for this file.</returns>
+    private bool HasBufferedTransactionRecords(string path)
+    {
+        if (HasBufferedAppends(path) || HasBufferedOverwrite(path))
+        {
+            return true;
+        }
+
+        lock (appendLock)
+        {
+            if (bufferedTombstones.TryGetValue(path, out var tombstones) && tombstones.Count > 0)
+            {
+                return true;
+            }
+
+            foreach (var ((uniformPath, _), offsets) in bufferedUniformTombstones)
+            {
+                if (string.Equals(uniformPath, path, StringComparison.Ordinal) && offsets.Count > 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -2226,6 +2287,15 @@ public partial class Storage
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public byte[]? ReadBytesFrom(string path, long offset)
     {
+        // Issue #975 (E.12): inside a transaction, a record this transaction deleted is gone for every reader. The
+        // negative-prefix marker is written at commit (rollback keeps the row), so until then the record's old
+        // bytes are still on disk and this read returned them — the scan, the aggregate and the point lookup
+        // disagreed inside one transaction.
+        if (IsTombstonePending(path, offset))
+        {
+            return null;
+        }
+
         // ✅ Buffered append mode: the row was appended in this session but not flushed yet, so its bytes
         // exist only in the buffer — the disk read below would run past the end of the file/record.
         if (TryGetBufferedAppend(path, offset, out var bufferedAppend))
@@ -2432,6 +2502,21 @@ public partial class Storage
             if (!havePayload)
             {
                 yield break;
+            }
+
+            // Issue #975 (E.12): a DELETE and an in-place UPDATE of the open transaction are buffered (a commit-time
+            // tombstone and a sealed overwrite payload) and the file still holds the old record. Overlaying them here
+            // gives every reader of the record walk — scan, aggregate, index rebuild — the state the point lookup
+            // (ReadBytesFrom) already saw.
+            if (IsTombstonePending(path, position))
+            {
+                position += 4 + length;
+                continue;
+            }
+
+            if (TryGetBufferedOverwritePayload(path, position, out var bufferedOverwrite))
+            {
+                payload = bufferedOverwrite;
             }
 
             byte[]? recordData = encrypted ? DecryptRecord(payload) : payload;

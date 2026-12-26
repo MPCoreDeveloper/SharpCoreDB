@@ -289,6 +289,17 @@ public partial class Storage
         // filesystem oracle the other read paths just lost.
         if (noEncrypt || this.noEncryption || !FileHasEncryptedHeader(path))
         {
+            // Issue #975 (E.12): inside a transaction the scan must see this transaction's own DELETE and UPDATE.
+            // Both are buffered (a commit-time tombstone, a sealed in-place overwrite) while the file still holds the
+            // old record, so the raw file read answered the old value. Re-pack the record walk with those buffers
+            // applied; the walk reports the PHYSICAL offset of every record, which is what the primary-key index
+            // holds and the scan's stale-row check compares against. Without buffered changes the raw read stays
+            // the fast path.
+            if (HasBufferedTransactionRecords(path))
+            {
+                return DecryptTableFileToPlaintext(path, out physicalOffsets);
+            }
+
             return ReadBytes(path, noEncrypt);
         }
 
