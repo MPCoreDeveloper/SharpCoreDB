@@ -229,6 +229,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `EndBatchUpdate` / `CancelBatchUpdate`, so an acknowledged write is durable at commit and an uncommitted one is not
   durable before it. Pinned by `SavepointProviderRollbackTests` (4 cases: insert and update after the savepoint, both
   layouts; the directory-insert case was red before the fix with 30 instead of 10).
+- **`ORDER BY` is honoured when an index answers the `WHERE` (issue #976, outside review E.14).** On the directory
+  layout `SELECT id FROM t WHERE n = 7 ORDER BY id` with an index on `n` came back in insertion order (9, 5) while the
+  same statement without the index, or with two columns in the select list (`SELECT id, a …`), came back sorted (5, 9):
+  the `SimpleSelectPlan` fast path (one bare column or `*`, `WHERE col = value`, optional `ORDER BY`/`LIMIT`/`OFFSET`)
+  answered through the indexed point lookup, which applies `LIMIT`/`OFFSET` but never the plan's ordering, and its
+  `WHERE`-string fallback sorted with the machine's culture instead of SQLite's comparison. A plan with an `ORDER BY`
+  now goes to the general path (which sorts with `SqlOrderBy.Sort`: BINARY text, numeric compare, NULLs first
+  ascending), so the order no longer depends on whether an index exists or how many columns are selected. The
+  `ExecuteQueryStruct` reader — which has no ordering and dropped it the same way — refuses an `ORDER BY` plan with
+  `NotSupportedException` (its documented contract). Pinned by `OrderByWithIndexTests` (9 cases × both layouts:
+  one/two columns, `DESC`, `LIMIT`, without an index, index created after the rows, updated indexed column, text
+  BINARY order, after reopen) and `StructRowQueryTests.ExecuteQueryStruct_OrderBy_ThrowsNotSupported`; the single-file
+  layout was correct and is pinned. `FullyQualifiedName~StructRow|~OrderBy|~SimpleSelect` 141/141,
+  `~ParserAudit9|~CompiledQuery` 32/32.
 - **A transaction reads its own `UPDATE` and `DELETE` in a scan, an aggregate and a point lookup alike (issue #975,
   outside review E.12).** On the directory layout a transaction is write-behind: an in-place `UPDATE` is held as a
   sealed overwrite and a `DELETE` as a commit-time tombstone, while the table file still holds the old record. The point
