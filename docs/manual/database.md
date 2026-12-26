@@ -47,10 +47,20 @@ See [`docs/storage/STORAGE_MODE_GUIDANCE.md`](../storage/STORAGE_MODE_GUIDANCE.m
 
 ## 3.2 Transactions & WAL
 
-- Full ACID: atomicity, consistency, isolation, durability.
+- **Transactions** are atomic and durable, and serializable by construction: the engine runs one write
+  transaction at a time behind a single write lock on both storage layouts. `COMMIT` publishes the
+  transaction's writes together — on the directory layout the `batch.commit` log is the single commit point
+  (issue #930), single-file storage commits by publishing its block registry — and `ROLLBACK` restores the
+  rows **and the indexes** (primary-key index, loaded hash indexes, B-trees with their covering payloads; issue
+  #972). What a commit and a rollback guarantee is pinned case by case in
+  *What a commit and a rollback guarantee* below.
 - Write-ahead log with **group commit** and **batched durability** — many writers coalesce into
   one fsync, which is why v2.0 INSERT throughput is competitive with SQLite.
-- Crash recovery verified by dedicated test suites (`RecoveryManager`).
+- Crash recovery: an interrupted transaction is undone by the storage layer's own undo log — the directory
+  layout restores the in-place overwrites it patched (`Storage`'s undo log) and treats the `batch.commit`
+  marker as the commit point; single-file storage replays its WAL of block writes (`WalManager`). No code path
+  of the engine constructs `RecoveryManager`: the class and its own tests remain, but it is not on the
+  recovery path (issue #982).
 
 ```csharp
 using (var tx = db.BeginTransaction())
