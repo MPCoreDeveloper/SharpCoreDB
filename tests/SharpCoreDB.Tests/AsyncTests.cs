@@ -5,8 +5,9 @@ namespace SharpCoreDB.Tests;
 /// <summary>
 /// Tests for async database operations.
 /// </summary>
+// Issue #984 (outside review §3.1): this class holds correctness tests of the asynchronous API — the class-level
+// Performance trait kept every one of them out of the gate. The collection stays; the trait goes.
 [Collection("PerformanceTests")]
-[Trait("Category", "Performance")]
 public class AsyncTests
 {
     private readonly DatabaseFactory _factory;

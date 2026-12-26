@@ -156,8 +156,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the change 965.5 µs vs 945.0 µs (0.98×, both shapes read the rows); after the change 515.8–621.4 µs vs
   1040.5–1202.7 µs (**1.68×–2.03×**). Pinned by `CoveringIndexRangeTests` (11 cases).
 
+- **CI runs every test project that ships a package, and the two correctness classes behind the `Performance` trait
+  run in the gate (issue #984, outside review §3.1).** The gate ran 6 of the 17 test projects; the other 11 —
+  Analytics, CQRS, EventSourcing, Functional, Functional.Dapper, Functional.EntityFrameworkCore, Graph.Advanced,
+  HybridSearch, Identity, Projections and Search, 626 test methods over published packages — were never run, and
+  `AsyncTests` (the asynchronous API) and `BlockRegistryBatchingTests` carried `[Trait("Category", "Performance")]` at
+  class level, so CI's `Category!=Performance` filter excluded them. The eleven test projects are in
+  `SharpCoreDB.CI.slnf` and run in the `Build and Test` job with the same filter and TRX output as the six that were
+  there; the class-level trait is gone from `AsyncTests` and `BlockRegistryBatchingTests` (the `PerformanceTests`
+  collection stays — the 30 genuinely slow tests keep their own trait).
+
 ### Fixed
 
+- **GraphRAG declares a real HNSW vector index again (issue #984).** `VectorSearchIntegration.CreateEmbeddingTableAsync`
+  built its index with `CREATE INDEX … WITH (index_type='hnsw', m=16, ef_construction=200)` — a spelling the engine
+  never honoured (the options were dropped in silence and a plain index was registered on the `VECTOR` column). The
+  unknown-option refusal of #934 turned that into an `InvalidOperationException`, which the `Graph.Advanced` suite
+  (CI never ran it before this issue) reported as 11 failures. The table now declares its index with the supported
+  `CREATE VECTOR INDEX … USING HNSW` (docs/Vectors), whose defaults are `M=16` and `ef_construction=200` — the values
+  that statement always meant. `SharpCoreDB.Graph.Advanced.Tests` is 54/54 green.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no
