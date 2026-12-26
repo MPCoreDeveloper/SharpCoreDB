@@ -81,6 +81,17 @@ internal static class TableKeyAlterations
             cursor = nameEnd;
         }
 
+        // Issue #939: `PRIMARY KEY CLUSTERED (…) WITH (…) ON [PRIMARY]` and `UNIQUE NONCLUSTERED (… ASC)` — the layout
+        // keyword, the per-column sort direction and the storage clauses are not modelled, so the canonical form is
+        // what the readers below see (the same reduction CREATE TABLE applies).
+        var rest = definition[cursor..];
+        var normalized = TableConstraintClause.Normalize(rest);
+        if (!ReferenceEquals(normalized, rest))
+        {
+            definition = definition[..cursor] + normalized;
+            text = definition.AsSpan();
+        }
+
         if (TrySkipWord(text, cursor, UniqueWord, out int afterUnique))
         {
             return TryReadKeyList(text, afterUnique, name, DeclaredConstraintKind.Unique, out constraint);

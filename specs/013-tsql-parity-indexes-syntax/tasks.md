@@ -2,8 +2,9 @@
 
 **Feature**: `specs/013-tsql-parity-indexes-syntax` | **Created**: 2026-12-26
 
-**Status**: planning only. Phase 1 (the plan and the issues) is done; Phases 2–7 are the implementation tasks, each
-owned by a GitHub issue and **not started** by this delivery.
+**Status**: in implementation (since 2026-12-26). Phase 1 (the plan and the issues) is done; Phase 2 (#935) is done
+except the live-SQL-Server expectations of T007 and the corpus growth; Phase 3 has #936 phase 1, #934 pass 1–2 (T013,
+T014) and #939 (T015) done — #937 (T016/T017) is next; Phases 4–7 are not started.
 
 ## Phase 1 — Plan and issues (done, no product code)
 
@@ -21,17 +22,37 @@ owned by a GitHub issue and **not started** by this delivery.
 
 ## Phase 2 — Harness (issue #935, blocks every corpus task)
 
-- [ ] T005 Extend `DialectProbeTestRunner` with the optional case fields `error`, `reopen`, `profiles`, `layouts`,
+- [x] T005 Extend `DialectProbeTestRunner` with the optional case fields `error`, `reopen`, `profiles`, `layouts`,
   `compareError`; run every case on directory and single-file with a fresh database per (case, layout).
-- [ ] T006 Split the T-SQL corpus into `01-indexes.json`, `02-ddl-constraints.json`, `03-query-syntax.json`,
+  **Done 2026-12-26:** the runner reads a file or a folder, runs every case on both layouts, compares `error`
+  substrings, reopens on `reopen`, and names file/case/profile/layout in each failure;
+  `tests/SharpCoreDB.Tests/DialectProbeTestRunnerTests.cs` pins the harness itself (5 cases, green).
+- [x] T006 Split the T-SQL corpus into `01-indexes.json`, `02-ddl-constraints.json`, `03-query-syntax.json`,
   `04-functions.json`, `05-errors-and-refusals.json`; move the 11 existing cases.
+  **Done 2026-12-26** for 02–05 (11 cases moved, plus a `reopen` case and three error-wording cases = 13);
+  `01-indexes.json` waits for SQL Server-verified index cases (with #937/#939).
 - [ ] T007 Add the expected-error cases for the statements whose current behaviour is unpinned (`PRIMARY KEY CLUSTERED`,
   `WITH (NOLOCK)`, `SET NOCOUNT ON`, `ALTER INDEX …`, `DROP INDEX ix ON t`, `TOP n PERCENT`, `N'…'`, `LEN('abc  ')`,
-  `CONVERT(…, 120)`) and verify each expectation against SQL Server 2022.
-- [ ] T008 Refusal matrix (spec 010 §4.2, FR-2): one case per foreign construct in `05-errors-and-refusals.json`, and
-  the documented-superset rows written down explicitly.
-- [ ] T009 `tests/Probes/Tsql/README.md`; extend `scripts/run-tsql-probe.ps1` to assert `error` cases.
-- [ ] T010 Red proof and wider suite for #935; `docs/CHANGELOG.md` entry.
+  `CONVERT(…, 120)`) and verify each expectation against SQL Server 2022. **Partially done 2026-12-26:** the three
+  error cases in `05-errors-and-refusals.json` (`Invalid object name 'missing'.`, `Invalid column name 'nope'.`,
+  `Invalid column name 'rowid'.`, SQL Server's wording already pinned by `TsqlProfileTests`); the unpinned statements
+  need a live SQL Server 2022 run (`pwsh scripts/run-tsql-probe.ps1`, Docker) to record their expectations.
+- [x] T008 Refusal matrix (spec 010 §4.2, FR-2): one case per foreign construct in `05-errors-and-refusals.json`, and
+  the documented-superset rows written down explicitly. **Done 2026-12-26:** `Services/TsqlForeignSyntax.cs` refuses
+  `LIMIT`, `RETURNING`, `ON CONFLICT`, `ILIKE`, `::`, `AUTOINCREMENT` and `PRAGMA` by name under `TSql` (called from
+  `PreprocessTSqlSql` before the OUTPUT rewrite, and from the single-file DDL/DML and schema-pragma shortcuts);
+  `tests/SharpCoreDB.Tests/TsqlForeignSyntaxRefusalTests.cs` — 17 cases (7 refusals × 2 layouts + the T-SQL spellings
+  beside them + literal/bracketed guards + Native still accepting LIMIT/PRAGMA), **red 14/17 before, 17/17 green
+  after**. The refusals are pinned by that xunit class rather than by `05-errors-and-refusals.json`: their expected
+  text is the engine's refusal wording, while the probe corpus records SQL Server's own messages (its 3 error cases).
+- [x] T009 `tests/Probes/Tsql/README.md`; extend `scripts/run-tsql-probe.ps1` to assert `error` cases.
+  **Done 2026-12-26:** README written; the script loads every `*.json` in the folder and asserts an `error` case by
+  SQL Server's exit code and message substring.
+- [x] T010 Red proof and wider suite for #935; `docs/CHANGELOG.md` entry. **Done 2026-12-26:** harness proof is the
+  runner's own class (5/5) plus the probe classes (`TsqlDifferentialProbeTests` 13 cases × 2 layouts,
+  `PostgresDifferentialProbeTests`); the refusal matrix red proof is 14/17 failing before `TsqlForeignSyntax`;
+  **full default suite** (CI filter): **10173 total, 0 failed, 1 skipped**; `docs/CHANGELOG.md` entries added (harness
+  and refusal matrix). Still open for #935: T007's live-SQL-Server expectations and the corpus growth to ≥ 30 cases.
 
 ## Phase 3 — Indexes (issues #936, #934, #939, #937)
 
@@ -44,15 +65,47 @@ owned by a GitHub issue and **not started** by this delivery.
   `SqlPragma.Indexes` reports `partial = 0` for every index; `SqliteSchemaIntrospectionTests` lost the case that
   asserted `partial = 1` for a filtered index; `docs/CHANGELOG.md` `### Fixed`. Probe case stays with #935 (the T-SQL
   probe harness has no expected-error field yet). Suites after the change: `FilteredIndexRefusalTests` 15/15,
-  `CreateIndexIncludeClauseTests` 23/23, `SqliteSchemaIntrospectionTests` 208/208; full default suite: see T032.
+  `CreateIndexIncludeClauseTests` 23/23, `SqliteSchemaIntrospectionTests` 208/208. **Full default suite** (CI filter,
+  2026-12-26): **10125 total, 2 failed, 1 skipped** — both failures were `PromiseLedgerTests` on README drift committed
+  in `7bc49e42` (the DiskANN README bullet vs ledger row P-005), unrelated to this change; fixed in the same session
+  (P-005 quotes the new bullet, `DiskAnnIndexTests` added as proof) and the gate re-run **2/2 green**.
 - [ ] T012 [US1] #936 Phase 2 (owner decision, not before T011): `PersistedIndexDto.FilterExpression`, index maintenance,
   planner use, `sys.indexes.has_filter`/`filter_definition`.
-- [ ] T013 [US2] #934: `DROP INDEX ix ON table` validates the table under `TSql` (both layouts); `ALTER INDEX …
+- [x] T013 [US2] #934: `DROP INDEX ix ON table` validates the table under `TSql` (both layouts); `ALTER INDEX …
   REBUILD|REORGANIZE` accepted as a no-op; `DISABLE`/`REENABLE`/`SET ( … )` refused.
-- [ ] T014 [US2] #934: `CREATE INDEX` `WITH ( … )` option allow-list and `ON [filegroup]`; unknown option refused by
+  **Done 2026-12-26:** shared `Services/IndexMaintenanceSql.cs` (reader + refusals) for the parser path
+  (`SqlParser.ExecuteDropIndex`, `SqlParser.ExecuteAlterIndex`, dispatch case `("ALTER","INDEX")`) and the single-file
+  path (`DatabaseExtensions.ExecuteDropIndexInternal`, `ExecuteAlterIndexInternal`, dispatch `ALTER INDEX`);
+  `tests/SharpCoreDB.Tests/Schema/IndexMaintenanceSyntaxTests.cs` — 14 cases, **red 11/14 before, 14/14 green after**;
+  `FilteredIndexRefusalTests` 15/15, `CreateIndexIncludeClauseTests` 23/23. `ALTER INDEX` is accepted in every profile
+  (a documented no-op is a superset, not a foreign dialect answer); the `ON` table validation is T-SQL-only as the issue
+  scopes it, and the other profiles keep the SQLite/ANSI `DROP INDEX ix` search.
+- [x] T014 [US2] #934: `CREATE INDEX` `WITH ( … )` option allow-list and `ON [filegroup]`; unknown option refused by
   name; `DROP_EXISTING = ON` decided and pinned; `ON ps(col)` refused.
-- [ ] T015 [US1] #939: `PRIMARY KEY [NON]CLUSTERED`, `UNIQUE [NON]CLUSTERED`, per-column `ASC`/`DESC` and the
+  **Done 2026-12-26:** `CreateIndexInclude.IndexOptionNames` allow-list (13 options), `WithOptionNotSupported`,
+  `ReadWithOptionList` and `ReadStorageTarget` in the shared reader; `DROP_EXISTING = ON` drops the declared definition
+  before the new one is registered on both layouts; `tests/SharpCoreDB.Tests/Schema/CreateIndexOptionClauseTests.cs` —
+  12 cases, **red 6/12 before, 12/12 green after**; `IndexMaintenanceSyntaxTests` 14/14, `FilteredIndexRefusalTests`
+  15/15 after the change.
+- [x] T015 [US1] #939: `PRIMARY KEY [NON]CLUSTERED`, `UNIQUE [NON]CLUSTERED`, per-column `ASC`/`DESC` and the
   `WITH ( … ) ON [PRIMARY]` tail in `CREATE TABLE`/`ALTER TABLE`, both layouts; declared constraint name reported.
+  **Pass 1 (CREATE TABLE) done 2026-12-26:** shared `Services/TableConstraintClause.Normalize` reduces a T-SQL
+  `PRIMARY KEY [NON]CLUSTERED (cols… [ASC|DESC]) [WITH (…)] [ON [filegroup]]` / `UNIQUE [NON]CLUSTERED (… [WITH (…)]
+  [ON [PRIMARY]]]` definition to the canonical `PRIMARY KEY (cols…)` / `UNIQUE (cols…)` the readers already understand
+  (quote- and paren-aware; a column `UNIQUE VARCHAR(10)` is left alone), called in `SqlParser.DDL.cs` after
+  `StripConstraintName` and in `DatabaseExtensions.ExecuteCreateTableInternal` after `StripSingleFileConstraintName`.
+  **Pass 2 (`ALTER TABLE ADD`) done 2026-12-26:** the same reduction in `TableKeyAlterations.TryRead` after the
+  optional `CONSTRAINT name`, so `ALTER TABLE [Orders] ADD CONSTRAINT [PK_Orders] PRIMARY KEY CLUSTERED ([Id] ASC)
+  WITH (…) ON [PRIMARY]` and `ADD CONSTRAINT [UQ_Pairs] UNIQUE NONCLUSTERED ([Tenant] ASC, [Seq] DESC)` are read on
+  both layouts; a second primary key stays refused (existing message — SQL Server's own wording for it needs a live
+  run, see T033).
+  `tests/SharpCoreDB.Tests/TsqlKeyConstraintSyntaxTests.cs` — 12 cases (6 × both layouts: SSMS-shaped named PK/UQ
+  enforced + reported under their declared names, column-level `PRIMARY KEY CLUSTERED`/`UNIQUE NONCLUSTERED`,
+  composite `([Tenant] ASC, [Seq] DESC)` incl. drop + recreate from the stored DDL, unnamed `PRIMARY KEY CLUSTERED` +
+  `UNIQUE NONCLUSTERED`, `ALTER TABLE … ADD` PK + UNIQUE with the storage tail, `ALTER TABLE … ADD` composite UNIQUE with
+  sort directions), **red 6/8 for pass 1, red 4/12 for pass 2, 12/12 green after**; `FullyQualifiedName~Constraint`
+  216/216; full default suite **10181 total, 0 failed, 1 skipped** after pass 1 and **10185 total, 0 failed, 1 skipped**
+  after pass 2.
 - [ ] T016 [US3] #937: `sys.indexes` from `IndexCatalog.DescribeWithKey` (SQL Server vocabulary, PK row, heap row),
   `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `sp_helpindex`,
   `OBJECT_NAME`/`COL_NAME`.

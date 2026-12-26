@@ -45,6 +45,10 @@ public partial class SqlParser
             return sql;
         }
 
+        // Issue #935 (FR-2): foreign encodings are refused by name before any rewrite runs — the OUTPUT rewrite below
+        // emits RETURNING internally, so the check reads the statement SQL Server would have been sent.
+        TsqlForeignSyntax.Refuse(sql);
+
         sql = RewriteTsqlVariables(sql);
         sql = RewriteTsqlTop(sql);
         sql = RewriteTsqlUpdateDeleteFrom(sql);

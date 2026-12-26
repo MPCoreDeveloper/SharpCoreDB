@@ -4,9 +4,10 @@
 Runs the checked-in T-SQL differential probe cases against a disposable Docker SQL Server container.
 
 .DESCRIPTION
-Reads tests/Probes/Tsql/probes.json, combines each case's setup and query into one SQL Server batch (so DECLARE
+Reads every JSON file in tests/Probes/Tsql, combines each case's setup and query into one SQL Server batch (so DECLARE
 variables stay in scope), and compares the normalised rows ("|" separated, NULL as "NULL") with the checked-in expected
-results. Those expected results are also asserted against SharpCoreDB by TsqlDifferentialProbeTests.
+results. An <c>error</c> case asserts that SQL Server failed with a message containing the recorded substring. Those
+expectations are also asserted against SharpCoreDB by TsqlDifferentialProbeTests (both storage layouts).
 
 .PARAMETER Image
 SQL Server container image. Defaults to mcr.microsoft.com/mssql/server:2022-latest.
@@ -22,14 +23,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$casesPath = Join-Path $root 'tests/Probes/Tsql/probes.json'
-if (-not (Test-Path -LiteralPath $casesPath)) {
-    throw "Probe cases not found: $casesPath"
+$casesDir = Join-Path $root 'tests/Probes/Tsql'
+if (-not (Test-Path -LiteralPath $casesDir)) {
+    throw "Probe folder not found: $casesDir"
 }
 
-$cases = Get-Content -LiteralPath $casesPath -Raw | ConvertFrom-Json
-if (-not $cases) {
-    throw "No probe cases in $casesPath"
+$cases = @()
+foreach ($file in Get-ChildItem -LiteralPath $casesDir -Filter '*.json' | Sort-Object Name) {
+    foreach ($case in (Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json)) {
+        $cases += $case
+    }
+}
+
+if ($cases.Count -eq 0) {
+    throw "No probe cases in $casesDir"
 }
 
 $probeAuth = [Guid]::NewGuid().ToString() + [Guid]::NewGuid().ToString().ToUpperInvariant() +
@@ -38,17 +45,20 @@ $started = $false
 $sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
 
 function Invoke-ProbeBatch {
-    param([Parameter(Mandatory)][string]$Sql)
+    param([Parameter(Mandatory)][string]$Sql, [switch]$AllowFailure)
 
     # SET NOCOUNT ON gets its own batch: SQL Server requires CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER to be the first
-    # statement in a batch, and the setup/query pair is sometimes preceded by one of those statements.
+    # statement in a batch, and the setup/query pair is sometimes preceded by one of those statements. Error text is
+    # kept (2>&1) so an `error` case can assert SQL Server's wording.
     $output = & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -h -1 -W -s '|' `
-        -Q "SET NOCOUNT ON`nGO`n$Sql" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        throw "sqlcmd failed (exit $LASTEXITCODE) for: $Sql"
+        -Q "SET NOCOUNT ON`nGO`n$Sql" 2>&1
+    $exit = $LASTEXITCODE
+    $lines = @($output | ForEach-Object { ($_ | Out-String).TrimEnd("`r").Trim() } | Where-Object { $_ -ne '' })
+    if ($exit -ne 0 -and -not $AllowFailure) {
+        throw "sqlcmd failed (exit $exit) for: $Sql"
     }
 
-    return @($output | ForEach-Object { $_.TrimEnd("`r").Trim() } | Where-Object { $_ -ne '' })
+    return @{ Lines = $lines; ExitCode = $exit }
 }
 
 function Join-ProbeStatements {
@@ -112,7 +122,24 @@ try {
             }
 
             $statements += ([string]$case.query).Trim().TrimEnd(';')
-            $actual = @(Invoke-ProbeBatch -Sql (Join-ProbeStatements -Statements $statements))
+            $batch = Join-ProbeStatements -Statements $statements
+
+            if ($case.PSObject.Properties['error']) {
+                $expectedError = [string]$case.error
+                $result = Invoke-ProbeBatch -Sql $batch -AllowFailure
+                if ($result.ExitCode -eq 0) {
+                    $failures.Add("$name`: expected an error containing '$expectedError', but SQL Server succeeded")
+                    continue
+                }
+
+                if (-not (($result.Lines -join "`n").Contains($expectedError, [System.StringComparison]::Ordinal))) {
+                    $failures.Add("$name`: expected an error containing '$expectedError', SQL Server said [$($result.Lines -join ' / ')]")
+                }
+
+                continue
+            }
+
+            $actual = @((Invoke-ProbeBatch -Sql $batch).Lines)
             $expected = @($case.expected | ForEach-Object { [string]$_ })
             if ($actual.Count -ne $expected.Count) {
                 $failures.Add("$name`: expected [$($expected -join ', ')], actual [$($actual -join ', ')]")

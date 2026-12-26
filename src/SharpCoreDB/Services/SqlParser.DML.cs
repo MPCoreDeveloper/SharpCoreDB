@@ -464,6 +464,12 @@ public partial class SqlParser
                 ExecuteAlterTable(parts, sql, wal);
                 break;
 
+            // Issue #934: SQL Server's index maintenance statement. REBUILD/REORGANIZE are documented no-ops,
+            // DISABLE/REENABLE/SET are refused by name (IndexMaintenanceSql.ApplyAlterIndex).
+            case ("ALTER", "INDEX") when parts.Length > 2:
+                ExecuteAlterIndex(sql);
+                break;
+
             case ("VACUUM", _):
                 ExecuteVacuum(sql);
                 break;

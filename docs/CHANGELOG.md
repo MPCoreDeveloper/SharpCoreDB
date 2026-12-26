@@ -9,6 +9,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`CREATE TABLE` reads the T-SQL spelling of a key constraint (issue #939).**
+  `CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([Id] ASC) WITH (PAD_INDEX = OFF, …) ON [PRIMARY]` and
+  `UNIQUE NONCLUSTERED ([Email] ASC)` — the layout keyword, the per-column `ASC`/`DESC` and the storage clauses after
+  the list — are reduced by the new shared `Services/TableConstraintClause.Normalize` to the canonical
+  `PRIMARY KEY (Id)` / `UNIQUE (Email)` before the key readers run (directory parser and the single-file DDL parser
+  alike), so the key the statement declares is the key the table enforces and reports. Before the change the
+  `PRIMARY KEY CLUSTERED (…)` definition matched neither the primary-key nor the unique branch and was read as a
+  column called `PRIMARY` (directory) or dropped without an error (single-file), and `([Id] ASC)` did not resolve the
+  key column — duplicates were accepted on both layouts. Column-level `PRIMARY KEY CLUSTERED` / `UNIQUE NONCLUSTERED`
+  keep working and a trailing `ON [PRIMARY]` after the column list is accepted. The same reduction is applied by
+  `TableKeyAlterations.TryRead`, so `ALTER TABLE [Orders] ADD CONSTRAINT [PK_Orders] PRIMARY KEY CLUSTERED ([Id] ASC)
+  WITH (…) ON [PRIMARY]` and `ADD CONSTRAINT [UQ_Pairs] UNIQUE NONCLUSTERED ([Tenant] ASC, [Seq] DESC)` are read on
+  both layouts as well (a second primary key stays refused). Pinned by `TsqlKeyConstraintSyntaxTests` (12 cases: six
+  statements on both layouts, including a composite `([Tenant] ASC, [Seq] DESC)` key recreated from the stored DDL, the
+  declared `PK_Users` / `UQ_Users_Email` / `PK_Orders` / `UQ_Pairs` names reported, and both `ALTER TABLE` forms);
+  **red proofs: 6 of 8 failed for the `CREATE TABLE` cases and 4 of 12 for the `ALTER TABLE` cases**;
+  `FullyQualifiedName~Constraint` 216/216 green.
+- **The T-SQL profile refuses the constructions SQL Server has no syntax for — by name (issue #935, FR-2).** Under
+  `SqlDialectKind.TSql` the shared superset no longer leaks through: `LIMIT`, `RETURNING`, `ON CONFLICT`, `ILIKE`, the
+  PostgreSQL `::` cast, `AUTOINCREMENT` and `PRAGMA` fail with a message naming the construct, the active profile and
+  what T-SQL uses instead (`TOP n` / `OFFSET … FETCH NEXT`; `OUTPUT INSERTED.* / OUTPUT DELETED.*`; `MERGE`; `LIKE`;
+  `CAST(x AS type)` / `CONVERT`; `IDENTITY(seed, step)`; `sys.*` / `INFORMATION_SCHEMA`). The scan
+  (`Services/TsqlForeignSyntax.cs`) is quote-aware — a string literal, a quoted or bracketed identifier and a
+  `@variable` that spell a refused word are data — and runs before the OUTPUT→RETURNING rewrite and on the single-file
+  path's own DDL/DML and schema-pragma shortcuts, so both layouts answer the same. The T-SQL spellings (`TOP`,
+  `OFFSET … FETCH`, `OUTPUT`, `LIKE`, `CAST`, `IDENTITY`, `sys.*`) and the other profiles (`LIMIT`/`PRAGMA` under
+  Native/Sqlite) are unchanged. Pinned by `TsqlForeignSyntaxRefusalTests` (17 cases: the seven refusals on both layouts,
+  the T-SQL spellings beside them, a literal `'LIMIT 2'` and a bracketed `[limit]` column that stay data, and
+  `LIMIT`/`PRAGMA` still accepted under Native); red proof: 14 of 17 failed before the change.
+- **The T-SQL differential probe harness runs each case on both storage layouts, supports expected errors and a reopen
+  (issue #935).** `DialectProbeTestRunner` now reads the optional case fields `error` (expected error substring,
+  ordinal — a case declares `expected` rows or an `error`, never both), `reopen` (close and reopen the database between
+  setup and query), `profiles` (default: the caller's dialect), `layouts` (default `directory` **and** `single-file`)
+  and `compareError`; every failure names the file, the case, the profile and the layout, and a probe path may be a
+  folder. The T-SQL corpus is split by topic into `tests/Probes/Tsql/02-ddl-constraints.json`,
+  `03-query-syntax.json`, `04-functions.json` and `05-errors-and-refusals.json` (the 11 existing cases moved, plus a
+  reopen case and three SQL Server error-wording cases), with a `README.md` for the corpus;
+  `scripts/run-tsql-probe.ps1` loads the folder and asserts `error` cases against SQL Server.
+  Pinned by `DialectProbeTestRunnerTests` (5 cases: a wrong error substring fails naming both layouts, a matching error
+  passes, an error case that succeeds fails, rows are compared on both layouts, a case with rows *and* an error is
+  rejected); `TsqlDifferentialProbeTests` (13 cases × 2 layouts) and `PostgresDifferentialProbeTests` stay green.
+- **Index maintenance DDL: `DROP INDEX … ON table` validates the table and `ALTER INDEX … REBUILD/REORGANIZE` is
+  accepted as a no-op (issue #934).** Under the T-SQL profile `DROP INDEX ix ON table` names the table its index lives
+  on and the table is validated: an unknown table fails with `Table <t> does not exist` and an index that is not
+  declared on that table fails with `Index <ix> does not exist on table <t>` — nothing is dropped. `IF EXISTS` stays
+  silent about a missing index but still validates the table; the SQLite/ANSI spelling (`DROP INDEX ix`, no `ON`) keeps
+  searching every table. `ALTER INDEX { ix | ALL } ON table REBUILD|REORGANIZE [WITH (…)]` is accepted and returns no
+  rows, because index data is derived from the rows and rebuilt on open; `DISABLE`, `REENABLE`, `SET (…)` and an unknown
+  action are refused by name (the engine has no disabled-index state and stores no index options), and a named index the
+  table does not have is refused. Both statements go through the shared `IndexMaintenanceSql` reader on the parser path
+  and the single-file path, so both storage layouts answer the same. Pinned by `IndexMaintenanceSyntaxTests` (14 cases:
+  both layouts for the `ON` table check, `ALL`, `WITH (…)` after REBUILD, the three refusals, the missing-index case and
+  the no-`ON` guard); red proof: 11 of the 14 failed before the change.
+- **`CREATE INDEX … WITH ( … ) ON [filegroup]` is read instead of ignored (issue #934).** The SQL Server index options
+  after the key list — the shape SSMS and EF Core's script generator emit — are accepted as documented no-ops from one
+  allow-list (`PAD_INDEX`, `FILLFACTOR`, `SORT_IN_TEMPDB`, `STATISTICS_NORECOMPUTE`, `STATISTICS_INCREMENTAL`,
+  `ONLINE`, `ALLOW_ROW_LOCKS`, `ALLOW_PAGE_LOCKS`, `MAXDOP`, `DATA_COMPRESSION`, `OPTIMIZE_FOR_SEQUENTIAL_KEY`,
+  `IGNORE_DUP_KEY`, `DROP_EXISTING`) and `ON [PRIMARY]` / `ON <filegroup>` is a no-op too. An option outside the list is
+  refused **by name** (`CREATE INDEX option BOGUS_OPTION is not supported: …`), and `ON ps(col)` — a partition scheme —
+  is refused: the engine has no partitioned tables. `DROP_EXISTING = ON` is the one option that changes what the
+  statement does: the declared definition is removed before the new one is registered, so re-running a script really
+  recreates the index. Both layouts read it through `CreateIndexInclude` (the #931 reader). Pinned by
+  `CreateIndexOptionClauseTests` (12 cases: the SSMS-shaped option list with `INCLUDE` and `ON [PRIMARY]`, the unknown
+  option, the partition scheme and `DROP_EXISTING = ON` on directory, page-based and single-file); red proof: 6 of the 12
+  failed before the change.
 - **Index usage statistics and a redundancy report (issue #933).** `information_schema.index_usage` lists every
   catalogue index with its in-memory usage since the database was opened — `seeks` (point lookups: hash equality
   lookup, primary-key lookup, `FindByIndex`, the simple-SELECT point lookups), `scans` (B-tree range scans),

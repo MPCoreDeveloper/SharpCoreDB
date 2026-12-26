@@ -1,0 +1,8 @@
+[
+  {
+    "name": "functions",
+    "setup": [],
+    "query": "SELECT LEN('abc') AS l, ISNULL(NULL, 'x') AS i, CONVERT(INT, '42') AS c, DATEDIFF(day, '2026-01-01', DATEADD(day, 1, '2026-01-01')) AS d",
+    "expected": ["3|x|42|1"]
+  }
+]

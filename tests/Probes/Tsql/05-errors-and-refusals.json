@@ -1,0 +1,26 @@
+[
+  {
+    "name": "missing_table",
+    "setup": [
+      "CREATE TABLE [probe_e] ([id] INTEGER)"
+    ],
+    "query": "SELECT * FROM [missing]",
+    "error": "Invalid object name 'missing'."
+  },
+  {
+    "name": "missing_column",
+    "setup": [
+      "CREATE TABLE [probe_e] ([id] INTEGER)"
+    ],
+    "query": "SELECT [nope] FROM [probe_e]",
+    "error": "Invalid column name 'nope'."
+  },
+  {
+    "name": "rowid_is_not_a_tsql_column",
+    "setup": [
+      "CREATE TABLE [probe_e] ([id] INTEGER)"
+    ],
+    "query": "SELECT rowid FROM [probe_e]",
+    "error": "Invalid column name 'rowid'."
+  }
+]

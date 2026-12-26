@@ -149,6 +149,11 @@ public partial class SqlParser
             // it). SQLite uses the name only in messages; it is dropped here. Up to 2.1.4 such a definition was read
             // as a column called CONSTRAINT.
             var def = StripConstraintName(colDefs[i], out var constraintName);
+
+            // Issue #939: `PRIMARY KEY CLUSTERED ([Id] ASC) WITH (PAD_INDEX = OFF, …) ON [PRIMARY]` and
+            // `UNIQUE NONCLUSTERED ([Email] ASC)` are reduced to the canonical `PRIMARY KEY (Id)` / `UNIQUE (Email)`
+            // the readers below understand; CLUSTERED, ASC/DESC and the storage clauses are not modelled.
+            def = TableConstraintClause.Normalize(def);
             var defUpper = def.ToUpperInvariant();
 
             // A table-level PRIMARY KEY (a, b). Up to 2.1.4 it was read as a column called PRIMARY that became the
@@ -1015,8 +1020,16 @@ public partial class SqlParser
         // Issue #931: USING and INCLUDE are read in either order by CreateIndexInclude, the one reader both storage
         // layouts use — a USING written after INCLUDE used to be skipped, so the index silently became a hash index.
         CreateIndexInclude.ReadTrailingClauses(
-            text, columnEnd + 1, methodBeforeColumns is not null, indexName, out var methodAfterColumns, out var includedColumns);
+            text, columnEnd + 1, methodBeforeColumns is not null, indexName, out var methodAfterColumns,
+            out var includedColumns, out var dropExisting);
         CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
+
+        // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
+        // the index instead of only replacing the record.
+        if (dropExisting)
+        {
+            table.RemoveIndexDefinition(indexName);
+        }
 
         // ✅ Determine index type (BTREE or HASH)
         // Default to HASH for backward compatibility, use BTREE if specified
@@ -1183,10 +1196,34 @@ public partial class SqlParser
     private void ExecuteDropIndex(string[] parts, string sql, IWAL? wal)
     {
         // Read from the statement text, like DROP TABLE: "ix", [ix], `ix` and a quoted name with a space resolve the
-        // same index the (bare) definition is keyed by (issue #778).
-        if (!TryReadDdlObjectName(sql, ["DROP", IndexKeyword], ["IF", ExistsKeyword], out var indexName, out bool ifExists))
+        // same index the (bare) definition is keyed by (issue #778). T-SQL adds the table the index lives on
+        // (DROP INDEX ix ON table), read by the same shared reader the single-file path uses (issue #934).
+        if (!IndexMaintenanceSql.TryReadDropIndex(sql, out var indexName, out bool ifExists, out var onTable))
         {
             throw new InvalidOperationException("DROP INDEX requires an index name");
+        }
+
+        // Issue #934: under the T-SQL profile the ON table is validated, so a wrong table name cannot drop an index that
+        // lives on another table. The SQLite/ANSI spelling has no ON clause and keeps searching every table.
+        if (IsTSqlProfile && onTable is not null)
+        {
+            if (!this.tables.ContainsKey(onTable))
+            {
+                throw IndexMaintenanceSql.MissingTable(onTable);
+            }
+
+            bool removed = this.tables[onTable].RemoveIndexDefinition(indexName);
+            if (!removed && !ifExists)
+            {
+                throw IndexMaintenanceSql.MissingIndexOnTable(indexName, onTable);
+            }
+
+            if (removed)
+            {
+                wal?.Log(sql);
+            }
+
+            return;
         }
 
         // 🔥 CRITICAL FIX: Search ALL tables and use RemoveHashIndex which supports index names
@@ -1202,6 +1239,15 @@ public partial class SqlParser
             wal?.Log(sql);
         }
     }
+
+    /// <summary>
+    /// Executes <c>ALTER INDEX { ix | ALL } ON table { REBUILD | REORGANIZE | DISABLE | REENABLE | SET }</c> (issue
+    /// #934). <c>REBUILD</c> and <c>REORGANIZE</c> are accepted as a documented no-op — index data is derived from the
+    /// rows and rebuilt from them on open, which is what REBUILD promises. <c>DISABLE</c>, <c>REENABLE</c>, <c>SET</c>
+    /// and an unknown action are refused by name: there is no disabled-index state and no stored index option.
+    /// </summary>
+    private void ExecuteAlterIndex(string sql) =>
+        IndexMaintenanceSql.ApplyAlterIndex(sql, name => this.tables.TryGetValue(name, out var table) ? table : null);
 
     /// <summary>
     /// Executes ALTER TABLE statement.

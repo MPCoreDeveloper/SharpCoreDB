@@ -824,6 +824,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // layouts report the same rows for the same DDL (issue #546).
         // index_list, index_info and foreign_key_list too. sqlite_master / sqlite_schema queries (FluentMigrator's
         // IndexExists among them) are SELECTs: the parser answers them below, as in directory storage.
+        // Issue #935 (FR-2): the single-file layout answers a schema PRAGMA here, before the parser's preprocessor would
+        // see the statement, so the T-SQL conflict matrix is applied on this path too (PRAGMA, LIMIT, RETURNING, ...).
+        if (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql)
+        {
+            Services.TsqlForeignSyntax.Refuse(sql);
+        }
+
         if (GetSqlParser().TryExecuteSchemaPragma(sql, out var pragmaRows))
         {
             return pragmaRows;
@@ -1513,6 +1520,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // Issue #935 (FR-2): the single-file layout parses DDL/DML itself before the parser's preprocessor runs, so the
+        // T-SQL conflict matrix is applied here too — one scan, the same refusal messages as the parser path.
+        if (Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql)
+        {
+            Services.TsqlForeignSyntax.Refuse(sql);
+        }
+
         // Transaction statements (BEGIN / START TRANSACTION / COMMIT / ROLLBACK) drive the transaction engine directly:
         // they are not DDL/DML, and routing them through the parser ended in "Unsupported SQL statement: BEGIN".
         if (SqlTransactionStatement.TryExecute(sql, this))
@@ -1574,6 +1588,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         if (sqlSpan.StartsWith("ALTER TABLE", StringComparison.OrdinalIgnoreCase))
         {
             ExecuteAlterTableInternal(sql);
+            return;
+        }
+
+        // Issue #934: SQL Server's index maintenance statement — REBUILD/REORGANIZE are documented no-ops, DISABLE /
+        // REENABLE / SET are refused by name and a missing table or index is refused (IndexMaintenanceSql).
+        if (sqlSpan.StartsWith("ALTER INDEX", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteAlterIndexInternal(sql);
             return;
         }
 
@@ -1788,6 +1810,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // read it and drop it, as directory storage does. Before this the single-file parser read such a definition
             // as a column called CONSTRAINT whose type was the constraint name (item D4 of the ANSI audit).
             trimmed = StripSingleFileConstraintName(trimmed, out var constraintName);
+
+            // Issue #939: the same normalisation directory storage applies — `PRIMARY KEY CLUSTERED ([Id] ASC)
+            // WITH (PAD_INDEX = OFF, …) ON [PRIMARY]` becomes `PRIMARY KEY (Id)` before the readers below run.
+            trimmed = Services.TableConstraintClause.Normalize(trimmed);
             var upper = trimmed.ToUpperInvariant();
 
             // Skip table-level constraints (FOREIGN KEY, CHECK, PRIMARY KEY as table constraint)
@@ -2603,7 +2629,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // The character right after the closing parenthesis of the key column list: the start of the trailing clauses.
         var afterColumns = m.Groups[4].Index + m.Groups[4].Length + 1;
         CreateIndexInclude.ReadTrailingClauses(
-            sql.AsSpan(), afterColumns, m.Groups[3].Success, indexName, out var tailMethod, out var includedColumns);
+            sql.AsSpan(), afterColumns, m.Groups[3].Success, indexName, out var tailMethod,
+            out var includedColumns, out var dropExisting);
 
         var methodText = m.Groups[3].Success ? UnquoteSingleFileIdentifier(m.Groups[3].Value) : tailMethod;
         var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(methodText);
@@ -2639,6 +2666,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
 
+        // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
+        // the index instead of only replacing the record.
+        if (dropExisting)
+        {
+            table.RemoveIndexDefinition(indexName);
+        }
+
         table.RegisterIndexDefinition(new PersistedIndexDto
         {
             Name = indexName,
@@ -2654,9 +2688,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     private void ExecuteDropIndexInternal(string sql)
     {
-        // DROP INDEX [IF EXISTS] indexName — quoted or bare, a quoted name may hold spaces.
+        // DROP INDEX [IF EXISTS] indexName [ON tableName] — quoted or bare, a quoted name may hold spaces. The ON table
+        // is T-SQL's spelling (issue #934): it is validated so a wrong table name cannot drop an index that lives on
+        // another table (IndexMaintenanceSql, the same reader the parser path uses).
         var m = Regex.Match(sql,
-            @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + ")",
+            @"DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(" + SingleFileIdentifierPattern + @")(?:\s+ON\s+(" + SingleFileQualifiedIdentifierPattern + @"))?",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
         if (!m.Success)
         {
@@ -2665,6 +2701,29 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         var indexName = UnquoteSingleFileIdentifier(m.Groups[1].Value);
         var ifExists = sql.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase);
+
+        if (m.Groups[2].Success &&
+            Services.DialectContext.Effective(_options.DatabaseConfig?.SqlDialect ?? SqlDialectKind.Native) == SqlDialectKind.TSql)
+        {
+            var onTable = UnquoteSingleFileTableName(m.Groups[2].Value);
+            if (!_tables.TryGetValue(onTable, out var owner))
+            {
+                throw IndexMaintenanceSql.MissingTable(onTable);
+            }
+
+            if (!owner.RemoveIndexDefinition(indexName))
+            {
+                if (!ifExists)
+                {
+                    throw IndexMaintenanceSql.MissingIndexOnTable(indexName, onTable);
+                }
+
+                return;
+            }
+
+            PersistTableCatalog(onTable, owner);
+            return;
+        }
 
         foreach (var (tableName, table) in _tables)
         {
@@ -2682,6 +2741,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"{indexName} is not a table index.");
         }
     }
+
+    /// <summary>
+    /// Executes <c>ALTER INDEX { ix | ALL } ON table { REBUILD | REORGANIZE | DISABLE | REENABLE | SET }</c> (issue
+    /// #934) — the single-file half of <see cref="IndexMaintenanceSql.ApplyAlterIndex"/>.
+    /// </summary>
+    private void ExecuteAlterIndexInternal(string sql) =>
+        IndexMaintenanceSql.ApplyAlterIndex(sql, name => _tables.TryGetValue(name, out var table) ? table : null);
 
     /// <summary>
     /// Writes a table's catalog entries — its table-level CHECK expressions and its declared index definitions — so a

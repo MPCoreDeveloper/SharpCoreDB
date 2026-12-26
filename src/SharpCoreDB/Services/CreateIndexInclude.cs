@@ -30,6 +30,38 @@ internal static class CreateIndexInclude
         "drop the WHERE clause or create the index over all rows.");
 
     /// <summary>
+    /// The <c>WITH ( … )</c> index options SQL Server scripts and scaffolders emit (issue #934). They are performance
+    /// hints: the engine stores no index option, so each is accepted as a documented no-op. An option outside this list
+    /// is refused by name instead of being dropped in silence. <c>DROP_EXISTING</c> is the one option that changes what
+    /// the statement does (the declared definition is removed before the new one is registered).
+    /// </summary>
+    internal static readonly HashSet<string> IndexOptionNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PAD_INDEX",
+        "FILLFACTOR",
+        "SORT_IN_TEMPDB",
+        "STATISTICS_NORECOMPUTE",
+        "STATISTICS_INCREMENTAL",
+        "ONLINE",
+        "ALLOW_ROW_LOCKS",
+        "ALLOW_PAGE_LOCKS",
+        "MAXDOP",
+        "DATA_COMPRESSION",
+        "OPTIMIZE_FOR_SEQUENTIAL_KEY",
+        "IGNORE_DUP_KEY",
+        "DROP_EXISTING",
+    };
+
+    /// <summary>The refusal of a <c>WITH ( … )</c> option the engine does not know (issue #934).</summary>
+    /// <param name="option">The option name as the statement wrote it.</param>
+    /// <returns>The exception the statement fails with.</returns>
+    internal static InvalidOperationException WithOptionNotSupported(string option) => new(
+        $"CREATE INDEX option {option} is not supported: the engine stores no index options; drop the option or use one " +
+        "of PAD_INDEX, FILLFACTOR, SORT_IN_TEMPDB, STATISTICS_NORECOMPUTE, STATISTICS_INCREMENTAL, ONLINE, " +
+        "ALLOW_ROW_LOCKS, ALLOW_PAGE_LOCKS, MAXDOP, DATA_COMPRESSION, OPTIMIZE_FOR_SEQUENTIAL_KEY, IGNORE_DUP_KEY or " +
+        "DROP_EXISTING.");
+
+    /// <summary>
     /// Reads the parenthesized identifier list that starts at <paramref name="openParen"/> — the key columns after the
     /// table name or the <c>INCLUDE</c> columns — as unquoted names. A quoted identifier (<c>"…"</c>, <c>[…]</c> or
     /// <c>`…`</c>) is skipped as one token, so a name that itself holds a <c>)</c> or a comma cannot end the list or split
@@ -105,10 +137,12 @@ internal static class CreateIndexInclude
         bool methodAlreadyRead,
         string indexName,
         out string? method,
-        out List<string> includedColumns)
+        out List<string> includedColumns,
+        out bool dropExisting)
     {
         method = null;
         includedColumns = [];
+        dropExisting = false;
         var seenInclude = false;
         for (int cursor = afterColumns; cursor < text.Length;)
         {
@@ -146,8 +180,124 @@ internal static class CreateIndexInclude
                 throw FilteredIndexNotSupported(indexName);
             }
 
+            // Issue #934: SQL Server's index options. The allow-list is accepted as documented no-ops; any other option
+            // is refused by name instead of being dropped in silence.
+            if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "WITH", out int afterWith))
+            {
+                cursor = ReadWithOptionList(text, afterWith, ref dropExisting);
+                continue;
+            }
+
+            // Issue #934: ON [PRIMARY] / ON <filegroup> is a storage hint with no meaning here; ON ps(col) names a
+            // partition scheme, which the engine cannot create.
+            if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out int afterOn))
+            {
+                cursor = ReadStorageTarget(text, afterOn);
+                continue;
+            }
+
             break;
         }
+    }
+
+    /// <summary>
+    /// Reads the parenthesized <c>WITH ( option = value [, …] )</c> list of a <c>CREATE INDEX</c> (issue #934) and
+    /// returns the position just past its closing parenthesis. Every option must be in
+    /// <see cref="IndexOptionNames"/>; <c>DROP_EXISTING = ON</c> is reported through <paramref name="dropExisting"/>.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="afterWith">The position just past the <c>WITH</c> keyword.</param>
+    /// <param name="dropExisting">Set to <see langword="true"/> when <c>DROP_EXISTING = ON</c> was read.</param>
+    /// <returns>The position just past the closing parenthesis.</returns>
+    private static int ReadWithOptionList(ReadOnlySpan<char> text, int afterWith, ref bool dropExisting)
+    {
+        int openParen = SqlIdentifierScanner.SkipWhitespace(text, afterWith);
+        if (openParen >= text.Length || text[openParen] != '(')
+        {
+            throw new InvalidOperationException("CREATE INDEX WITH requires an option list in parentheses");
+        }
+
+        for (int cursor = openParen + 1; cursor < text.Length;)
+        {
+            cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+            if (cursor < text.Length && text[cursor] == ')')
+            {
+                return cursor + 1;
+            }
+
+            if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int nameStart, out int nameEnd))
+            {
+                throw new InvalidOperationException("CREATE INDEX WITH has an unreadable option");
+            }
+
+            string option = SqlIdentifierScanner.IdentifierText(text[nameStart..nameEnd]).ToUpperInvariant();
+            if (!IndexOptionNames.Contains(option))
+            {
+                throw WithOptionNotSupported(option);
+            }
+
+            cursor = SqlIdentifierScanner.SkipWhitespace(text, nameEnd);
+            if (cursor >= text.Length || text[cursor] != '=')
+            {
+                throw new InvalidOperationException($"CREATE INDEX option {option} requires a value (=)");
+            }
+
+            cursor = SqlIdentifierScanner.SkipWhitespace(text, cursor + 1);
+            if (!SqlIdentifierScanner.TryReadIdentifier(text, cursor, out int valueStart, out int valueEnd))
+            {
+                throw new InvalidOperationException($"CREATE INDEX option {option} has no value");
+            }
+
+            string value = SqlIdentifierScanner.IdentifierText(text[valueStart..valueEnd]);
+            if (option == "DROP_EXISTING" && value.Equals("ON", StringComparison.OrdinalIgnoreCase))
+            {
+                dropExisting = true;
+            }
+
+            cursor = SqlIdentifierScanner.SkipWhitespace(text, valueEnd);
+            if (cursor < text.Length && text[cursor] == ',')
+            {
+                cursor++;
+                continue;
+            }
+
+            if (cursor < text.Length && text[cursor] == ')')
+            {
+                return cursor + 1;
+            }
+
+            throw new InvalidOperationException(
+                "CREATE INDEX WITH options are not separated by commas or the list is not closed");
+        }
+
+        throw new InvalidOperationException("CREATE INDEX WITH option list is not closed");
+    }
+
+    /// <summary>
+    /// Reads the target of <c>ON [PRIMARY]</c> / <c>ON &lt;filegroup&gt;</c> after the key list (issue #934): a storage
+    /// hint, accepted as a no-op — unless a column list follows it, which names a partition scheme the engine cannot
+    /// create and is refused.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="afterOn">The position just past the <c>ON</c> keyword.</param>
+    /// <returns>The position just past the target name.</returns>
+    private static int ReadStorageTarget(ReadOnlySpan<char> text, int afterOn)
+    {
+        var start = SqlIdentifierScanner.SkipWhitespace(text, afterOn);
+        if (!SqlIdentifierScanner.TryReadIdentifier(text, start, out _, out int end))
+        {
+            throw new InvalidOperationException("CREATE INDEX ON requires a filegroup name");
+        }
+
+        var next = SqlIdentifierScanner.SkipWhitespace(text, end);
+        if (next < text.Length && text[next] == '(')
+        {
+            throw new InvalidOperationException(
+                "CREATE INDEX ... ON <partition scheme>(column) is not supported: the engine has no partitioned tables " +
+                "or partition schemes; use ON [PRIMARY] or omit the ON clause.");
+        }
+
+        return end;
     }
 
     /// <summary>

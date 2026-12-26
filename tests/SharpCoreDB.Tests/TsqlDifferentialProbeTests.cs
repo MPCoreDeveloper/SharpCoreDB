@@ -9,9 +9,11 @@ using System;
 using Xunit;
 
 /// <summary>
-/// Runs the checked-in T-SQL differential probe cases (tests/Probes/Tsql/probes.json) against SharpCoreDB's T-SQL
-/// profile. The expected rows are the normalised SQL Server answers; scripts/run-tsql-probe.ps1 re-runs them against
-/// a disposable SQL Server container.
+/// Runs the checked-in T-SQL differential probe cases (every <c>tests/Probes/Tsql/*.json</c> file) against
+/// SharpCoreDB's T-SQL profile. Issue #935: each case runs on directory <b>and</b> single-file storage, a case may
+/// expect an <c>error</c> substring instead of rows, and <c>reopen</c> closes and reopens the database between setup
+/// and query. The expected rows are the normalised SQL Server answers; scripts/run-tsql-probe.ps1 re-runs the same
+/// files against a disposable SQL Server container.
 /// </summary>
 public sealed class TsqlDifferentialProbeTests
 {
@@ -19,7 +21,7 @@ public sealed class TsqlDifferentialProbeTests
     public void TsqlDifferentialProbes_MatchCheckedInSqlServerExpectedRows()
     {
         var failures = DialectProbeTestRunner.RunWithFreshFactory(
-            "tests/Probes/Tsql/probes.json", SqlDialectKind.TSql);
+            "tests/Probes/Tsql", SqlDialectKind.TSql);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 }
