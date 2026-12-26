@@ -27,6 +27,7 @@ Vector search in SharpCoreDB is **fully implemented and production-ready** with:
 
 ### Core Components
 - ✅ **HNSW Index** - Hierarchical Navigable Small World graphs
+- ✅ **DiskANN Index (Vamana graph)** - robust prune with α = 1.2, greedy beam search, incremental insert, tombstones + compaction, sealed graph artifact, diagnosed search — see [`DISKANN.md`](DISKANN.md) for the measured recall/latency curve and the SQL/C# usage
 - ✅ **Distance Metrics** - Cosine, Euclidean, Dot Product, Hamming
 - ✅ **Quantization** - Scalar and Binary quantization for memory efficiency
 - ✅ **Flat Index** - Brute-force search for small datasets

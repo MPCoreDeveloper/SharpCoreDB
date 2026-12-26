@@ -184,6 +184,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `graphrag/GRAPH_RAG_SINGLE_SQL.md`
 - `graphrag/METRICS_AND_OBSERVABILITY_GUIDE.md`
 - `analytics/README.md`
+- `Vectors/DISKANN.md` — ⭐ **DiskANN in SharpCoreDB** — the Vamana graph index: what it does, the measured curve, SQL and C# usage, what it is *not* yet, and the roadmap (epic #968)
 - `Vectors/README.md`
 - `Vectors/DISKANN_SQL_DDL.md` — `CREATE VECTOR INDEX … USING DISKANN` SQL DDL
 - `Vectors/MUNARIUM_INSPIRATION_PLAN.md` — munarium-inspired implementation record + phase status

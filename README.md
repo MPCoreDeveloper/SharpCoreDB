@@ -81,10 +81,39 @@ Published numbers in `docs/performance` describe the exact hardware and configur
 - AES-256-GCM encryption, key management, and read-only/open modes
 - ACID transactions, WAL, savepoints, and reopen persistence checks
 - SQL: joins, subqueries, CTEs, window functions, set operations, views, triggers, generated columns, `RETURNING`, `ON CONFLICT`
-- Indexes: B-tree, hash, unique, vector
+- Indexes: B-tree, hash, unique, and vector indexes (`FLAT` exact, `HNSW`, and a **DiskANN / Vamana graph**)
 - Schema metadata: `sqlite_master`, `sqlite_schema`, `PRAGMA table_info`/`index_list`/`foreign_key_list`, `information_schema`
 - Adjustable SQL dialect profiles: Native, SQLite strict, PostgreSQL, T-SQL
 - Parameterized queries and prepared/batched execution
+
+## AI-ready search, in the same file
+
+Embeddings, vector search, keyword search and GraphRAG do not have to mean a second database. The same encrypted `.scdb`
+file answers all of it, and the graph is C# — no native library, no sidecar service:
+
+- **Three vector engines** — `FLAT` (exact, the oracle everything is measured against), `HNSW`, and **`DISKANN`**, a real
+  Vamana graph: robust prune with α = 1.2, greedy beam search, incremental insert without a rebuild, tombstones with
+  compaction, and a sealed graph artifact (`ToGraphBytes`/`FromGraphBytes`). Measured at 100,000 × 128-dim vectors:
+  **7.0× over the exact scan at 80.6% recall@10**, or **22.5× at 73.0%** with one extra build pass — 184 bytes allocated
+  per query.
+  → [`docs/Vectors/DISKANN.md`](docs/Vectors/DISKANN.md)
+- **Hybrid retrieval** — BM25 (the engine's own tokenizer, stemmer and stop words) fused with the vector leg **by rank**
+  (reciprocal-rank fusion, because a BM25 score and a cosine distance share no scale).
+  → [`src/SharpCoreDB.HybridSearch`](src/SharpCoreDB.HybridSearch)
+- **GraphRAG** — graph traversal, community detection, centrality, heuristics and RAG ranking over the same tables.
+  → [`docs/graphrag/README.md`](docs/graphrag/README.md)
+- **Content-verified index artifacts** — a logical `idx2-…` version identity, a canonical `artifact_id`, per-component
+  SHA-256, probes, and an open path that refuses a tampered artifact instead of serving it.
+  → [`docs/Vectors/README.md`](docs/Vectors/README.md)
+
+```sql
+CREATE TABLE docs (id INTEGER PRIMARY KEY, embedding VECTOR(1536));
+CREATE VECTOR INDEX vx ON docs(embedding) USING DISKANN;
+SELECT id FROM docs ORDER BY vec_distance_l2(embedding, '[...]') LIMIT 10;
+```
+
+The rest of the DiskANN work (SQL index parameters, restart persistence, filtered search, GraphRAG using the index) is
+tracked openly in epic [#968](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/968).
 
 ## Optional extensions
 

@@ -50,6 +50,7 @@ See [Collation Guide](../collation/COLLATION_GUIDE.md) for complete documentatio
 
 **Highlights:**
 - ✅ HNSW indexes for fast similarity search
+- ✅ DiskANN (Vamana graph) index — `USING DISKANN`, incremental insert, sealed graph artifact, recall measured against the exact oracle: [DiskANN in SharpCoreDB](../Vectors/DISKANN.md)
 - ✅ Multiple distance metrics (Cosine, Euclidean, Dot Product, Hamming)
 - ✅ Scalar & Binary quantization (8-16x memory savings)
 - ✅ Flat indexes for exact search

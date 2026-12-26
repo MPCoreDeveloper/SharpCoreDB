@@ -21,8 +21,9 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.21`
 - `scdb/` - Storage engine and SCDB guidance.
 - `serialization/` - Binary format and serialization internals.
 - `analytics/` - Analytics capabilities and usage.
-- `Vectors/` - Vector search and semantic retrieval.
+- `Vectors/` - Vector search and semantic retrieval (`Vectors/DISKANN.md` is the DiskANN landing page).
 - `graphrag/` - GraphRAG and advanced graph workflows.
+- `promo/` - Launch and social copy with its rendered images (`promo/linkedin/`).
 - `distributed/` - Distributed architecture components.
 - `sync/` - Dotmim.Sync provider usage.
 - `migration/` - Migration and interoperability guides.
