@@ -1,0 +1,119 @@
+name: Sequence Oracle (nightly)
+
+# The seeded statement-sequence oracle of issue #983 (outside review of 26 December 2026, §5.2 — spec 017).
+#
+# The default CI gate runs `SqliteSequenceOracleTests` with fixed seeds (single-file layout, DDL allowed, no covering
+# index). This workflow runs the same generator over a NEW seed window every night:
+#   - `hunt` (blocking): the gate scope with new seeds — the area that is green today and must stay green;
+#   - `wide` (informational): the directory layout and the covering-index statement as well. It is expected to keep
+#     finding the open findings of the review (E.12 #975, E.14 #976, E.13 #979) until those are fixed, so it does not
+#     gate the run — a red step here is a minimal sequence to file an issue from.
+#
+# A failing sequence is printed with its seed and its shortest failing form (`seed NNNN: <statements>`);
+# `SQLITE_SEQUENCE_FILTER=seqNNNN` re-runs one seed alone, e.g. from `workflow_dispatch` or locally.
+
+on:
+  schedule:
+    - cron: '41 2 * * *' # daily, 02:41 UTC
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'How many seeds to draw per job'
+        required: false
+        default: '40'
+      seed_start:
+        description: 'First seed for the hunting job (empty: derived from the run number)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: '11.0.x'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+  SEEDS: ${{ github.event.inputs.seeds || '40' }}
+  SEED_START: ${{ github.event.inputs.seed_start || '' }}
+
+jobs:
+  hunt:
+    name: Hunt (gate scope, new seeds)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore dependencies
+        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+
+      - name: Build
+        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+
+      - name: Seed window
+        id: window
+        shell: bash
+        run: |
+          set -euo pipefail
+          start="${SEED_START:-$(( (GITHUB_RUN_NUMBER * 100) + 1 ))}"
+          echo "start=$start" >> "$GITHUB_OUTPUT"
+          echo "Seed window: $start .. $(( start + SEEDS - 1 ))"
+
+      - name: Sequences (gate scope: single-file, DDL allowed)
+        shell: bash
+        env:
+          SQLITE_SEQUENCE_SEEDS: ${{ env.SEEDS }}
+          SQLITE_SEQUENCE_SEED_START: ${{ steps.window.outputs.start }}
+        run: |
+          set -euo pipefail
+          tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests \
+            -filterVSTest "FullyQualifiedName~SqliteSequenceOracleTests"
+        timeout-minutes: 20
+
+  wide:
+    name: Hunt (all scopes, informational)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore dependencies
+        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+
+      - name: Build
+        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+
+      - name: Seed window
+        id: window
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "start=$(( (GITHUB_RUN_NUMBER * 100) + 51 ))" >> "$GITHUB_OUTPUT"
+
+      - name: Sequences (directory layout + covering index)
+        continue-on-error: true
+        shell: bash
+        env:
+          SQLITE_SEQUENCE_SCOPE: all
+          SQLITE_SEQUENCE_SEEDS: ${{ env.SEEDS }}
+          SQLITE_SEQUENCE_SEED_START: ${{ steps.window.outputs.start }}
+        run: |
+          set -euo pipefail
+          tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests \
+            -filterVSTest "FullyQualifiedName~SqliteSequenceOracleTests"
+        timeout-minutes: 30
