@@ -228,8 +228,18 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
   — reusing the executor's per-outer-row lateral join; an APPLY that is not applied to a subquery is left for the
   parser to refuse. `TsqlQuerySyntaxTests.CrossApply_AndOuterApply_AnswerAsSqlServerDoes` (red 2/10 before, 10/10
   after); T-SQL + LATERAL classes 118/118. **T025 closed.**
-- [ ] T026 [US5] #938: table hints (`WITH ( … )`, legacy `(NOLOCK)`), `INDEX(ix)` existence validation, `OPTION ( … )`
-  allow-list; lock-promising hints refused by name.
+- [x] T026 [US5] #938: table hints (`WITH ( … )`, legacy `(NOLOCK)`), `INDEX(ix)` existence validation, `OPTION ( … )`
+  allow-list; lock-promising hints refused by name. **Done 2026-12-26:** `Services/TsqlTableHints.cs` validates and
+  strips every hint before the statement reaches the evaluator — no-ops `NOLOCK`, `READUNCOMMITTED`, `READCOMMITTED`,
+  `ROWLOCK`, `NOWAIT`, the legacy `FROM t (NOLOCK)` (only when the parenthesis holds nothing but hint words after a
+  table reference, so an `IN ( … )` list is never touched), `INDEX(ix)` validated against `IndexCatalog` (SQL Server's
+  `Index 'x' on table 't' (specified in the FROM clause) does not exist.`), and `OPTION ( … )` with its own allow-list
+  (`RECOMPILE`, `MAXDOP n`, `OPTIMIZE FOR (…)`/`UNKNOWN`, `HASH JOIN`/`LOOP JOIN`/`MERGE JOIN`, `FORCE ORDER`,
+  `KEEP PLAN`). `UPDLOCK`, `XLOCK`, `HOLDLOCK`, `TABLOCK`, `TABLOCKX`, `PAGLOCK`, `SERIALIZABLE`, `READPAST`,
+  `FORCESEEK`, `FORCESCAN`, `NOEXPAND` and any unknown hint/option are refused by name
+  (`Table hint 'X' is not supported under the T-SQL profile: the engine takes no row, page or table locks.`).
+  `TsqlTableHintTests` 11 cases (red 8/11 before, 11/11 after); T-SQL + CTE + index-option classes 313/313; the
+  allow-list is documented in `docs/manual/query.md` §6.5.
 - [ ] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.
 
 ## Phase 6 — Scalar functions (issue #942)

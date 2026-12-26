@@ -134,6 +134,14 @@ the next rowid is cached per table so single-row inserts do not rescan the table
 UPDATE/DELETE and schema rewrites invalidate the cache and retain SQLite `max + 1` semantics.
 | `COLLATE` everywhere | per-expression collation |
 
+**T-SQL hints (issue #938).** Under `TSql` the table and query hints are validated and stripped before a statement
+runs, so a hint never changes a result row. Honest no-ops: `WITH (NOLOCK)`, `READUNCOMMITTED`, `READCOMMITTED`,
+`ROWLOCK`, `NOWAIT`, the legacy `FROM t (NOLOCK)` spelling, and the query hints
+`OPTION (RECOMPILE | MAXDOP n | OPTIMIZE FOR (…) | OPTIMIZE FOR UNKNOWN | HASH JOIN | LOOP JOIN | MERGE JOIN |
+FORCE ORDER | KEEP PLAN)`. `WITH (INDEX(ix))` must name indexes the table has; the hint is advisory once it does.
+Refused by name — the engine takes no row, page or table locks: `UPDLOCK`, `XLOCK`, `HOLDLOCK`, `TABLOCK`, `TABLOCKX`,
+`PAGLOCK`, `SERIALIZABLE`, `READPAST`, `FORCESEEK`, `FORCESCAN`, `NOEXPAND`, and any unknown hint or query option.
+
 **Upserts are supported.** `INSERT … ON CONFLICT [(columns)] DO NOTHING | DO UPDATE SET … [WHERE …] [RETURNING …]`
 works on directory and single-file storage: a `(columns)` target filters which key conflicts react, DO UPDATE evaluates
 `excluded.*`, existing/qualified columns, literals and scalar expressions, an optional WHERE can skip the update, and

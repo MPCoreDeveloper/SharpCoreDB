@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL table and query hints: `WITH (NOLOCK)`, `FROM t (NOLOCK)`, `WITH (INDEX(ix))` and `OPTION ( … )`
+  (spec 013 FR-7, issue #938).** `Services/TsqlTableHints.cs` validates every hint and strips it before the statement
+  reaches the evaluator, so a hint never changes a result row. Honest no-ops — the engine takes no row locks, so a
+  weaker isolation guarantee costs nothing: `NOLOCK`, `READUNCOMMITTED`, `READCOMMITTED`, `ROWLOCK`, `NOWAIT`, the
+  legacy `FROM t (NOLOCK)` spelling (only when the parenthesis holds nothing but hint words and follows a table
+  reference, so an `IN ( … )` list is never touched), and the query hints `RECOMPILE`, `MAXDOP n`, `OPTIMIZE FOR (…)`,
+  `OPTIMIZE FOR UNKNOWN`, `HASH JOIN`, `LOOP JOIN`, `MERGE JOIN`, `FORCE ORDER`, `KEEP PLAN`. Refused **by name** —
+  each one promises a lock or an access path the engine cannot give: `UPDLOCK`, `XLOCK`, `HOLDLOCK`, `TABLOCK`,
+  `TABLOCKX`, `PAGLOCK`, `SERIALIZABLE`, `READPAST`, `FORCESEEK`, `FORCESCAN`, `NOEXPAND`, plus any unknown hint
+  (`Table hint 'BOGUS' is not supported under the T-SQL profile: the engine takes no row, page or table locks.`) and
+  any unknown query option (`Query hint 'BOGUS' is not supported under the T-SQL profile.`). `WITH (INDEX(ix))` is
+  checked against the table's declared indexes and refused in SQL Server's wording when one does not exist
+  (`Index 'nope' on table 'Orders' (specified in the FROM clause) does not exist.`); once it does, the hint is
+  advisory. Quoted text and bracketed names are never touched, so `'WITH (NOLOCK)'` survives as data. Pinned by the
+  new `TsqlTableHintTests` (11 cases, both layouts); **red proof 8/11 failed before, 11/11 green after**.
 - **`TOP` is rewritten at the token level, so a subquery keeps its own limit (spec 013 FR-9, issue #941, slice 5 —
   closes T023).** The one statement-anchored `TsqlTopPattern` regex is gone; `TsqlQuerySyntax.RewriteTop` walks the
   statement (quotes, bracketed names and nesting all respected) and rewrites every `SELECT … TOP` in place at the end
@@ -380,6 +395,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
   TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
   `Update|Delete` 665/665.
+- **`CREATE UNIQUE INDEX` refuses to build over rows that already violate the key, on the directory layout too (issue
+  #978, outside review E.5).** With rows `(1,'x',10)` and `(2,'x',20)` the directory layout accepted
+  `CREATE UNIQUE INDEX ux ON t(a)` and left a "unique" index holding two rows with the same key — a declared constraint
+  that was not enforced, created by a statement that reported success; the single-file layout and SQLite refuse it
+  (`UNIQUE constraint failed: t.a`). The single-file path validated through `SingleFileTable.VerifyUniqueIndexCanBeCreated`
+  before recording the definition; the directory `ExecuteCreateIndex` did not.
+  `Table.VerifyUniqueIndexCanBeCreated` is the directory twin — it walks the table's rows and builds each key with the
+  shared `CompositeKey` (collation-aware, composite keys included, a NULL in any key column never conflicts, as in
+  SQLite) — and `ExecuteCreateIndex` calls it before the index is registered, so a refused statement leaves no index in
+  the catalogue and none after a reopen. Pinned by `CreateUniqueIndexDuplicatesTests` (6 cases × both layouts: unique
+  over existing duplicates, composite over existing duplicates, composite over distinct pairs succeeding and then
+  refusing a duplicate `INSERT`, duplicate `INSERT` and `UPDATE` after a successful unique index, no index left behind
+  after the refusal on the open connection and after a reopen); **red proof 3 of 12 failed before the fix, 12/12 green
+  after**; canaries `Unique|CreateIndex|IndexDefinition|CompositeIndex` 193/193 (1 pre-existing skip).
+- **A statement that stops in the middle is refused instead of half-executed (issue #977, outside review E.4).**
+  `DELETE FROM t WHERE n > 15 AND` was accepted on both layouts and answered two different things — the directory layout
+  deleted rows 2 and 3, a single file deleted nothing — where SQLite reports `incomplete input` and touches no row: the
+  token evaluators split the predicate on `AND`/`OR` into an empty operand, which read as "match everything" in one and
+  "match nothing" in the other. The predicate is now syntax-checked before any statement runs
+  (`SqlPredicateSyntax.ThrowIfIncomplete`, called from the `DELETE`, `UPDATE`, `SELECT`, `COUNT(*)` and aggregate paths):
+  unbalanced parentheses (`WHERE (n > 15`, `WHERE n IN (15,`, an unclosed quote) and a trailing operator or keyword
+  (`AND`, `OR`, `NOT`, `LIKE`, `IN`, `IS`, `BETWEEN`, `=`, `>`, `<`, `+`, `-`, `,`, …; a trailing dot on a number stays
+  SQLite's own `1.` literal) raise `incomplete input: … (position N)` on both layouts and change no row. Pinned by
+  `DanglingPredicateSyntaxTests` (7 cases × both layouts: dangling `AND` in `DELETE` and `UPDATE`, dangling `OR` in
+  `SELECT`, unbalanced parenthesis, dangling operator, `IN (15,`, and a complete `AND` predicate that still runs);
+  **red proof 12 of 14 failed before the fix, 14/14 green after**; canaries `SqliteSyntaxOracleTests|SqlWhere|
+  ParserAudit|Case` 387/387.
 - **A `CASE` expression in the `WHERE` of an `UPDATE` / `DELETE` matches the rows the `SELECT` matches (issue #973,
   outside review E.2).** On both layouts `DELETE FROM t WHERE CASE WHEN n > 15 THEN 1 ELSE 0 END = 1` and the `UPDATE`
   with the same predicate reported success with 0 rows affected while `SELECT … WHERE` the same predicate returned
