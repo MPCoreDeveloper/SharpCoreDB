@@ -292,6 +292,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ROLLBACK TO SAVEPOINT` on the directory layout also undoes what a read had already flushed, frees the key and
+  refreshes a covering index (issue #995, the three follow-up cases the reporter found).** After the first fix (the
+  provider no longer flushes per statement) three directory cases still differed from SQLite: (1) a read inside the
+  transaction (`SELECT n FROM t WHERE id = 9` or `COUNT(*)`) between the insert and the `ROLLBACK TO` brought the
+  problem back — a read flushes the write-behind appends to the file, the savepoint snapshot (the transaction buffers)
+  no longer held the row, and the following `COMMIT` wrote it; (2) the primary key of the rolled-back row stayed
+  reserved (`UNIQUE constraint failed` on re-insert); (3) a covering B-tree index
+  (`CREATE INDEX … USING BTREE INCLUDE (n)`) answered with the rolled-back value. A directory savepoint now also
+  captures each table data file's length: restoring it truncates a file a read had grown, then rebuilds the table's
+  indexes — the primary-key B-tree (`RebuildPrimaryKeyIndexFromDisk`), the named B-trees with their covering payloads
+  and the loaded hash indexes (the rebuild the full `ROLLBACK` runs) — and forgets the batch-insert records of the rows
+  that reached the file after the savepoint. Pinned by `SavepointFollowupTests` (3 cases × both layouts: read then
+  `ROLLBACK TO` after a reopen, re-insert the key, covering index before and after a reopen); **red proof 3 of 6 failed
+  before the fix** (the three directory cases; single file was correct and is pinned); canaries
+  `Savepoint|RollbackDurability|AnsiPhase5|IndexRollback|TransactionCrashAtomicity` 65/65.
 - **GraphRAG declares a real HNSW vector index again (issue #984).** `VectorSearchIntegration.CreateEmbeddingTableAsync`
   built its index with `CREATE INDEX … WITH (index_type='hnsw', m=16, ef_construction=200)` — a spelling the engine
   never honoured (the options were dropped in silence and a plain index was registered on the `VECTOR` column). The
