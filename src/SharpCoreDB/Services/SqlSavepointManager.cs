@@ -37,6 +37,9 @@ internal static class SqlSavepointManager
 
         /// <summary>Single-file layout: the visible rows of every table (the row cache is authoritative there).</summary>
         public List<(string TableName, List<Dictionary<string, object>> Rows)>? Tables { get; init; }
+
+        /// <summary>The DDL undo-log mark of the savepoint (issue #974): a CREATE / ALTER / DROP TABLE after the savepoint is undone by ROLLBACK TO it.</summary>
+        public int DdlMark { get; init; }
     }
 
     private sealed class State
@@ -62,14 +65,16 @@ internal static class SqlSavepointManager
     internal static void Savepoint(IDatabase database, string name)
     {
         RequireTransaction(database, "SAVEPOINT");
+        var ddlMark = DdlTransactionLog.For(database).Mark();
         var snapshot = database is Database directoryDatabase
             ? new Snapshot
             {
                 Name = name,
                 StorageState = directoryDatabase.CaptureStorageSavepoint(),
                 DirectoryFileLengths = directoryDatabase.CaptureSavepointFileLengths(),
+                DdlMark = ddlMark,
             }
-            : new Snapshot { Name = name, Tables = CaptureTables(database) };
+            : new Snapshot { Name = name, Tables = CaptureTables(database), DdlMark = ddlMark };
         GetState(database).Savepoints.Add(snapshot);
     }
 
@@ -103,6 +108,11 @@ internal static class SqlSavepointManager
         }
 
         var snapshot = savepoints[index];
+
+        // Issue #974 (D1): DDL made after the savepoint is undone first — a table created since then leaves the
+        // catalogue before the rows are restored over it, and a dropped table is back before its rows are.
+        DdlTransactionLog.For(database).RollbackTo(snapshot.DdlMark);
+
         if (snapshot.StorageState is not null && database is Database directoryDatabase)
         {
             directoryDatabase.RestoreStorageSavepoint(snapshot.StorageState);

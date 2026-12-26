@@ -83,6 +83,16 @@ is taken per layout — the directory layout copies its write-behind transaction
 tables' rows — and is discarded by commit or rollback; a `SAVEPOINT` without `BEGIN` is rejected
 (`AnsiPhase5SavepointTests`).
 
+DDL joins the transaction, as in SQLite (issue #974, owner decision D1, pinned by `DdlInTransactionTests` on both
+storage layouts):
+
+- `BEGIN; CREATE TABLE u (x INTEGER); ROLLBACK;` leaves no table `u` (before or after a reopen); the same with
+  `COMMIT` keeps it.
+- `BEGIN; DROP TABLE t; ROLLBACK;` restores `t` with its rows. Inside the transaction `t` is already gone for every
+  later statement, as SQLite reports it; its data file is only removed at `COMMIT`.
+- `BEGIN; ALTER TABLE t ADD COLUMN c INTEGER; ROLLBACK;` removes the column again and leaves the rows as they were.
+- `ROLLBACK TO SAVEPOINT` undoes the DDL made after the savepoint as well.
+
 **What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):
 
 - After `Commit()`, the rows are visible **on the same connection** without reopening — the commit path

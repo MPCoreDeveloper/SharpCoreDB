@@ -117,6 +117,7 @@ public partial class Database
             _batchInsertedRows.Clear();
             OpenBatchUndoJournal();
             _batchUpdateActive = true;
+            Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
         }
     }
 
@@ -146,6 +147,7 @@ public partial class Database
             _batchInsertedRows.Clear();
             OpenBatchUndoJournal();
             _batchUpdateActive = true;
+            Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
         }
     }
 
@@ -178,11 +180,17 @@ public partial class Database
                 storage.CommitAsync().GetAwaiter().GetResult();
                 CloseBatchUndoJournal(deleteFile: true);                // issue #928: committed — the journal is no longer an undo
                 DeleteBatchCommitLog();                                 // the data is on disk: the log is spent
+                Services.DdlTransactionLog.For(this).Commit();          // issue #974 (D1): the schema changes committed with the rows
             }
             catch
             {
-                if (!flushStarted)
+                if (flushStarted)
                 {
+                    Services.DdlTransactionLog.For(this).Commit();   // the commit log finishes this commit at the next open
+                }
+                else
+                {
+                    Services.DdlTransactionLog.For(this).RollbackAll();   // nothing was applied: undo the DDL too
                     DeleteBatchCommitLog();   // nothing was applied; an unterminated log would only repeat this
                 }
 
@@ -219,6 +227,7 @@ public partial class Database
 
             // Undo the inserts before the storage rollback discards the transaction buffer: the records
             // are already on disk, so an index-only removal is resurrected by the next reopen.
+            Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): the transaction's DDL is undone with its rows
             RemoveInsertedRowsForRollback();
 
             storage.Rollback();
@@ -229,12 +238,14 @@ public partial class Database
             {
                 if (table is Table t)
                 {
+                    RebuildPrimaryKeyIndexAfterRollback(t);
                     t.RebuildIndexesAfterRollback();
                 }
             }
 
             DeleteBatchCommitLog();                    // issue #930: a rollback never commits, so no commit log may survive
             CloseBatchUndoJournal(deleteFile: true);   // issue #928: the inserts are tombstoned — the journal is done
+            Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): DDL of this transaction is undone
             _batchUpdateActive = false;
         }
     }
@@ -359,6 +370,7 @@ public partial class Database
 
                 CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed and flushed — the journal is no longer an undo
                 DeleteBatchCommitLog();                    // issue #930: the data is on disk, so the commit log is spent
+                Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the schema changes commit with the rows
                 _batchUpdateActive = false;
             }
             catch
@@ -369,23 +381,50 @@ public partial class Database
                     // a failure in the index rebuild after the commit is not a rollback (issue #930).
                     CloseBatchUndoJournal(deleteFile: true);
                     DeleteBatchCommitLog();
+                    Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the commit stands, so does its DDL
                 }
                 else if (flushStarted)
                 {
                     // The flush of the record files began and was interrupted: the commit log carries the end marker, so
                     // the next open finishes the commit instead of leaving the transaction half applied (issue #930).
                     CloseBatchUndoJournal(deleteFile: false);
+                    Services.DdlTransactionLog.For(this).Commit();   // the next open finishes a commit: its DDL stands too
                 }
                 else
                 {
                     storage.Rollback();
                     DeleteBatchCommitLog();                    // nothing was applied: the undo journal rolls back
                     CloseBatchUndoJournal(deleteFile: false);  // the file may still hold the inserts: let the next open undo them
+                    Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): nothing applied, undo the DDL too
                 }
 
                 _batchUpdateActive = false;
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds a table's primary-key B-tree from the storage the rollback just restored (issue #974, D1: with the
+    /// uncommitted-state overlay of #975 the index rebuild used to run while the transaction buffers were still in
+    /// force, so it dropped the rows a rolled-back DELETE had tombstoned; a re-insert of a rolled-back key was refused
+    /// and a scan's stale-row filter dropped the restored rows).
+    /// </summary>
+    /// <param name="t">The table whose primary key is rebuilt.</param>
+    private static void RebuildPrimaryKeyIndexAfterRollback(Table t)
+    {
+        if (t.PrimaryKeyIndex < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            t.RebuildPrimaryKeyIndexFromDisk();
+        }
+        catch (Exception)
+        {
+            // A table whose engine cannot enumerate right now keeps the index it has; the next open rebuilds it.
         }
     }
 
@@ -409,6 +448,11 @@ public partial class Database
 
             try
             {
+                // Issue #974 (D1): the transaction's DDL is undone first — a table dropped since the transaction began
+                // is back in the catalogue before the table loop below restores its mode and indexes, and a table
+                // created since then leaves it before its rows are rolled back.
+                Services.DdlTransactionLog.For(this).RollbackAll();
+
                 // Same rule as the EF path: the file is the source of truth after a reopen, so the
                 // inserted records are tombstoned before the buffer is discarded.
                 RemoveInsertedRowsForRollback();
@@ -433,6 +477,7 @@ public partial class Database
                         // Issue #979: the in-memory index state — the B-trees with their covering payloads and the
                         // loaded hash indexes — was maintained from the rows the transaction wrote, so it still
                         // held the rolled-back values. Rebuild it from the storage the rollback just restored.
+                        RebuildPrimaryKeyIndexAfterRollback(t);
                         t.RebuildIndexesAfterRollback();
                     }
                 }
@@ -440,10 +485,12 @@ public partial class Database
                 _batchInsertedRows.Clear();
                 DeleteBatchCommitLog();                    // issue #930: a cancelled transaction never commits
                 CloseBatchUndoJournal(deleteFile: true);   // issue #928: the rows are tombstoned — the journal is done
+                Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): DDL of this transaction is undone
                 _batchUpdateActive = false;
             }
             catch
             {
+                Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): even a failed rollback must not leave DDL half applied
                 _batchUpdateActive = false;
                 throw;
             }

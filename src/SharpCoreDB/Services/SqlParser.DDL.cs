@@ -572,6 +572,110 @@ public partial class SqlParser
             // lookup benefit.
             table.EnsureAutoHashIndexRegistered(table.Columns[primaryKeyIndex]);
         }
+
+        // Issue #974 (D1): a CREATE TABLE inside an open transaction joins it — ROLLBACK removes the table again, as
+        // SQLite undoes it. Outside a transaction there is nothing to undo; the schema reaches the metadata at the
+        // next flush, so a rolled-back table is never persisted.
+        if (this.Database is { IsBatchUpdateActive: true } transactionDatabase)
+        {
+            DdlTransactionLog.For(transactionDatabase).Record(undo: () => this.RemoveCreatedTable(tableName, table));
+        }
+    }
+
+    /// <summary>
+    /// Removes a table whose CREATE TABLE was rolled back: the catalogue entry, the table object and its data file
+    /// (issue #974, decision D1).
+    /// </summary>
+    /// <param name="tableName">The table's name.</param>
+    /// <param name="table">The table object the rolled-back statement created.</param>
+    private void RemoveCreatedTable(string tableName, ITable table)
+    {
+        if (this.tables.TryGetValue(tableName, out var current) && ReferenceEquals(current, table))
+        {
+            this.tables.Remove(tableName);
+        }
+
+        var dataFile = table.DataFile;
+        if (table is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+
+        (table as Table)?.InvalidateDataFileHandles();
+        DeleteTableDataFile(dataFile);
+    }
+
+    /// <summary>
+    /// Deletes a table's data file with the retry an open handle needs on Windows (the loop DROP TABLE always used).
+    /// </summary>
+    /// <param name="dataFile">The data file to delete; a missing one is already the goal.</param>
+    private static void DeleteTableDataFile(string dataFile)
+    {
+        if (!File.Exists(dataFile))
+        {
+            return;
+        }
+
+        bool deleted = false;
+
+        // Retry with exponential backoff (5 attempts over ~310ms max)
+        for (int attempt = 0; attempt < 5 && !deleted; attempt++)
+        {
+            try
+            {
+                // Verify the file can still be opened with the sharing a delete needs. Deliberately NOT
+                // FileShare.None: on Windows any live handle — including the read handle SharpCoreDB itself caches
+                // for at-rest record files — refuses an exclusive open, so the probe failed for the DEFAULT
+                // configuration (encrypted records) with "file is being used by another process" even though
+                // File.Delete below succeeds. Genuine locks still throw here and are retried by the loop below.
+                using (var testStream = new FileStream(
+                    dataFile, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    // If we can open it with delete sharing, the delete below can proceed.
+                }
+
+                File.Delete(dataFile);
+                deleted = true;
+            }
+            catch (IOException) when (attempt < 4)
+            {
+                // File still locked - wait with exponential backoff
+                // 10, 20, 40, 80, 160 ms (total: 310ms max)
+                int delayMs = 10 * (1 << attempt);
+                System.Threading.Thread.Sleep(delayMs);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 4)
+            {
+                // Permission issue (rare) - linear backoff
+                System.Threading.Thread.Sleep(50 * (attempt + 1));
+            }
+        }
+
+        if (!deleted && File.Exists(dataFile))
+        {
+            throw new InvalidOperationException(
+                $"Failed to delete data file '{dataFile}' after DROP TABLE. " +
+                "File may be locked by another process or antivirus software.");
+        }
+    }
+
+    /// <summary>
+    /// Tears down a table whose DROP TABLE committed: pending rows flushed, indexes cleared, the object disposed and
+    /// the data file deleted (issue #974, decision D1 — inside a transaction this waits for the commit point).
+    /// </summary>
+    /// <param name="table">The dropped table.</param>
+    /// <param name="dataFile">Its data file.</param>
+    private void DisposeDroppedTable(ITable table, string dataFile)
+    {
+        table.Flush();
+        table.ClearAllIndexes();
+        if (table is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+
+        (table as Table)?.InvalidateDataFileHandles();
+        DeleteTableDataFile(dataFile);
     }
 
     /// <summary>
@@ -1123,77 +1227,29 @@ public partial class SqlParser
 
         var dataFile = table.DataFile;
 
+        // Issue #974 (D1): a DROP TABLE inside an open transaction joins it. The table leaves the catalogue now, so
+        // every later statement of the transaction sees it gone (as SQLite does), while its object and data file stay
+        // alive until COMMIT: a ROLLBACK puts the table back, a COMMIT tears it down.
+        if (this.Database is { IsBatchUpdateActive: true } transactionDatabase)
+        {
+            this.tables.Remove(tableName);
+            DdlTransactionLog.For(transactionDatabase).Record(
+                undo: () => this.tables[tableName] = table,
+                commit: () => this.DisposeDroppedTable(table, dataFile));
+            wal?.Log(sql);
+            return;
+        }
+
         // ✅ Buffered append mode: the data file is deleted below, so any row still in the append buffer
         // must be on disk first — otherwise the buffer would flush later and RECREATE a file the user
         // just dropped. Flushing a table that is about to disappear is harmless. (No-op by default.)
         table.Flush();
 
-        // 🔥 CRITICAL: Clear ALL indexes FIRST to prevent any references to data
-        table.ClearAllIndexes();
-        
-        // Remove from dictionary and dispose to release file handles
+        // Issue #974 (D1): the teardown DROP TABLE always did — indexes cleared, the object disposed, the data file
+        // deleted — through one helper the transactional path runs at its commit point too.
         this.tables.Remove(tableName);
-        
-        if (table is IDisposable disposable)
-        {
-            disposable.Dispose();
-        }
+        DisposeDroppedTable(table, dataFile);
 
-        // The storage layer caches per-path handles and memos (a FileShare.Delete read handle, the header
-        // probe, the write-encryption decision). They outlive this Table object, and on Windows the cached
-        // handle keeps the file being deleted below alive - so a later CREATE TABLE + INSERT at the same path
-        // read the dropped row (measured; the handle must go before the delete).
-        (table as Table)?.InvalidateDataFileHandles();
-        
-        // ✅ OPTIMIZED: Same retry pattern as CREATE TABLE for consistency
-        // PageManager.Dispose() now guarantees synchronous file handle closure
-        if (File.Exists(dataFile))
-        {
-            bool deleted = false;
-            
-            // Retry with exponential backoff (5 attempts over ~310ms max)
-            for (int attempt = 0; attempt < 5 && !deleted; attempt++)
-            {
-                try
-                {
-                    // ✅ VALIDATION: verify the file can still be opened with the sharing a delete needs.
-                    // Deliberately NOT FileShare.None: on Windows any live handle — including the read
-                    // handle SharpCoreDB itself caches for at-rest record files — refuses an exclusive
-                    // open, so the probe failed for the DEFAULT configuration (encrypted records) with
-                    // "file is being used by another process" even though File.Delete below succeeds.
-                    // Genuine locks still throw here and are retried by the loop below.
-                    using (var testStream = new FileStream(
-                        dataFile, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-                    {
-                        // If we can open it with delete sharing, the delete below can proceed.
-                    }
-                    
-                    File.Delete(dataFile);
-                    deleted = true;
-                }
-                catch (IOException) when (attempt < 4)
-                {
-                    // File still locked - wait with exponential backoff
-                    // 10, 20, 40, 80, 160 ms (total: 310ms max)
-                    int delayMs = 10 * (1 << attempt);
-                    System.Threading.Thread.Sleep(delayMs);
-                }
-                catch (UnauthorizedAccessException) when (attempt < 4)
-                {
-                    // Permission issue (rare) - linear backoff
-                    System.Threading.Thread.Sleep(50 * (attempt + 1));
-                }
-            }
-            
-            // ✅ VALIDATION: Verify deletion succeeded
-            if (!deleted && File.Exists(dataFile))
-            {
-                throw new InvalidOperationException(
-                    $"Failed to delete data file '{dataFile}' after DROP TABLE. " +
-                    "File may be locked by another process or antivirus software.");
-            }
-        }
-        
         wal?.Log(sql);
     }
 
@@ -1422,12 +1478,52 @@ public partial class SqlParser
                     $"Cannot add the NOT NULL column '{columnDef.Name}' to a non-empty table without a default value.");
             }
 
+            // Issue #974 (D1) + the regression the reporter measured on #975: inside a transaction the rewrite below
+            // writes the transaction's own uncommitted rows into the file, and the storage transaction buffers (laid
+            // out against the old file) could never undo that. Capture the exact bytes so the rollback restores them.
+            byte[]? bytesBeforeAlter = this.Database is { IsBatchUpdateActive: true } &&
+                rowsBeforeSchemaChange is not null &&
+                !string.IsNullOrEmpty(table.DataFile) && File.Exists(table.DataFile)
+                    ? File.ReadAllBytes(table.DataFile)
+                    : null;
+
             // Add column to table
             table.AddColumn(columnDef);
 
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
             {
                 reshaped.RewriteRecordsForSchemaChange(rowsBeforeSchemaChange);
+            }
+
+            // Issue #974 (D1): ALTER TABLE … ADD COLUMN inside an open transaction joins it — ROLLBACK removes the
+            // column again and rewrites the records back to the old layout, as SQLite undoes it.
+            if (this.Database is { IsBatchUpdateActive: true } alterTransaction)
+            {
+                var addedColumn = columnDef.Name;
+                var rowsForUndo = rowsBeforeSchemaChange;
+                DdlTransactionLog.For(alterTransaction).Record(undo: () =>
+                {
+                    if (table is not Table undoTable || !undoTable.Columns.Contains(addedColumn, StringComparer.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    undoTable.DropColumn(addedColumn);
+
+                    if (bytesBeforeAlter is not null)
+                    {
+                        // Put the exact pre-ALTER bytes back: the storage transaction buffers (the UPDATE / DELETE this
+                        // transaction buffered) are laid out against that file, so the rollback that follows still
+                        // applies — and discards — them. Rewriting rows instead baked the uncommitted values into the
+                        // file (the regression the reporter measured on #975).
+                        undoTable.InvalidateDataFileHandles();
+                        File.WriteAllBytes(undoTable.DataFile, bytesBeforeAlter);
+                    }
+                    else if (rowsForUndo is not null)
+                    {
+                        undoTable.RewriteRecordsForSchemaChange(rowsForUndo);
+                    }
+                });
             }
 
             wal?.Log(sql);

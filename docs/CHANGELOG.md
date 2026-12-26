@@ -307,6 +307,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
+  behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
+  directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,
+  `BEGIN; CREATE TABLE u …; ROLLBACK` kept it), and the single-file layout did the same — #969 only stopped
+  `COMMIT`/`ROLLBACK` from failing. New `DdlTransactionLog` (one per database, like `SqlSavepointManager`) records an
+  undo action — and, where the work must wait for the commit point, a commit action — for every DDL statement of the
+  open transaction; `ROLLBACK` runs them newest first, `COMMIT` runs the commit actions, `ROLLBACK TO SAVEPOINT`
+  unwinds to the mark the savepoint took. `CREATE TABLE` in a transaction is removed again on rollback (catalogue,
+  object, data file); `DROP TABLE` leaves the catalogue at once, as SQLite reports it, while its object and file live
+  until `COMMIT` and a rollback puts the table back with its rows; `ALTER TABLE … ADD COLUMN` is undone by dropping the
+  column again and rewriting the records to the old layout (directory: `DropColumn` + `RewriteRecordsForSchemaChange`;
+  single file: `DropColumn` + persisted schema). Pinned by `DdlInTransactionTests` (8 cases × both layouts: rollback
+  after DROP TABLE restores the table and its rows, rollback after CREATE TABLE removes it, commit keeps it after a
+  reopen, rollback after ALTER TABLE removes the column, commit after DROP TABLE removes the table after a reopen,
+  `ROLLBACK TO SAVEPOINT` undoes DDL after the savepoint, CREATE + ALTER + DROP in one transaction, a second
+  transaction after the rollback); **red proof 11 of 16 failed before the fix, 16/16 green after**; the #969 case that
+  pinned the old behaviour (a rolled-back table staying as an empty table) is updated to D1. `CONFORMANCE.md` row E and
+  `docs/manual/database.md` §3.2 state the rule. The ALTER undo restores the pre-ALTER data-file bytes instead of
+  rewriting rows, so the transaction's own uncommitted `UPDATE`/`DELETE` is not baked into the file — the regression
+  the reporter measured on #975 after #1001 (`UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER;
+  ROLLBACK` left `(1, 0)`) — and the `ROLLBACK` path rebuilds the primary-key B-tree after the storage rollback
+  (`RebuildPrimaryKeyIndexAfterRollback`), so a scan sees the restored rows again — pinned by the two
+  `Rollback_AfterAlterTableWithUncommitted…` cases in `DdlInTransactionTests` (10 cases × both layouts, 20/20). Canaries
+  `Savepoint|RollbackDurability|CreateTableInTransaction|TransactionCrashAtomicity|DropTable|AlterTable|CreateTable|
+  DdlInTransactionTests` 357/357.
 - **`ROLLBACK TO SAVEPOINT` on the directory layout also undoes what a read had already flushed, frees the key and
   refreshes a covering index (issue #995, the three follow-up cases the reporter found).** After the first fix (the
   provider no longer flushes per statement) three directory cases still differed from SQLite: (1) a read inside the
