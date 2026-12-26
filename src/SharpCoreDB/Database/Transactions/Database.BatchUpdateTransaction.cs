@@ -238,6 +238,7 @@ public partial class Database
             {
                 if (table is Table t)
                 {
+                    RebuildPrimaryKeyIndexAfterRollback(t);
                     t.RebuildIndexesAfterRollback();
                 }
             }
@@ -404,6 +405,30 @@ public partial class Database
     }
 
     /// <summary>
+    /// Rebuilds a table's primary-key B-tree from the storage the rollback just restored (issue #974, D1: with the
+    /// uncommitted-state overlay of #975 the index rebuild used to run while the transaction buffers were still in
+    /// force, so it dropped the rows a rolled-back DELETE had tombstoned; a re-insert of a rolled-back key was refused
+    /// and a scan's stale-row filter dropped the restored rows).
+    /// </summary>
+    /// <param name="t">The table whose primary key is rebuilt.</param>
+    private static void RebuildPrimaryKeyIndexAfterRollback(Table t)
+    {
+        if (t.PrimaryKeyIndex < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            t.RebuildPrimaryKeyIndexFromDisk();
+        }
+        catch (Exception)
+        {
+            // A table whose engine cannot enumerate right now keeps the index it has; the next open rebuilds it.
+        }
+    }
+
+    /// <summary>
     /// Cancels the active batch UPDATE transaction (rollback).
     /// All buffered changes are discarded.
     /// </summary>
@@ -452,6 +477,7 @@ public partial class Database
                         // Issue #979: the in-memory index state — the B-trees with their covering payloads and the
                         // loaded hash indexes — was maintained from the rows the transaction wrote, so it still
                         // held the rolled-back values. Rebuild it from the storage the rollback just restored.
+                        RebuildPrimaryKeyIndexAfterRollback(t);
                         t.RebuildIndexesAfterRollback();
                     }
                 }

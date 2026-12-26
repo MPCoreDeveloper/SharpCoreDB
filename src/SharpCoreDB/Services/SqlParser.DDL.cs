@@ -1470,6 +1470,15 @@ public partial class SqlParser
                     $"Cannot add the NOT NULL column '{columnDef.Name}' to a non-empty table without a default value.");
             }
 
+            // Issue #974 (D1) + the regression the reporter measured on #975: inside a transaction the rewrite below
+            // writes the transaction's own uncommitted rows into the file, and the storage transaction buffers (laid
+            // out against the old file) could never undo that. Capture the exact bytes so the rollback restores them.
+            byte[]? bytesBeforeAlter = this.Database is { IsBatchUpdateActive: true } &&
+                rowsBeforeSchemaChange is not null &&
+                !string.IsNullOrEmpty(table.DataFile) && File.Exists(table.DataFile)
+                    ? File.ReadAllBytes(table.DataFile)
+                    : null;
+
             // Add column to table
             table.AddColumn(columnDef);
 
@@ -1492,7 +1501,17 @@ public partial class SqlParser
                     }
 
                     undoTable.DropColumn(addedColumn);
-                    if (rowsForUndo is not null)
+
+                    if (bytesBeforeAlter is not null)
+                    {
+                        // Put the exact pre-ALTER bytes back: the storage transaction buffers (the UPDATE / DELETE this
+                        // transaction buffered) are laid out against that file, so the rollback that follows still
+                        // applies — and discards — them. Rewriting rows instead baked the uncommitted values into the
+                        // file (the regression the reporter measured on #975).
+                        undoTable.InvalidateDataFileHandles();
+                        File.WriteAllBytes(undoTable.DataFile, bytesBeforeAlter);
+                    }
+                    else if (rowsForUndo is not null)
                     {
                         undoTable.RewriteRecordsForSchemaChange(rowsForUndo);
                     }

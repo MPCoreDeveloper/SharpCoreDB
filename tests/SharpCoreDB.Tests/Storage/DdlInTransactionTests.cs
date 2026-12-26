@@ -222,6 +222,53 @@ public sealed class DdlInTransactionTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void Rollback_AfterAlterTableWithUncommittedUpdate_KeepsTheCommittedRows_BothLayouts(bool singleFile)
+    {
+        // The regression the reporter measured on #975: UPDATE, ALTER TABLE ADD COLUMN, ROLLBACK gave (1, 0).
+        string path = PathFor(singleFile);
+        using (var connection = Open(path))
+        {
+            Seed(connection);
+            Exec(connection, "BEGIN");
+            Exec(connection, "UPDATE t SET n = 0 WHERE id = 1");
+            Exec(connection, "ALTER TABLE t ADD COLUMN c INTEGER");
+            Exec(connection, "ROLLBACK");
+
+            Assert.Equal(30L, Scalar(connection, "SELECT SUM(n) FROM t"));
+            Assert.Equal(2L, Scalar(connection, "SELECT COUNT(*) FROM t"));
+        }
+
+        using var reopened = Open(path);
+        Assert.Equal(30L, Scalar(reopened, "SELECT SUM(n) FROM t"));
+        Assert.Equal(2L, Scalar(reopened, "SELECT COUNT(*) FROM t"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rollback_AfterAlterTableWithUncommittedDelete_KeepsTheRow_BothLayouts(bool singleFile)
+    {
+        // The second row of the reporter's table: DELETE, ALTER TABLE ADD COLUMN, ROLLBACK left only (2, 20).
+        string path = PathFor(singleFile);
+        using (var connection = Open(path))
+        {
+            Seed(connection);
+            Exec(connection, "BEGIN");
+            Exec(connection, "DELETE FROM t WHERE id = 1");
+            Exec(connection, "ALTER TABLE t ADD COLUMN c INTEGER");
+            Exec(connection, "ROLLBACK");
+
+            Assert.Equal(30L, Scalar(connection, "SELECT SUM(n) FROM t"));
+            Assert.Equal(2L, Scalar(connection, "SELECT COUNT(*) FROM t"));
+        }
+
+        using var reopened = Open(path);
+        Assert.Equal(30L, Scalar(reopened, "SELECT SUM(n) FROM t"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void SecondTransaction_AfterRollbackOfDdl_SeesRestoredState_BothLayouts(bool singleFile)
     {
         using var connection = Open(PathFor(singleFile));

@@ -250,8 +250,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ROLLBACK TO SAVEPOINT` undoes DDL after the savepoint, CREATE + ALTER + DROP in one transaction, a second
   transaction after the rollback); **red proof 11 of 16 failed before the fix, 16/16 green after**; the #969 case that
   pinned the old behaviour (a rolled-back table staying as an empty table) is updated to D1. `CONFORMANCE.md` row E and
-  `docs/manual/database.md` §3.2 state the rule. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
-  TransactionCrashAtomicity|DropTable|AlterTable|CreateTable|DdlInTransactionTests` 357/357.
+  `docs/manual/database.md` §3.2 state the rule. The ALTER undo restores the pre-ALTER data-file bytes instead of
+  rewriting rows, so the transaction's own uncommitted `UPDATE`/`DELETE` is not baked into the file — the regression
+  the reporter measured on #975 after #1001 (`UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER;
+  ROLLBACK` left `(1, 0)`) — and the `ROLLBACK` path rebuilds the primary-key B-tree after the storage rollback
+  (`RebuildPrimaryKeyIndexAfterRollback`), so a scan sees the restored rows again — pinned by the two
+  `Rollback_AfterAlterTableWithUncommitted…` cases in `DdlInTransactionTests` (10 cases × both layouts, 20/20). Canaries
+  `Savepoint|RollbackDurability|CreateTableInTransaction|TransactionCrashAtomicity|DropTable|AlterTable|CreateTable|
+  DdlInTransactionTests` 357/357.
 - **GraphRAG declares a real HNSW vector index again (issue #984).** `VectorSearchIntegration.CreateEmbeddingTableAsync`
   built its index with `CREATE INDEX … WITH (index_type='hnsw', m=16, ef_construction=200)` — a spelling the engine
   never honoured (the options were dropped in silence and a plain index was registered on the `VECTOR` column). The
