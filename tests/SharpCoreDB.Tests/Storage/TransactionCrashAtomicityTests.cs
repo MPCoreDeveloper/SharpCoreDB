@@ -192,6 +192,11 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
             Exec(connection, "BEGIN");
             Exec(connection, "UPDATE acc SET n = 5 WHERE id = 1");
 
+            // Issue #995: the provider no longer flushes inside an open transaction (that per-statement flush drained the
+            // directory savepoint's buffers). The write is forced here so this test still exercises the page log of
+            // #930: the pre-images are logged when the write lands.
+            connection.DbInstance!.Flush();
+
             // Inside the transaction the log holds the pre-images of the pages the UPDATE moved.
             Assert.True(new FileInfo(SingleFilePath + ".txn.bak").Length > 28);
 
@@ -242,6 +247,10 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
         {
             Exec(connection, "BEGIN");
             Exec(connection, "UPDATE big SET payload = 'changed' WHERE id = 1");
+
+            // Issue #995: the provider no longer flushes inside an open transaction — the write is forced so the log
+            // size below still measures the pages this transaction moved.
+            connection.DbInstance!.Flush();
 
             // 2.3.20 copied the whole file here (the report measured 27.7 ms for 6 MB against 5.7 ms before); a page log
             // holds the pages this one-row transaction moved and nothing else.

@@ -185,6 +185,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A `ROLLBACK TO SAVEPOINT` through the ADO.NET provider removes the rows inserted after the savepoint again (issue
+  #995).** `SharpCoreDBCommand.ExecuteNonQuery` (and its async form) flushed the database after every
+  `INSERT`/`UPDATE`/`DELETE` — also inside an open transaction. On the directory layout a transaction is write-behind and
+  its savepoint snapshots the transaction buffers (`SqlSavepointManager` → `Storage.CaptureTransactionSavepoint`), so a
+  row the per-statement flush had already drained from those buffers survived the `ROLLBACK TO SAVEPOINT` and was
+  written by the following `COMMIT`; the single-file layout was correct (its savepoint snapshots the rows). The
+  provider now skips the per-statement flush while `IsBatchUpdateActive`: `COMMIT` and `ROLLBACK` flush through
+  `EndBatchUpdate` / `CancelBatchUpdate`, so an acknowledged write is durable at commit and an uncommitted one is not
+  durable before it. Pinned by `SavepointProviderRollbackTests` (4 cases: insert and update after the savepoint, both
+  layouts; the directory-insert case was red before the fix with 30 instead of 10).
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no

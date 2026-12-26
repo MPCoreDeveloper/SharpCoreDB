@@ -153,7 +153,13 @@ public sealed class SharpCoreDBCommand : DbCommand
 
             // ? CRITICAL FIX: Flush data after non-query commands to ensure persistence!
             // Without this, INSERT/UPDATE/DELETE data only lives in memory until connection close.
-            if (IsWriteStatement(CommandText))
+            // Issue #995: not inside an open transaction. A directory transaction is write-behind and its savepoint
+            // snapshots the transaction buffers (SqlSavepointManager -> Storage.CaptureTransactionSavepoint); flushing
+            // here drained those buffers after every INSERT/UPDATE/DELETE, so ROLLBACK TO SAVEPOINT could no longer
+            // remove a row the transaction had already flushed — the row stayed and COMMIT wrote it. COMMIT and
+            // ROLLBACK flush through EndBatchUpdate / CancelBatchUpdate, so an acknowledged write is still durable at
+            // commit; an uncommitted one is not durable before it, which is what SQL says.
+            if (IsWriteStatement(CommandText) && !db.IsBatchUpdateActive)
             {
                 db.Flush();
             }
@@ -304,7 +310,10 @@ public sealed class SharpCoreDBCommand : DbCommand
             // ? CRITICAL FIX: Flush data after non-query commands to ensure persistence!
             // Without this, INSERT/UPDATE/DELETE data only lives in memory until connection close.
             // This is essential for data durability - we want data on disk IMMEDIATELY.
-            if (IsWriteStatement(CommandText))
+            // Issue #995: not inside an open transaction — the transaction owns when the write lands (COMMIT flushes
+            // through EndBatchUpdate); a flush here drained the directory savepoint's buffers and survived ROLLBACK TO
+            // SAVEPOINT. Same rule as the synchronous path above.
+            if (IsWriteStatement(CommandText) && !db.IsBatchUpdateActive)
             {
                 db.Flush();
             }
