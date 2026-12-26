@@ -68,6 +68,29 @@ that ships, a green `master` is the confirmation.
   the flow, why the taint source is the host) in `docs/quality/SONAR_AND_COVERAGE.md` before it is
   transitioned, so the next session does not re-litigate it.
 
+## The second gate: the reference (owner decision, 2026-12-26 — outside review appendix G, issue #986)
+
+Sonar judges what the tests do not; it cannot tell a wrong answer from a right one. For a database engine the gate that
+matters most is the comparison with the reference, and it carries the same weight as the Sonar gate:
+
+- the issue carries the **acceptance block** — invariants (what must never happen) and reference rows
+  (`# | statement, with the state it runs in | reference result | test name`), the reference being live SQLite 3.x,
+  PostgreSQL 18 or SQL Server where they apply;
+- **a row without a test name is not done**, and a test that contradicts a row is a defect in the test, not in the
+  reference;
+- anything that keeps state outside the rows (an index, a cache, a counter) answers the **state checklist** on both
+  layouts: after COMMIT / ROLLBACK / ROLLBACK TO a savepoint · a second transaction after a ROLLBACK · read inside the
+  transaction that wrote it · after CREATE, ALTER or DROP TABLE in the same transaction · after close and reopen ·
+  closed, or killed, inside a transaction;
+- the fix answers the **sibling checklist** in the commit message (`00-bug-fix-duty.md`);
+- and a **fresh session** that did not write the change takes the acceptance block, the design and the public API — not
+  the code — and tries to make an invariant fail, before the work is called done (the review's recommendation 7: a lost
+  update in the multi-writer mode was found that way, by a session that began with no knowledge of the engine).
+
+The block, the state checklist and the sibling checklist are the review's own appendix G, adopted verbatim; the issue
+template carries the first two (`.github/ISSUE_TEMPLATE/bug_report.md`) and the spec template the last two
+(`.specify/templates/spec-template.md`).
+
 ## Evidence
 
 Every entry that claims "done" carries: the gate read (status plus the condition that was failing and its
