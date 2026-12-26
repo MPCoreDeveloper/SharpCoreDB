@@ -6650,7 +6650,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             keys = OrderKeySelectors(selectNode.OrderBy, rowsAreProjected, keyFor);
         }
 
-        return ApplyWindowing(rows, selectNode.Offset, selectNode.Limit, selectNode.WithTies, keys);
+        return ApplyWindowing(
+            rows, selectNode.Offset, selectNode.Limit, selectNode.WithTies, keys, selectNode.LimitPercent);
     }
 
     /// <summary>
@@ -7238,7 +7239,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             setOp.WithTies,
             setOp.WithTies
                 ? OrderKeySelectors(setOp.OrderBy, rowsAreProjected: true, keyFor: null)
-                : null);
+                : null,
+            setOp.LimitPercent);
 
         return combined;
     }
@@ -9446,7 +9448,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         int? offset,
         int? limit,
         bool withTies = false,
-        IReadOnlyList<Func<Dictionary<string, object>, object?>>? orderKeys = null)
+        IReadOnlyList<Func<Dictionary<string, object>, object?>>? orderKeys = null,
+        double? limitPercent = null)
     {
         int start = offset is > 0 ? Math.Min(offset.Value, rows.Count) : 0;
         if (limit is not >= 0)
@@ -9454,7 +9457,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return [.. rows.Skip(start)];
         }
 
-        int take = limit.Value;
+        // FETCH FIRST n PERCENT ROWS ONLY (the engine spelling T-SQL's TOP n PERCENT is rewritten to): the count is
+        // read from the result set — ceiling(n × rows / 100), so 2 percent of ten rows is one row, as SQL Server's
+        // "fractional values are rounded up to the next integer value".
+        int take = limitPercent is { } percent
+            ? (int)Math.Ceiling(percent * rows.Count / 100d)
+            : limit.Value;
         int end = Math.Min(rows.Count, start + take);
         if (withTies && take > 0 && orderKeys is { Count: > 0 } && end > start && end < rows.Count)
         {

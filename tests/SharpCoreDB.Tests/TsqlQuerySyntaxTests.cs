@@ -106,6 +106,55 @@ public sealed class TsqlQuerySyntaxTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void TopPercent_CountsInSqlServersRounding(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INT PRIMARY KEY)");
+            db.ExecuteSQL("INSERT INTO [t] ([id]) VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10)");
+
+            // SQL Server: "fractional values are rounded up to the next integer value" — 2 % of 10 is one row,
+            // 15 % of 10 is two.
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT TOP 2 PERCENT [id] FROM [t] ORDER BY [id]"), "id"));
+            Assert.Equal(["1", "2"], Text(db.ExecuteQuery("SELECT TOP 15 PERCENT [id] FROM [t] ORDER BY [id]"), "id"));
+            Assert.Equal(10, db.ExecuteQuery("SELECT TOP 100 PERCENT [id] FROM [t] ORDER BY [id]").Count());
+            Assert.Empty(db.ExecuteQuery("SELECT TOP 0 PERCENT [id] FROM [t] ORDER BY [id]"));
+
+            // The parenthesised form and the un-ordered query count the same way.
+            Assert.Equal(2, db.ExecuteQuery("SELECT TOP (15) PERCENT [id] FROM [t]").Count());
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TopWithTies_KeepsTheRowsTiedOnTheOrderKey(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [s] ([id] INT PRIMARY KEY, [k] INT)");
+            db.ExecuteSQL("INSERT INTO [s] ([id], [k]) VALUES (1, 1), (2, 2), (3, 2), (4, 3)");
+
+            // TOP 2 WITH TIES keeps the third row: k = 2 ties with the second row on the ORDER BY key.
+            Assert.Equal(
+                ["1", "2", "3"],
+                Text(db.ExecuteQuery("SELECT TOP 2 WITH TIES [id], [k] FROM [s] ORDER BY [k]"), "id"));
+
+            // A boundary with no tie stops at the count.
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT TOP 1 WITH TIES [id] FROM [s] ORDER BY [k]"), "id"));
+
+            // SQL Server refuses WITH TIES without the ordering that defines the tie.
+            var ex = Assert.ThrowsAny<Exception>(() => db.ExecuteQuery("SELECT TOP 2 WITH TIES [id] FROM [s]"));
+            Assert.Contains(
+                "not allowed without a corresponding ORDER BY clause",
+                ex.Message,
+                StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void PlainSelectWithIntoInALiteral_IsNotRewritten(bool singleFile)
     {
         Run(singleFile, db =>

@@ -191,6 +191,14 @@ probe rows are not in yet), T012 (#936 phase 2 — an owner decision), T021–T0
 
 - [ ] T023 [US5] Token-level `TOP` rewrite: `(n)`, `n`, `DISTINCT`, `PERCENT`, `WITH TIES`, `TOP` on `UPDATE`/`DELETE`;
   never inside a literal or a bracketed name; a `TOP` in a subquery rewritten in place. Replace `TsqlTopPattern`.
+  **Partial 2026-12-26 (issue #941, slice 3):** `TOP n PERCENT` → `FETCH FIRST n PERCENT ROWS ONLY` with the count
+  read from the result set (`SelectNode.LimitPercent`, `SetOperationNode.LimitPercent`, `ParseFetchClause` reading
+  `PERCENT`, `ApplyWindowing` taking `ceiling(n × rows / 100)`) and `TOP n WITH TIES` → `FETCH FIRST n ROWS WITH TIES`,
+  refused without a top-level `ORDER BY` with SQL Server's wording (`TsqlQuerySyntax.HasTopLevelOrderBy`).
+  `TsqlQuerySyntaxTests.TopPercent_CountsInSqlServersRounding` / `TopWithTies_KeepsTheRowsTiedOnTheOrderKey` (red 4/14
+  before, 14/14 after); T-SQL + paging/set-operation classes 321/321. **Still open:** `TOP` on `UPDATE`/`DELETE`, and
+  the token-level rewrite (`TsqlTopPattern` is still one statement-anchored regex, so a `TOP` inside a subquery is not
+  rewritten in place).
 - [ ] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.
   **Done 2026-12-26 (issue #941, slice 1):** `Services/TsqlQuerySyntax.RewriteSelectInto` walks the statement (quote-,
   bracket- and parenthesis-aware, so an `INTO` in a literal or a nested query is left alone) and rewrites

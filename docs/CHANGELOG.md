@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`TOP n PERCENT` and `TOP n WITH TIES` (spec 013 FR-9, issue #941, slice 3).** The T-SQL `TOP` rewrite now reads
+  the two clauses SQL Server puts after the count: `TOP n PERCENT` becomes `FETCH FIRST n PERCENT ROWS ONLY` and the
+  count is read from the result set — **ceiling(n × rows / 100)**, SQL Server's "fractional values are rounded up to
+  the next integer value", so 2 % of ten rows is one row and 15 % is two; `TOP n WITH TIES` becomes
+  `FETCH FIRST n ROWS WITH TIES` and keeps the rows tied with the last one on the `ORDER BY` key, and without an
+  `ORDER BY` it is refused with SQL Server's wording (`A TOP N WITH TIES clause is not allowed without a
+  corresponding ORDER BY clause.`). The engine side is `FETCH FIRST n PERCENT ROWS ONLY` —
+  `SelectNode.LimitPercent`, `SetOperationNode.LimitPercent`, `ParseFetchClause` reading `PERCENT` and
+  `ApplyWindowing` computing the count. Pinned by `TsqlQuerySyntaxTests.TopPercent_CountsInSqlServersRounding` and
+  `TopWithTies_KeepsTheRowsTiedOnTheOrderKey` (both layouts); **red proof 4/14 failed before, 14/14 green after**;
+  T-SQL + paging/set-operation classes 321/321. Still open on T023: `TOP` on `UPDATE`/`DELETE` and a token-level `TOP`
+  rewrite so a `TOP` inside a subquery is rewritten in place.
 - **T-SQL `CROSS APPLY` / `OUTER APPLY` (spec 013 FR-9, issue #941, slice 2).**
   `TsqlQuerySyntax.RewriteApply` rewrites an applied subquery into the lateral join the engine already evaluates per
   outer row: `FROM [t] CROSS APPLY (SELECT …) x` → `CROSS JOIN LATERAL (SELECT …) x`, and

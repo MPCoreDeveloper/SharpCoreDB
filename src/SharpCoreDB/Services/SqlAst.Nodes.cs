@@ -66,6 +66,13 @@ public class SelectNode : SqlNode
     public bool WithTies { get; set; }
 
     /// <summary>
+    /// Gets or sets the <c>FETCH FIRST n PERCENT ROWS ONLY</c> percentage, or <see langword="null"/> when the row
+    /// count is absolute. The count is read from the result set: SQL Server's <c>TOP n PERCENT</c> takes
+    /// <c>ceiling(n × rows / 100)</c> rows, so 2 percent of ten rows is one row and 15 percent is two.
+    /// </summary>
+    public double? LimitPercent { get; set; }
+
+    /// <summary>
     /// Gets or sets whether this is a DISTINCT query.
     /// </summary>
     public bool IsDistinct { get; set; }
@@ -766,6 +773,12 @@ public class SetOperationNode : SqlNode
     /// Gets or sets whether <c>FETCH … WITH TIES</c> keeps rows tied with the last fetch row on the ORDER BY keys.
     /// </summary>
     public bool WithTies { get; set; }
+
+    /// <summary>
+    /// Gets or sets the <c>FETCH FIRST n PERCENT ROWS ONLY</c> percentage over the combined result, or
+    /// <see langword="null"/> when the row count is absolute.
+    /// </summary>
+    public double? LimitPercent { get; set; }
 
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitSetOperation(this);

@@ -14,7 +14,7 @@ using System.Text.RegularExpressions;
 public partial class SqlParser
 {
     private static readonly Regex TsqlTopPattern = new(
-        @"\bSELECT\s+(?<distinct>DISTINCT\s+)?TOP\s*(?:\(\s*(?<n1>\d+)\s*\)|(?<n2>\d+))\s+(?<rest>.+)$",
+        @"\bSELECT\s+(?<distinct>DISTINCT\s+)?TOP\s*(?:\(\s*(?<n1>\d+)\s*\)|(?<n2>\d+))\s*(?<percent>PERCENT\s+)?(?<ties>WITH\s+TIES\s+)?(?<rest>.+)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -80,7 +80,22 @@ public partial class SqlParser
                 rest = rest[..^1].TrimEnd();
             }
 
-            return $"SELECT {distinct}{rest} LIMIT {count}" + (semicolon ? ";" : string.Empty);
+            bool percent = match.Groups["percent"].Success;
+            bool ties = match.Groups["ties"].Success;
+            if (ties && !TsqlQuerySyntax.HasTopLevelOrderBy(rest))
+            {
+                // SQL Server's own refusal: WITH TIES needs the ordering that defines the tie.
+                throw new InvalidOperationException(
+                    "A TOP N WITH TIES clause is not allowed without a corresponding ORDER BY clause.");
+            }
+
+            // TOP n            -> LIMIT n
+            // TOP n PERCENT    -> FETCH FIRST n PERCENT ROWS ONLY   (count = ceiling(n × rows / 100))
+            // TOP n WITH TIES  -> FETCH FIRST n ROWS WITH TIES      (the ORDER BY ties are kept)
+            string paging = percent
+                ? $"FETCH FIRST {count} PERCENT ROWS " + (ties ? "WITH TIES" : "ONLY")
+                : ties ? $"FETCH FIRST {count} ROWS WITH TIES" : $"LIMIT {count}";
+            return $"SELECT {distinct}{rest} {paging}" + (semicolon ? ";" : string.Empty);
         });
     }
 

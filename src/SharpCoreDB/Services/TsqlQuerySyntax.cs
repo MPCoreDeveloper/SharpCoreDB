@@ -233,6 +233,65 @@ internal static class TsqlQuerySyntax
         return $"CREATE TABLE {name} AS {head}{tail}";
     }
 
+    /// <summary>
+    /// Whether the statement carries a top-level <c>ORDER BY</c> — the clause SQL Server requires before
+    /// <c>TOP n WITH TIES</c> may be used. An <c>ORDER BY</c> inside a subquery, a literal or a bracketed name is not
+    /// the statement's own.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns><see langword="true"/> when a top-level <c>ORDER BY</c> is present.</returns>
+    internal static bool HasTopLevelOrderBy(string sql)
+    {
+        int depth = 0;
+        for (int i = 0; i < sql.Length;)
+        {
+            char c = sql[i];
+            if (c is '\'' or '"')
+            {
+                int close = SqlLiteralScanner.FindClosingQuote(sql.AsSpan(), i, out _);
+                if (close < 0)
+                {
+                    return false;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                int close = sql.IndexOf(']', i + 1);
+                if (close < 0)
+                {
+                    return false;
+                }
+
+                i = close + 1;
+                continue;
+            }
+
+            if (c is '(' or ')')
+            {
+                depth += c == '(' ? 1 : -1;
+                i++;
+                continue;
+            }
+
+            if (depth == 0 && IsKeywordAt(sql, i, "ORDER"))
+            {
+                int next = SkipWhitespace(sql, i + "ORDER".Length);
+                if (IsKeywordAt(sql, next, "BY"))
+                {
+                    return true;
+                }
+            }
+
+            i++;
+        }
+
+        return false;
+    }
+
     /// <summary>Whether the keyword <c>APPLY</c> follows <paramref name="index"/> (after whitespace).</summary>
     private static bool NextIsApply(string sql, int index, out int afterApply)
     {
