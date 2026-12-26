@@ -405,6 +405,20 @@ public partial class Database
     }
 
     /// <summary>
+    /// After a DDL rewrite replaced a table's data file inside the open transaction (issue #1004): the rewritten file
+    /// already holds the transaction's rows (the pre-ALTER read is overlay-aware since #975), so the storage buffers
+    /// and the batch-insert journal of that file — laid out against the old file — are dropped instead of being
+    /// re-applied at the wrong offsets at COMMIT, which lost committed rows.
+    /// </summary>
+    /// <param name="tableName">The table whose data file was rewritten.</param>
+    /// <param name="dataFile">The rewritten data file.</param>
+    internal void DiscardTransactionBuffersAfterRewrite(string tableName, string dataFile)
+    {
+        (storage as Services.Storage)?.DiscardTransactionBuffers(dataFile);
+        _batchInsertedRows.Remove(tableName);
+    }
+
+    /// <summary>
     /// Rebuilds a table's primary-key B-tree from the storage the rollback just restored (issue #974, D1: with the
     /// uncommitted-state overlay of #975 the index rebuild used to run while the transaction buffers were still in
     /// force, so it dropped the rows a rolled-back DELETE had tombstoned; a re-insert of a rolled-back key was refused

@@ -2014,6 +2014,40 @@ public partial class Storage
     }
 
     /// <summary>
+    /// Discards the transaction buffers of one file (issue #1004). A DDL rewrite (<c>ALTER TABLE … ADD COLUMN</c>)
+    /// replaces the table's data file with a new layout that already carries the transaction's own rows, so the
+    /// buffered appends, in-place overwrites and commit-time tombstones — all laid out against the old file — are
+    /// stale: re-applied at COMMIT they write at the wrong offsets and rows were lost. Nothing is written and nothing
+    /// is restored here; the caller discards them because the rewritten file is the transaction's state. Called with
+    /// the transaction still open.
+    /// </summary>
+    /// <param name="path">The data file whose transaction buffers are stale.</param>
+    internal void DiscardTransactionBuffers(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        lock (appendLock)
+        {
+            bufferedAppends.Remove(path);
+            cachedFileLengths.Remove(path);
+            bufferedFileBaseLengths.Remove(path);
+            headerPendingFiles.Remove(path);
+            bufferedOverwrites.TryRemove(path, out _);
+            bufferedTombstones.Remove(path);
+
+            foreach (var key in bufferedUniformTombstones.Keys
+                .Where(key => string.Equals(key.Path, path, StringComparison.Ordinal))
+                .ToList())
+            {
+                bufferedUniformTombstones.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>
     /// B7: writes every buffered in-place overwrite to disk. Called when the transaction is
     /// committed (after the buffered appends are flushed).
     /// </summary>

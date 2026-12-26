@@ -7,14 +7,16 @@ Server answers; `scripts/run-tsql-probe.ps1` re-runs the same files against a di
 
 ## Files
 
-| File | Topic |
-|---|---|
-| `02-ddl-constraints.json` | `IDENTITY(seed, step)`, reopen persistence, `sys.tables` / `sys.views` / `INFORMATION_SCHEMA.TABLES` |
-| `03-query-syntax.json` | `TOP`, `OUTPUT INSERTED`, `DECLARE`/`@variables`, string `+`, `UPDATE … FROM`, `DELETE … FROM` |
-| `04-functions.json` | `LEN`, `ISNULL`, `CONVERT`, `DATEADD`, `DATEDIFF` |
-| `05-errors-and-refusals.json` | SQL Server's error wording (`Invalid object name 'x'.`, `Invalid column name 'rowid'.`) |
+| File | Cases | Topic |
+|---|---|---|
+| `01-indexes.json` | 13 | `CREATE [UNIQUE] INDEX`, composite keys, `INCLUDE` columns, `DROP INDEX`, and the index catalogue in SQL Server's vocabulary (`sys.indexes`, `sys.index_columns`, `sys.key_constraints`, `OBJECT_NAME`/`COL_NAME`) |
+| `02-ddl-constraints.json` | 11 | `IDENTITY(seed, step)`, `SET IDENTITY_INSERT` (on, off, counter continues), composite primary key, `DEFAULT`, `ALTER TABLE ADD`, `UNIQUE NONCLUSTERED`, `DROP TABLE` |
+| `03-query-syntax.json` | 20 | `TOP n` / `TOP (n)` / `TOP n PERCENT` / `TOP n WITH TIES`, `TOP` in a subquery, `UPDATE`/`DELETE TOP`, `SELECT … INTO`, `CROSS`/`OUTER APPLY`, `N'…'`, `WITH (NOLOCK)` and the legacy `(NOLOCK)`, `OPTION (RECOMPILE)` / `(MAXDOP 1)`, `WITH (INDEX(ix))`, `OFFSET … FETCH` |
+| `04-functions.json` | 35 | `LEN` (trailing blanks), `CHARINDEX`, `PATINDEX` (anchored), `STUFF`, `REPLICATE`, `SPACE`, `LEFT`/`RIGHT`, `DATALENGTH`, `QUOTENAME`, `ISNULL`, `CONVERT` + styles `120`/`112`/`23`, `TRY_CAST`/`TRY_CONVERT`, `DATEPART`/`DATENAME`, `DATEFROMPARTS`, `EOMONTH`, `ISDATE`, `DATEADD`/`DATEDIFF`, `@@TRANCOUNT`/`@@VERSION`/`@@SPID` |
+| `05-errors-and-refusals.json` | 11 | SQL Server's error wording: `Invalid object name 'nope'.` (SELECT/INSERT/UPDATE/DELETE), `Invalid column name 'nope'.` (list, WHERE, ORDER BY, qualified), Msg 8107 (`IDENTITY_INSERT is already ON for table …`), Msg 8101 (a value needs a column list), Msg 911 (`Database 'other_db' does not exist.`) |
 
-`01-indexes.json` joins the folder with the index issues of the T-SQL parity epic (#934, #936, #937, #939).
+90 cases in total; **every `expected` row and every `error` substring was produced by a live SQL Server 2022 run** of
+the same batch (`scripts/run-tsql-probe.ps1`).
 
 ## Adding a case
 

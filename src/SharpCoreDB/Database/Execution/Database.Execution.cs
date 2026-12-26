@@ -46,6 +46,7 @@ public partial class Database
             SeedPersistedCatalog(_sharedSqlParser);
 
             _sharedSqlParser.Database = this;
+            _sharedSqlParser.HostDatabase = this;
             AttachOptionalProviders(_sharedSqlParser);
         }
 

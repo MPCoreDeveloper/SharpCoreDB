@@ -109,17 +109,27 @@ public partial class SqlParser
     }
 
     private static readonly Regex TsqlConvertPattern = new(
-        @"\bCONVERT\s*\(\s*(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*,\s*(?<expr>(?:[^()]|\([^()]*\))+?)(?:\s*,\s*(?:[^()]|\([^()]*\))+?)?\s*\)",
+        @"\bCONVERT\s*\(\s*(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*,\s*(?<expr>(?:[^()]|\([^()]*\))+?)(?:\s*,\s*(?<style>(?:[^()]|\([^()]*\))+?))?\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex TsqlTryConvertPattern = new(
+        @"\bTRY_CONVERT\s*\(\s*(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*,\s*(?<expr>(?:[^()]|\([^()]*\))+?)\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex TsqlTryCastPattern = new(
+        @"\bTRY_CAST\s*\(\s*(?<expr>(?:[^()]|\([^()]*\))+?)\s+AS\s+(?<type>[A-Za-z]+)\s*(?:\([^)]*\))?\s*\)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex TsqlSystemVariablePattern = new(
-        @"@@(?<name>IDENTITY|ROWCOUNT)\b",
+        @"@@(?<name>IDENTITY|ROWCOUNT|TRANCOUNT|ERROR|VERSION|SERVERNAME|SPID)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex TsqlDatePartArgumentPattern = new(
-        @"\b(?<fn>DATEADD|DATEDIFF)\s*\(\s*(?<unit>[A-Za-z]+)\s*,",
+        @"\b(?<fn>DATEADD|DATEDIFF|DATEPART|DATENAME)\s*\(\s*(?<unit>[A-Za-z]+)\s*,",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -139,8 +149,37 @@ public partial class SqlParser
         return TsqlConvertPattern.Replace(sql, static match =>
         {
             string type = MapTsqlConvertType(match.Groups["type"].Value);
-            return $"CAST({match.Groups["expr"].Value.Trim()} AS {type})";
+            string expr = match.Groups["expr"].Value.Trim();
+            if (match.Groups["style"].Success)
+            {
+                // Issue #942: the third argument is SQL Server's style code — answered by TSQLCONVERTSTYLE, which
+                // formats a date and passes a plain string through, as SQL Server does.
+                return $"TSQLCONVERTSTYLE({expr}, '{type}', {match.Groups["style"].Value.Trim()})";
+            }
+
+            return $"CAST({expr} AS {type})";
         });
+    }
+
+    /// <summary>
+    /// Rewrites <c>TRY_CAST(expr AS type)</c> and <c>TRY_CONVERT(type, expr)</c> into <c>TSQLTRYCAST(expr, 'type')</c>,
+    /// which answers NULL where the plain cast would fail (issue #942).
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement rewritten.</returns>
+    private static string RewriteTsqlTryCast(string sql)
+    {
+        if (!sql.Contains("TRY_", StringComparison.OrdinalIgnoreCase))
+        {
+            return sql;
+        }
+
+        sql = TsqlTryConvertPattern.Replace(
+            sql,
+            static match => $"TSQLTRYCAST({match.Groups["expr"].Value.Trim()}, '{match.Groups["type"].Value}')");
+        return TsqlTryCastPattern.Replace(
+            sql,
+            static match => $"TSQLTRYCAST({match.Groups["expr"].Value.Trim()}, '{match.Groups["type"].Value}')");
     }
 
     private static string MapTsqlConvertType(string type) => type.ToUpperInvariant() switch
@@ -161,9 +200,21 @@ public partial class SqlParser
         }
 
         return TsqlSystemVariablePattern.Replace(sql, static match =>
-            match.Groups["name"].Value.Equals("IDENTITY", StringComparison.OrdinalIgnoreCase)
-                ? "LAST_INSERT_ROWID()"
-                : "changes()");
+        {
+            // Each system variable becomes a T-SQL profile function the scalar evaluator answers (issue #942):
+            // @@IDENTITY/@@ROWCOUNT keep their own paths, the other five are TSQL functions of this engine.
+            string name = match.Groups["name"].Value.ToUpperInvariant();
+            return name switch
+            {
+                "IDENTITY" => "LAST_INSERT_ROWID()",
+                "ROWCOUNT" => "changes()",
+                "TRANCOUNT" => "TRANCOUNT()",
+                "ERROR" => "TSQLERROR()",
+                "VERSION" => "TSQLVERSION()",
+                "SERVERNAME" => "TSQLSERVERNAME()",
+                _ => "TSQLSPID()",
+            };
+        });
     }
 
     /// <summary>

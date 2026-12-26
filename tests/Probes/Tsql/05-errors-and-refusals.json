@@ -1,26 +1,87 @@
 [
   {
-    "name": "missing_table",
-    "setup": [
-      "CREATE TABLE [probe_e] ([id] INTEGER)"
-    ],
-    "query": "SELECT * FROM [missing]",
-    "error": "Invalid object name 'missing'."
+    "name": "missing-object-select",
+    "setup": [],
+    "query": "SELECT 1 FROM nope",
+    "error": "Invalid object name 'nope'."
   },
   {
-    "name": "missing_column",
+    "name": "missing-object-insert",
+    "setup": [],
+    "query": "INSERT INTO nope (a) VALUES (1)",
+    "error": "Invalid object name 'nope'."
+  },
+  {
+    "name": "missing-object-update",
+    "setup": [],
+    "query": "UPDATE nope SET a = 1",
+    "error": "Invalid object name 'nope'."
+  },
+  {
+    "name": "missing-object-delete",
+    "setup": [],
+    "query": "DELETE FROM nope",
+    "error": "Invalid object name 'nope'."
+  },
+  {
+    "name": "missing-column-select-list",
     "setup": [
-      "CREATE TABLE [probe_e] ([id] INTEGER)"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "SELECT [nope] FROM [probe_e]",
+    "query": "SELECT nope FROM t",
     "error": "Invalid column name 'nope'."
   },
   {
-    "name": "rowid_is_not_a_tsql_column",
+    "name": "missing-column-where",
     "setup": [
-      "CREATE TABLE [probe_e] ([id] INTEGER)"
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
     ],
-    "query": "SELECT rowid FROM [probe_e]",
-    "error": "Invalid column name 'rowid'."
+    "query": "SELECT id FROM t WHERE nope = 1",
+    "error": "Invalid column name 'nope'."
+  },
+  {
+    "name": "missing-column-order-by",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT id FROM t ORDER BY nope",
+    "error": "Invalid column name 'nope'."
+  },
+  {
+    "name": "missing-column-qualified",
+    "setup": [
+      "CREATE TABLE t (id INT PRIMARY KEY, a NVARCHAR(20), b NVARCHAR(20))",
+      "INSERT INTO t (id, a, b) VALUES (1, 'x', 'p'), (2, 'y', 'q'), (3, 'x', 'r')"
+    ],
+    "query": "SELECT t.nope FROM t",
+    "error": "Invalid column name 'nope'."
+  },
+  {
+    "name": "identity-insert-second-table",
+    "setup": [
+      "CREATE TABLE ia (id INT IDENTITY(1, 1) PRIMARY KEY)",
+      "CREATE TABLE ib (id INT IDENTITY(1, 1) PRIMARY KEY)",
+      "SET IDENTITY_INSERT ia ON"
+    ],
+    "query": "SET IDENTITY_INSERT ib ON",
+    "error": "IDENTITY_INSERT is already ON for table"
+  },
+  {
+    "name": "identity-insert-needs-column-list",
+    "setup": [
+      "CREATE TABLE s (id INT IDENTITY(1, 1) PRIMARY KEY, name NVARCHAR(20))",
+      "SET IDENTITY_INSERT s ON"
+    ],
+    "query": "INSERT INTO s VALUES (5, 'x')",
+    "error": "can only be specified when a column list is used and IDENTITY_INSERT is ON."
+  },
+  {
+    "name": "use-unknown-database",
+    "setup": [],
+    "query": "USE [other_db]",
+    "error": "Database 'other_db' does not exist."
   }
 ]

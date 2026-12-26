@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL scalar functions and a 90-case differential probe verified against SQL Server 2022 (spec 013 FR-10,
+  issue #942).** `TsqlSqlFunctions` now answers the SQL Server semantics, each value read from a live SQL Server 2022
+  run: the **string group** (`LEN` with SQL Server's trailing-blank rule — `LEN('abc  ')` is 3 — `CHARINDEX` with its
+  optional start and 0 for an empty needle, `PATINDEX` with SQL Server's anchored pattern — `'%b%'` → 2 but `'%b'` → 0
+  on `'abc'`, `STUFF`, `REPLICATE`, `SPACE`, `LEFT`, `RIGHT`, `DATALENGTH`, `QUOTENAME`), the **date group** (`DATEPART`
+  incl. `week` = week of 1 January and `weekday` under DATEFIRST 7, `DATENAME`, `DATEFROMPARTS`,
+  `DATETIMEFROMPARTS`, `EOMONTH`, `ISDATE`), **conversion** (`CONVERT(type, value, style)` for styles `120`, `126`,
+  `112`, `23`, `101` with an unknown style refused by name and a text source passed through as SQL Server does;
+  `TRY_CAST`/`TRY_CONVERT` answer NULL where the cast fails) and the **system variables** `@@TRANCOUNT` (0 outside,
+  1 inside `BEGIN TRAN`), `@@ERROR`, `@@VERSION`, `@@SERVERNAME`, `@@SPID`; `BEGIN`/`COMMIT`/`ROLLBACK TRAN` are now
+  accepted next to the `TRANSACTION` spelling. The ANSI paths keep their behaviour in the other profiles.
+  **The probe corpus** (`tests/Probes/Tsql/`) grew to **90 cases** — `01-indexes` (13), `02-ddl-constraints` (11),
+  `03-query-syntax` (20), `04-functions` (35), `05-errors-and-refusals` (11, incl. Msg 544/8101/8107/911 wording) —
+  every `expected` row and every `error` substring produced by running the same batch on SQL Server 2022;
+  `pwsh scripts/run-tsql-probe.ps1` → **`T-SQL probes passed: 90 case(s) against mcr.microsoft.com/mssql/server:2022-latest`**
+  and `TsqlDifferentialProbeTests` passes all 90 on directory and single-file. The corpus forced two engine fixes —
+  `Invalid column name 'nope'.` for a qualified `t.nope` (as SQL Server prints it) and the probe runner running a
+  non-SELECT error statement through `ExecuteSQL` (the single-file `ExecuteQuery` path was answering "not supported"
+  instead of the profile's own message) — and two script fixes (a per-case schema reset, and a failed batch read from
+  the `Msg NNNN,` header because `sqlcmd` answers exit code 0 on an error).
 - **T-SQL table and query hints: `WITH (NOLOCK)`, `FROM t (NOLOCK)`, `WITH (INDEX(ix))` and `OPTION ( … )`
   (spec 013 FR-7, issue #938).** `Services/TsqlTableHints.cs` validates every hint and strips it before the statement
   reaches the evaluator, so a hint never changes a result row. Honest no-ops — the engine takes no row locks, so a
@@ -307,6 +327,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ALTER TABLE … ADD COLUMN` after a write in the same transaction no longer loses committed rows (issue #1004).**
+  On the directory layout `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER; COMMIT;` left
+  only `(1, 0)` after a reopen (rows 2 and 3 gone), and `DELETE` before the `ALTER` lost row 2 — the transaction
+  committed without an error. The ADD COLUMN rewrite swaps in a data file that already carries the transaction's rows
+  (the pre-ALTER read is overlay-aware since #975), but the storage transaction buffers — appends, in-place overwrites
+  and commit-time tombstones — were laid out against the old file and were re-applied at COMMIT on the new layout, over
+  rows they no longer belonged to. `Storage.DiscardTransactionBuffers` (called through
+  `Database.DiscardTransactionBuffersAfterRewrite`) drops the buffers and the batch-insert journal of the rewritten
+  file, and the indexes are rebuilt from the new file. Pinned by `AlterTableInTransactionTests` (5 cases × both layouts:
+  `ALTER`; `INSERT`+`ALTER`; `UPDATE`+`ALTER`; `DELETE`+`ALTER` then `COMMIT`; `INSERT`+`ALTER` then `ROLLBACK`, all
+  checked after a reopen); the directory repro gave `1:0` and `3:30` before the fix and matches single file / SQLite
+  after; `DdlInTransactionTests` 20/20 and `SavepointFollowupTests` 6/6 still green.
 - **A read that cannot decode a record fails the statement instead of returning a shorter or empty row set; a sort
   that throws fails the statement instead of returning rows in insertion order (issue #981, outside review §1.5).**
   On the directory layout the page-based scan (`Table.PageBasedScan.cs`) skipped an undecodable record and returned
