@@ -260,6 +260,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single-file layout was correct and is pinned. Canaries `Savepoint|RollbackDurability|CreateTableInTransaction|
   TransactionCrashAtomicity` 60/60, `AtRestScan|AppendUpdate|BatchUpdate|Compaction|Durab|CommitLog` 61/61,
   `Update|Delete` 665/665.
+- **A `CASE` expression in the `WHERE` of an `UPDATE` / `DELETE` matches the rows the `SELECT` matches (issue #973,
+  outside review E.2).** On both layouts `DELETE FROM t WHERE CASE WHEN n > 15 THEN 1 ELSE 0 END = 1` and the `UPDATE`
+  with the same predicate reported success with 0 rows affected while `SELECT … WHERE` the same predicate returned
+  rows 2 and 3. Two defects in the shared condition evaluator behind `SqlWhereEvaluator` (directory) and
+  `SingleFileTable.EvaluateCondition` (single file): the lexical gate in front of the compiled evaluator
+  (`SqlScalarExpression.MayBeComputedCondition`) had no `CASE` word, so the predicate was left to the token readers,
+  which took `CASE` for a column name and matched nothing; and the compiler found the `>` inside the CASE as the
+  condition's top-level operator (it could also split on an `AND`/`OR` inside the CASE), so it did not compile even when
+  claimed. `CASE` is now in the gate, and `SkipCaseExpression` — quotes skipped, nested CASEs counted — is used by
+  `FindTopLevelSymbolOperator`, `FindTopLevelKeyword` and `SqlInPredicate.SplitTopLevelLogical`. The bare truth-test
+  form `WHERE CASE … END` compiles too. Pinned by `CaseInDmlPredicateTests` (9 cases × both layouts: `DELETE`/`UPDATE`
+  with CASE, the `SELECT` reference, `CHANGES()`, `AND` inside the CASE, a nested CASE, with an index on the predicate
+  column, inside a transaction with `ROLLBACK`, after reopen); **red proof 16 of 18 failed before the fix, 18/18
+  green after**; canaries `SqlWhere|SqlScalar|ParserAudit|Case` 383/383.
 - **A `CREATE TABLE` inside a single-file transaction no longer breaks the transaction (issue #969, outside review
   E.10).** On 2.3.21 `BEGIN; CREATE TABLE u (id INTEGER PRIMARY KEY); ROLLBACK` failed with `Table u is not in a
   transaction` (and with `COMMIT` as `Table t is not in a transaction`): the table created inside the transaction had no
