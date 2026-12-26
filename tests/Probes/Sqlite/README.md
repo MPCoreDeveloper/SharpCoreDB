@@ -45,6 +45,18 @@ Remove the variable to run the whole corpus. Keep the corpus growing when a new 
 CastleSoft-style regression is found; if SQLite returns a different row than SharpCoreDB on either storage layout,
 the test fails with the case name, profile, storage and both values.
 
+## The same corpus through the ADO.NET provider
+
+`SqliteSyntaxOracleTests` runs every case through the engine's `IDatabase` surface **and** through the ADO.NET provider
+(`SharpCoreDBConnection`, `Dialect=<profile>` in the connection string), on both storage layouts — the provider's error
+is compared by its innermost message, which is the engine's, so the wording comparison stays the same.
+`FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves (duplicate key,
+`NOT NULL`, `CHECK`, unique and foreign-key violations, a multi-row insert with one bad row). EF Core is not part of the
+shared corpus yet — that is stated in `src/SharpCoreDB.EntityFrameworkCore/README.md`.
+
+`08-outside-review-2026-12.json` holds the 72 cases of the outside review of 26 December 2026 that already matched
+SQLite on both layouts (issue #985); the review's 7 differing cases stay out until their issues (#973–#978) are fixed.
+
 ## Current coverage
 
 Views in aggregates/joins/subqueries/CTEs/UNION/nested views and declared column lists; qualified stars over

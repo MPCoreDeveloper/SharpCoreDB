@@ -1,0 +1,903 @@
+[
+  {
+    "name": "audit_delete_alias_as",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t AS x WHERE x.id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_in_subquery",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id IN (SELECT id FROM t WHERE n > 15)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_in_subquery_empty",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id IN (SELECT id FROM t WHERE n > 100)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_exists_false",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE EXISTS (SELECT 1 FROM t AS u WHERE u.n > 100)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_not_paren",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE NOT (n > 15)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_between",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE n BETWEEN 15 AND 25"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_or_and_paren",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE a LIKE 'x%' OR (n > 25 AND a = 'z')"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_scalar_subquery",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE n = (SELECT MAX(n) FROM t)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_block_comment",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id = 1 /* c */"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_quoted_qualified",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM \"t\" WHERE \"t\".\"id\" = 2"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_table_qualified",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE t.id = 2"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_expression",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE n + 0 > 15"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_is_null",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE a IS NULL"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_unknown_column",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE nosuch = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_function",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE upper(a) = 'X'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_in_list",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id IN (1, 3)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_row_value_in",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE (id, a) IN (VALUES (1,'x'))"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_not_in_subquery",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id NOT IN (SELECT id FROM t WHERE n > 15)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_line_comment_quote",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE a = 'x' -- it's a comment"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_not_equal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE n <> 20"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_modulo",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id % 2 = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_and_three",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE id > 0 AND n > 15 AND a <> 'z'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_glob",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE a GLOB '[xy]'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_param_like_text",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t WHERE a = '@p0'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_alias",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t AS x SET n = x.n + 1 WHERE x.id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_in_subquery_empty",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = n + 1 WHERE id IN (SELECT id FROM t WHERE n > 100)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_scalar_subquery_value",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = (SELECT MAX(n) FROM t) WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_two_cols_not",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET a = 'q', n = n * 2 WHERE NOT (n > 15)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_where_in_literal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET a = 'has WHERE inside' WHERE id = 2"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_case_no_where",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = CASE WHEN n > 15 THEN 0 ELSE n END"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_concat_range",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET a = a || '!' WHERE n >= 20 AND n < 30"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_unknown_column",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = 1 WHERE nosuch = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_pk_collision",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET id = 2 WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_correlated_exists",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = n + 1 WHERE EXISTS (SELECT 1 FROM t u WHERE u.id = t.id AND u.n > 25)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_set_text_in_literal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET a = 'set, n = 99' WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_null",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET a = NULL WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_or",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = 0 WHERE id = 1 OR id = 3"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_self_reference_two",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET n = n + id, a = a || a WHERE n < 25"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_update_unknown_set_column",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "UPDATE t SET nosuch = 1 WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_keyword_in_literal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (4,'a WHERE b',40)",
+      "DELETE FROM t WHERE a = 'a WHERE b'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_quote_in_literal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (4,'it''s',40)",
+      "DELETE FROM t WHERE a = 'it''s'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_or_in_literal",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (4,'x OR y',40)",
+      "DELETE FROM t WHERE a = 'x OR y'"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_composite_dup",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "INSERT INTO t VALUES (9,'x',10)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_update_dup",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "UPDATE t SET n = 10 WHERE id = 2"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_nulls_distinct",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "INSERT INTO t VALUES (3,'x',NULL)",
+      "INSERT INTO t VALUES (4,'x',NULL)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_single_nulls_distinct",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "CREATE UNIQUE INDEX ux ON t(a)",
+      " INSERT INTO t VALUES (3,NULL,1)",
+      "INSERT INTO t VALUES (4,NULL,2)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_after_drop_index",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "DROP INDEX ux",
+      "INSERT INTO t VALUES (9,'x',10)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_delete_then_reinsert",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "DELETE FROM t WHERE id = 1",
+      "INSERT INTO t VALUES (9,'x',10)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_unique_index_update_away_then_reuse",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'x',20)",
+      "CREATE UNIQUE INDEX ux ON t(a,n)",
+      "UPDATE t SET n = 11 WHERE id = 1",
+      "INSERT INTO t VALUES (9,'x',10)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_table_unique_update_dup",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER CHECK (n > 0), UNIQUE(a, n))",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "UPDATE t SET a = 'x', n = 10 WHERE id = 2"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_not_null_update",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER CHECK (n > 0), UNIQUE(a, n))",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "UPDATE t SET a = NULL WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_check_update",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER CHECK (n > 0), UNIQUE(a, n))",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "UPDATE t SET n = -1 WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_check_insert",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER CHECK (n > 0), UNIQUE(a, n))",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'w',0)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_check_null_passes",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER CHECK (n > 0), UNIQUE(a, n))",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'w',NULL)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_fk_orphan_insert",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER REFERENCES p(id) ON DELETE CASCADE)",
+      "INSERT INTO p VALUES (10)",
+      "INSERT INTO p VALUES (20)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',99)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false,
+    "foreignKeys": true
+  },
+  {
+    "name": "audit_fk_orphan_update",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER REFERENCES p(id) ON DELETE CASCADE)",
+      "INSERT INTO p VALUES (10)",
+      "INSERT INTO p VALUES (20)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "UPDATE t SET n = 99 WHERE id = 1"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false,
+    "foreignKeys": true
+  },
+  {
+    "name": "audit_fk_cascade_delete",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER REFERENCES p(id) ON DELETE CASCADE)",
+      "INSERT INTO p VALUES (10)",
+      "INSERT INTO p VALUES (20)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "DELETE FROM p WHERE id = 10"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false,
+    "foreignKeys": true
+  },
+  {
+    "name": "audit_fk_parent_update_restrict",
+    "setup": [
+      "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER REFERENCES p(id) ON DELETE CASCADE)",
+      "INSERT INTO p VALUES (10)",
+      "INSERT INTO p VALUES (20)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "UPDATE p SET id = 11 WHERE id = 10"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false,
+    "foreignKeys": true
+  },
+  {
+    "name": "audit_drop_create_same_name",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DROP TABLE t",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_drop_create_reinsert",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DROP TABLE t",
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (7,'new',70)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_delete_all_reinsert_pk",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "DELETE FROM t",
+      "INSERT INTO t VALUES (1,'again',1)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_upsert_excluded",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (1,'up',5) ON CONFLICT(id) DO UPDATE SET n = excluded.n + t.n, a = excluded.a"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_upsert_do_nothing",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (1,'up',5) ON CONFLICT(id) DO NOTHING"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_insert_multirow_pk_dup_atomic",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "INSERT INTO t VALUES (4,'w',40),(1,'dup',0)"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_composite_pk_dup",
+    "setup": [
+      "CREATE TABLE c(a TEXT, n INTEGER, v TEXT, PRIMARY KEY(a,n))",
+      "INSERT INTO c VALUES ('x',1,'a')",
+      "INSERT INTO c VALUES ('x',1,'b')"
+    ],
+    "query": "SELECT a,n,v FROM c ORDER BY a,n",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_insert_rollback",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "INSERT INTO t VALUES (4,'w',40)",
+      "ROLLBACK"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_update_rollback",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "UPDATE t SET n = 0",
+      "ROLLBACK"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_delete_rollback",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "DELETE FROM t",
+      "ROLLBACK"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_commit",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "UPDATE t SET n = 0 WHERE id = 1",
+      "COMMIT"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_savepoint_rollback_to",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "INSERT INTO t VALUES (4,'w',40)",
+      "SAVEPOINT s",
+      "UPDATE t SET n = 0",
+      "ROLLBACK TO s",
+      "COMMIT"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_savepoint_release",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "SAVEPOINT s",
+      "DELETE FROM t WHERE id = 1",
+      "RELEASE s",
+      "ROLLBACK"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  },
+  {
+    "name": "audit_tx_mixed_rollback",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)",
+      "INSERT INTO t VALUES (1,'x',10)",
+      "INSERT INTO t VALUES (2,'y',20)",
+      "INSERT INTO t VALUES (3,'z',30)",
+      "BEGIN",
+      "INSERT INTO t VALUES (4,'w',40)",
+      "UPDATE t SET a = 'chg' WHERE id = 1",
+      "DELETE FROM t WHERE id = 2",
+      "ROLLBACK"
+    ],
+    "query": "SELECT id, a, n FROM t ORDER BY id",
+    "compareError": false
+  }
+]

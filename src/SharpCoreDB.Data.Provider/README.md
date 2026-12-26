@@ -18,6 +18,13 @@
 
 ---
 
+## Test coverage
+
+The shared SQLite oracle corpus (`tests/Probes/Sqlite/*.json`) runs through this provider as well as through the
+engine's `IDatabase` surface: `SqliteSyntaxOracleTests` compares every case through `SharpCoreDBConnection` against live
+SQLite on both storage layouts, and `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused
+statement leaves (issue #985). The provider's own tests live in `tests/SharpCoreDB.Tests`.
+
 ## Patch updates in v2.3.21
 
 -  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**

@@ -182,6 +182,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes with new seeds, informational). The sequence generator would have found E.10, E.11, E.12 and E.14 without
   being told where to look — the review's prototype did, in 12 seconds per layout; this is the same generator inside
   the project's own oracle.
+- **The SQLite oracle runs its corpus through the ADO.NET provider too, and the outside review's 72 matching cases are
+  in the gating corpus (issue #985, outside review §7 recommendation 5).** `08-outside-review-2026-12.json` holds the
+  review's 72 cases that already matched SQLite on both layouts (its 7 differing cases stay out until #973–#978 are
+  fixed). `SqliteSyntaxOracleTests` runs every case through `SharpCoreDBConnection` as well as through the engine's
+  `IDatabase` surface — same setup, same query, same profile, both layouts; the provider's error is compared by its
+  innermost message, which is the engine's — and `IsNonQuery` now knows the transaction statements (`BEGIN`, `COMMIT`,
+  `ROLLBACK`, `SAVEPOINT`, `RELEASE`), which the provider refuses through a data reader but runs through
+  `ExecuteNonQuery`. `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves
+  (duplicate key, `NOT NULL`, `CHECK`, unique, foreign key, a multi-row insert with one bad row) instead of only the
+  happy path. The provider pass runs the review's file, which keeps the gate inside its budget; widening it to every
+  file is one line. The ADO.NET provider readme and the EF Core readme state the coverage (EF Core is not part of the
+  shared corpus yet).
 
 ### Fixed
 
