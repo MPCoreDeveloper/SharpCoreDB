@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`SET IDENTITY_INSERT <table> ON|OFF` now governs INSERTs (issue #940, third pass — the INSERT side).** With the
+  flag off (the default) an INSERT that gives the `IDENTITY` column a value is refused with SQL Server's wording,
+  `Cannot insert explicit value for identity column in table 'Statuses' when IDENTITY_INSERT is set to OFF.`
+  (Msg 544) — on the VALUES path and on the `INSERT … SELECT` path. With the flag on the value is stored, the
+  statement must name its columns (`An explicit value for the identity column in table 'Statuses' can only be
+  specified when a column list is used and IDENTITY_INSERT is ON.`, Msg 8101), and **the identity counter moves past
+  every value written**: after `SET IDENTITY_INSERT [Statuses] ON; INSERT … (10, 'New'); SET IDENTITY_INSERT
+  [Statuses] OFF;` the next `INSERT INTO [Statuses] ([Name]) VALUES ('Active')` gets **11**, not 1, on both the
+  directory layout (`Table.AdvanceAutoIncrementPast`) and the single-file layout
+  (`SingleFileTable.ApplyAutoIncrementLastUsed`). The rules live in `Services/TsqlIdentityInsert.cs`; a NULL in the
+  identity column still asks for the generated key, and the Sqlite/Native profiles are untouched.
+  `TsqlPreambleTests` 17 cases (red proof 2/17 failed before, 17/17 green after).
 - **`SET IDENTITY_INSERT <table> ON|OFF` is read, with SQL Server's rules (issue #940, second pass — the statement
   half).** Under the T-SQL profile the statement turns the flag on for a table that has an `IDENTITY` column
   (`[Statuses]`, `[dbo].[Statuses]` and `"Statuses"` spellings alike), keeps it **per session** next to `@variables`,
@@ -17,9 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table that does not exist fail with `Object '…' does not exist or does not have an identity column.`, and `OFF` is
   accepted when nothing is on. Pinned by `TsqlPreambleTests` (13 cases now: the ON/OFF rules, the schema-qualified
   spelling, the malformed statement, and the per-session isolation via `DialectContext.Push`); **red proof 4/13 failed
-  before, 13/13 green after**; T-SQL classes 76/76. **Still open on #940:** the INSERT side — an explicit value for the
-  identity column is accepted today and must be refused unless `IDENTITY_INSERT` is ON for that table, and the counter
-  must move past an inserted value.
+  before, 13/13 green after**; T-SQL classes 76/76. The INSERT side landed in the next pass (entry above).
 - **The T-SQL script preamble is read: the `SET` options and `USE` (spec 013 FR-8, issue #940, first pass).** A T-SQL
   script that opens the way SSMS, `dotnet ef migrations script` and DbUp write it used to die on its first line with
   `Unsupported SQL statement: SET NOCOUNT`. Under the T-SQL profile `SET NOCOUNT` and `SET XACT_ABORT` are accepted as

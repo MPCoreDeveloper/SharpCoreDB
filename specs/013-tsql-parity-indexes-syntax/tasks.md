@@ -173,8 +173,12 @@ T021–T022, Phases 5–7 (T023–T032: #941/#938/#942, docs, SC measurement).
   have an identity column (`Object '…' does not exist or does not have an identity column.`), one table at a time
   (Msg 8107 wording `IDENTITY_INSERT is already ON for table '…'. Cannot perform SET operation for table '…'.`),
   `OFF` accepted when nothing is on. `TsqlPreambleTests` grew to 13 cases (red 4/13 before, 13/13 after); T-SQL
-  classes 76/76. **Still open:** the INSERT side — refuse an explicit identity value unless the flag is ON for that
-  table (SQL Server Msg 544 wording) and move the identity counter past an inserted value, on both layouts.
+  classes 76/76. **INSERT side done 2026-12-26 (issue #940, third pass):** `Services/TsqlIdentityInsert.cs` refuses an
+  explicit identity value while the flag is off (Msg 544 wording), requires a column list while it is on (Msg 8101
+  wording), on both the VALUES and the `INSERT … SELECT` path, and moves the identity counter past every value
+  written (`Table.AdvanceAutoIncrementPast` for the directory layout, `SingleFileTable.ApplyAutoIncrementLastUsed` for
+  the single-file layout) so the next implicit insert continues the sequence. `TsqlPreambleTests` 17 cases (red 2/17
+  before, 17/17 after).
 - [ ] T021 [US4] The SSMS preamble script end-to-end on both layouts; `SET TRANSACTION ISOLATION LEVEL` under `TSql`
   still works; probe cases.
 - [ ] T022 [US4] Red proof, wider suite, `docs/CHANGELOG.md` entry for #940.

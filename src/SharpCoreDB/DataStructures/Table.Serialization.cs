@@ -1745,6 +1745,27 @@ public partial class Table
         return nextValue;
     }
 
+    /// <summary>
+    /// Moves the auto-increment counter for <paramref name="columnIndex"/> to <paramref name="value"/> so the next
+    /// generated value follows it, when <paramref name="value"/> is ahead of the counter (T-SQL
+    /// <c>SET IDENTITY_INSERT … ON</c>, issue #940).
+    /// </summary>
+    /// <param name="columnIndex">The column ordinal.</param>
+    /// <param name="value">The highest identity value written explicitly.</param>
+    internal void AdvanceAutoIncrementPast(int columnIndex, long value)
+    {
+        long current = _autoIncrementCounters.TryGetValue(columnIndex, out var live)
+            ? live
+            : AutoIncrementCounters.TryGetValue(columnIndex, out var persisted) ? persisted : long.MinValue;
+        if (value <= current)
+        {
+            return;
+        }
+
+        _autoIncrementCounters[columnIndex] = value;
+        AutoIncrementCounters[columnIndex] = value;
+    }
+
     private long GetAutoIncrementSeed(int columnIndex) =>
         columnIndex >= 0 && columnIndex < AutoIncrementSeeds.Count ? AutoIncrementSeeds[columnIndex] : 1;
 

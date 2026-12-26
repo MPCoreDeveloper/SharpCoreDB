@@ -808,6 +808,13 @@ public partial class SqlParser
         bool overridingSystemValue = GeneratedColumnWrites.ReadOverridingSystemValue(ref rest);
         bool checkIdentityAlways = !overridingSystemValue && GeneratedColumnWrites.HasIdentityAlways(table);
 
+        // Issue #940: under the T-SQL profile an explicit value for an IDENTITY column is refused unless
+        // SET IDENTITY_INSERT <table> ON is in effect for that table in this session; with it on, the statement has to
+        // name its columns (SQL Server Msg 8101) and the identity counter moves past every value written.
+        int tsqlIdentityOrdinal = IsTSqlProfile ? IdentityOrdinalOf(table) : -1;
+        bool tsqlIdentityInsertOn = tsqlIdentityOrdinal >= 0 && IsTsqlIdentityInsertOn(table.Name);
+        long? tsqlIdentityHighWater = null;
+
         // An upsert's DO UPDATE SET is an UPDATE: it may not assign a generated column either.
         if (onConflictClause is { Action: InsertOnConflictAction.DoUpdate })
         {
@@ -892,6 +899,14 @@ public partial class SqlParser
             // inserted no id.
             var destColumns = insertColumns ??
                 [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
+            if (tsqlIdentityOrdinal >= 0)
+            {
+                tsqlIdentityHighWater = TsqlIdentityInsert.CheckExplicitValues(
+                    tableName, tsqlIdentityOrdinal, table, destColumns,
+                    sourceRows.Select(static r => (IReadOnlyList<object?>)[.. r.Values]),
+                    explicitColumnList, tsqlIdentityInsertOn);
+            }
+
             if (sourceRows.Count > 0)
             {
                 if (implicitSkipsGenerated)
@@ -987,6 +1002,11 @@ public partial class SqlParser
             {
                 _pendingQueryResults = ProjectReturningRows(affectedFromSelect, returningColumns);
             }
+
+            if (tsqlIdentityHighWater is { } highWaterFromSelect)
+            {
+                TsqlIdentityInsert.AdvanceCounter(table, tsqlIdentityOrdinal, highWaterFromSelect);
+            }
             // §2 instrumentation: the INSERT … SELECT branch's per-statement WAL call, stamped like the
             // VALUES path's so the two cannot disagree about what wal-append costs.
             long walSelectStart = Diagnostics.WritePathProfiler.Stamp();
@@ -1045,6 +1065,14 @@ public partial class SqlParser
         {
             var valueColumns = insertColumns ?? [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
             GeneratedColumnWrites.ThrowIfInsertWritesIdentityAlways(table, valueColumns, allRowValues);
+        }
+
+        if (tsqlIdentityOrdinal >= 0)
+        {
+            var identityColumns = insertColumns ?? [.. table.Columns.Where(c => !IsHiddenStorageColumn(table, c))];
+            tsqlIdentityHighWater = TsqlIdentityInsert.CheckExplicitValues(
+                tableName, tsqlIdentityOrdinal, table, identityColumns,
+                allRowValues.Select(static r => (IReadOnlyList<object?>)[.. r]), explicitColumnList, tsqlIdentityInsertOn);
         }
 
         ThrowIfValuesShapeIsRefused(tableName, allRowValues, expectedValueCount, explicitColumnList);
@@ -1294,6 +1322,11 @@ public partial class SqlParser
         long walAppendStart = Diagnostics.WritePathProfiler.Stamp();
         wal?.Log(sqlWithoutReturning);
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.WalAppend, walAppendStart);
+
+        if (tsqlIdentityHighWater is { } highWaterFromValues)
+        {
+            TsqlIdentityInsert.AdvanceCounter(table, tsqlIdentityOrdinal, highWaterFromValues);
+        }
     }
 
     /// <summary>

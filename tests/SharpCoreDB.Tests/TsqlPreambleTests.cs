@@ -157,6 +157,74 @@ public sealed class TsqlPreambleTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void IdentityInsert_ExplicitValueIsRefusedUntilOn_AndTheCounterFollows(bool singleFile)
+    {
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE [Statuses] ([Id] INT IDENTITY(1,1) PRIMARY KEY, [Name] TEXT)");
+
+            // IDENTITY_INSERT OFF: an explicit value for the identity column is refused (SQL Server Msg 544).
+            var refused = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteSQL("INSERT INTO [Statuses] ([Id], [Name]) VALUES (0, 'New')"));
+            Assert.Contains(
+                "Cannot insert explicit value for identity column in table 'Statuses' when IDENTITY_INSERT is set to OFF.",
+                refused.Message,
+                StringComparison.Ordinal);
+            Assert.Equal([], Text(db.ExecuteQuery("SELECT [Id] FROM [Statuses]"), "Id"));
+
+            // ON: the explicit value is stored.
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON");
+            db.ExecuteSQL("INSERT INTO [Statuses] ([Id], [Name]) VALUES (10, 'New')");
+
+            // With the flag ON the statement must name its columns (SQL Server Msg 8101).
+            var needsList = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteSQL("INSERT INTO [Statuses] VALUES (11, 'Active')"));
+            Assert.Contains(
+                "can only be specified when a column list is used and IDENTITY_INSERT is ON.",
+                needsList.Message,
+                StringComparison.Ordinal);
+
+            // The INSERT … SELECT path is held to the same rules, and its explicit value is stored too.
+            db.ExecuteSQL("INSERT INTO [Statuses] ([Id], [Name]) SELECT [Id] + 100, 'Copy' FROM [Statuses] WHERE [Id] = 10");
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+
+            Assert.Equal(["10", "110"], Text(db.ExecuteQuery("SELECT [Id] FROM [Statuses] ORDER BY [Id]"), "Id"));
+
+            // The counter continues past the highest value written: the next implicit insert is 111, not 1.
+            db.ExecuteSQL("INSERT INTO [Statuses] ([Name]) VALUES ('Active')");
+            Assert.Equal(["111"], Text(db.ExecuteQuery("SELECT [Id] FROM [Statuses] WHERE [Name] = 'Active'"), "Id"));
+
+            // …and an explicit value above the counter moves it again.
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] ON");
+            db.ExecuteSQL("INSERT INTO [Statuses] ([Id], [Name]) VALUES (500, 'Archived')");
+            db.ExecuteSQL("SET IDENTITY_INSERT [Statuses] OFF");
+            db.ExecuteSQL("INSERT INTO [Statuses] ([Name]) VALUES ('Closed')");
+            Assert.Equal(["501"], Text(db.ExecuteQuery("SELECT [Id] FROM [Statuses] WHERE [Name] = 'Closed'"), "Id"));
+
+            // OFF again: the refusal is back.
+            var again = Assert.ThrowsAny<Exception>(
+                () => db.ExecuteSQL("INSERT INTO [Statuses] ([Id], [Name]) VALUES (7, 'Nope')"));
+            Assert.Contains("IDENTITY_INSERT is set to OFF.", again.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IdentityInsert_OtherProfilesKeepWritingExplicitKeys(bool singleFile)
+    {
+        // The flag and its refusals belong to the T-SQL profile; Sqlite and Native keep storing explicit keys.
+        Run(singleFile, db =>
+        {
+            db.ExecuteSQL("CREATE TABLE ids (id INTEGER PRIMARY KEY, name TEXT)");
+            db.ExecuteSQL("INSERT INTO ids (id, name) VALUES (42, 'a')");
+            Assert.Equal(["42"], Text(db.ExecuteQuery("SELECT id FROM ids"), "id"));
+        }, SqlDialectKind.Sqlite);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void SetTransactionIsolation_StillWorks_UnderTsql(bool singleFile)
     {
         Run(singleFile, db => db.ExecuteSQL("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"));
@@ -181,10 +249,10 @@ public sealed class TsqlPreambleTests
     private static string[] Text(System.Collections.Generic.IEnumerable<System.Collections.Generic.Dictionary<string, object>> rows, string column) =>
         [.. System.Linq.Enumerable.Select(rows, row => Convert.ToString(row[column], System.Globalization.CultureInfo.InvariantCulture) ?? "NULL")];
 
-    private static void Run(bool singleFile, Action<IDatabase> body)
+    private static void Run(bool singleFile, Action<IDatabase> body, SqlDialectKind dialect = SqlDialectKind.TSql)
     {
         using var host = new DialectProfileTestHost("SCDB_Preamble", "preamble");
-        var db = host.Open(SqlDialectKind.TSql, singleFile);
+        var db = host.Open(dialect, singleFile);
         try
         {
             body(db);
