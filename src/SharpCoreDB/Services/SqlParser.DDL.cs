@@ -1492,12 +1492,20 @@ public partial class SqlParser
 
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
             {
+                // Issue #1004: the rewrite swaps in a data file that already holds the transaction's own rows (read
+                // above, overlay-aware), so the storage buffers and the batch-insert journal of the old layout are
+                // stale — at COMMIT they were applied at the wrong offsets and committed rows were lost.
+                // Issue #981 follow-up: drop them BEFORE the rewrite, too. The rewrite rebuilds the primary-key and
+                // hash indexes from the new file; with the buffers still in place that rebuild read the old-layout
+                // overwrite records (10 bytes for the old three columns) with the new four-column layout and the
+                // strict decode threw InvalidDataException ("needs 15 bytes for column 'c'").
+                if (bytesBeforeAlter is not null && this.Database is { } preRewriteDatabase)
+                {
+                    preRewriteDatabase.DiscardTransactionBuffersAfterRewrite(tableName, reshaped.DataFile);
+                }
+
                 reshaped.RewriteRecordsForSchemaChange(rowsBeforeSchemaChange);
 
-                // Issue #1004: the rewrite swapped in a data file that already holds the transaction's own rows, so the
-                // storage buffers and the batch-insert journal of the old layout are stale — at COMMIT they were
-                // applied at the wrong offsets and committed rows were lost. Drop them and rebuild the indexes from
-                // the new file.
                 if (bytesBeforeAlter is not null && this.Database is { } rewriteDatabase)
                 {
                     rewriteDatabase.DiscardTransactionBuffersAfterRewrite(tableName, reshaped.DataFile);
