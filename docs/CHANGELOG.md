@@ -440,6 +440,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **EF Core provider: a string value that reads like its column's name is no longer answered as NULL (issue #1024).**
+  `SharpCoreDBDataReader.ResolveColumnValue` and `GetValue` applied a "the value is really the item text" rule from
+  before the engine stopped answering an unevaluated item as its own text: a column `First` holding `"first"` (an
+  OrdinalIgnoreCase match with the column name) came back NULL through the provider. That is exactly the shape EF Core 11
+  emits for `FirstOrDefault()` per row â€” a correlated scalar subquery in the select list â€” so
+  `Authors.Select(a => new { a.Name, First = ctx.Posts.Where(p => p.AuthorId == a.Id).OrderBy(p => p.Id).Select(p => p.Title).FirstOrDefault() })`
+  shaped `null` for every row although the engine answered the statement correctly (`ann|first`, `bob|NULL`). The rule is
+  gone from both places; pinned by `tests/SharpCoreDB.EntityFrameworkCore.Tests/DataReaderValueTests.cs` (4 pins on
+  directory and single-file; with the rule in place 2 of 4 fail).
 - **Every schema statement is refused inside an open multi-writer (MVCC) transaction, not only `DROP TABLE` (issue
   #1017, the follow-up of #974).** On the multi-writer layout DDL is exclusive by design (design §5 decision 4) and
   `MvccStore.DropTable` enforced that for one statement; `CREATE TABLE`, `CREATE`/`DROP INDEX`, `CREATE`/`DROP VIEW`

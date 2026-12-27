@@ -404,12 +404,10 @@ public class SharpCoreDBDataReader : DbDataReader
         var originalKey = _columnNames[ordinal];
         var currentRow = CurrentRow;
 
-        // Primary path: use the exact original key we stored for this ordinal
+        // Primary path: use the exact original key we stored for this ordinal. A string value that reads like the
+        // column's name is still the value (issue #1024 — see ResolveColumnValue).
         if (currentRow.TryGetValue(originalKey, out var value))
         {
-            if (value is string s && string.Equals(s, originalKey, StringComparison.OrdinalIgnoreCase))
-                return DBNull.Value;
-
             return value ?? DBNull.Value;
         }
 
@@ -428,8 +426,6 @@ public class SharpCoreDBDataReader : DbDataReader
         {
             if (string.Equals(NormalizeColumnName(key), normalized, StringComparison.OrdinalIgnoreCase))
             {
-                if (candidate is string s && string.Equals(s, normalized, StringComparison.OrdinalIgnoreCase))
-                    return DBNull.Value;
                 return candidate ?? DBNull.Value;
             }
         }
@@ -521,11 +517,13 @@ public class SharpCoreDBDataReader : DbDataReader
 
     private static object? ResolveColumnValue(Dictionary<string, object> row, string nameOrNormalized)
     {
-        // Try exact original key first (most reliable)
+        // A value is answered as it is: a string that happens to read like its column's name is still that value.
+        // The "value equals the column name means it is really the item text" rule this used to apply read a column
+        // `First` holding "first" as NULL — every EF projection whose value matched its alias case-insensitively came
+        // back empty, including the correlated scalar subquery `FirstOrDefault()` per row that EF Core 11 emits
+        // (issue #1024). The engine no longer answers an unevaluated item as its own text, so there is nothing to hide.
         if (row.TryGetValue(nameOrNormalized, out var value))
         {
-            if (value is string s && string.Equals(s, nameOrNormalized, StringComparison.OrdinalIgnoreCase))
-                return null;
             return value;
         }
 
@@ -536,8 +534,6 @@ public class SharpCoreDBDataReader : DbDataReader
             if (string.Equals(key, normalized, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(NormalizeColumnName(key), normalized, StringComparison.OrdinalIgnoreCase))
             {
-                if (candidate is string s && string.Equals(s, normalized, StringComparison.OrdinalIgnoreCase))
-                    return null;
                 return candidate;
             }
         }
