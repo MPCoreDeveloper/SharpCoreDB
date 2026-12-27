@@ -2,7 +2,9 @@
 
 **Feature**: `specs/013-tsql-parity-indexes-syntax` | **Created**: 2026-12-26
 
-**Status**: in implementation (since 2026-12-26). **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
+**Status**: **complete — epic #943 closed 2026-12-26.** Every task below is ticked; T012 (#936 phase 2) is the one
+recorded decision (not taken: a filtered index stays refused by name) and T032 carries the SC-1..SC-6 numbers.
+**Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
 Phase 3 — T011 (#936 phase 1: filtered index refused), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018;
 Phase 4 — T019, T020, T021 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side, commits
 `734d1daa`, `0e2e2d7c`, `9c8c46d2`); Phase 5 — T023–T025 (#941: `N'…'`, `SELECT … INTO`, `CROSS`/`OUTER APPLY`,
@@ -12,9 +14,8 @@ Phase 4 — T019, T020, T021 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSER
 90 probe cases in `tests/Probes/Tsql/`, every `expected` row and `error` substring produced by SQL Server 2022,
 `pwsh scripts/run-tsql-probe.ps1` → `T-SQL probes passed: 90 case(s) against mcr.microsoft.com/mssql/server:2022-latest`,
 `TsqlDifferentialProbeTests` green on both layouts (commit `eefe9aed`).
-**Issues closed:** #935, #937, #938, #939, #940, #941, #942. **Still open:** T012 (#936 phase 2 — a real filtered index
-is an owner decision; phase 1 refuses the statement by name), T022 (PR-per-issue close-out prose, covered by the epic
-comment), and T032 (SC-1..SC-6 numbers, below).
+**Issues closed:** #934, #935, #937, #938, #939, #940, #941, #942 and the epic #943; **#936** closed as *not planned*
+for phase 2 (phase 1 — the refusal — shipped in `0ba2c53e`, decision recorded at T012). Nothing is open on this epic.
 **Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
 #972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
 (`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
@@ -89,8 +90,17 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   2026-12-26): **10125 total, 2 failed, 1 skipped** — both failures were `PromiseLedgerTests` on README drift committed
   in `7bc49e42` (the DiskANN README bullet vs ledger row P-005), unrelated to this change; fixed in the same session
   (P-005 quotes the new bullet, `DiskAnnIndexTests` added as proof) and the gate re-run **2/2 green**.
-- [ ] T012 [US1] #936 Phase 2 (owner decision, not before T011): `PersistedIndexDto.FilterExpression`, index maintenance,
+- [x] T012 [US1] #936 Phase 2 (owner decision, not before T011): `PersistedIndexDto.FilterExpression`, index maintenance,
   planner use, `sys.indexes.has_filter`/`filter_definition`.
+  **Decided 2026-12-26: not taken — phase 1 (the refusal) is the final behaviour of this epic.** A filtered index stays
+  refused by name (`Filtered indexes are not supported: index '…' was declared with WHERE; drop the WHERE clause or
+  create the index over all rows.`) on both layouts and under `TSql`/`Sqlite`, pinned by `FilteredIndexRefusalTests`;
+  `sys.indexes` reports `has_filter = 0` / `filter_definition = NULL`. Why not now (measured in the code): the
+  single-column `UNIQUE` enforcement lives inside `HashIndex` (`_isUnique`), which has no SQL evaluator, so a predicate
+  would have to be threaded through the insert, update and reopen paths of `Table`, `SingleFileTable` and `MvccTable`,
+  the `PersistedIndexDto` JSON, the single-file `UniqueKeySet` and both catalogue builders — a persisted-format and
+  semantics change with a real risk of silently dropped uniqueness. #936 is closed as *not planned* for phase 2 and can
+  be reopened when the feature is wanted; the safe design is written down there.
 - [x] T013 [US2] #934: `DROP INDEX ix ON table` validates the table under `TSql` (both layouts); `ALTER INDEX …
   REBUILD|REORGANIZE` accepted as a no-op; `DISABLE`/`REENABLE`/`SET ( … )` refused.
   **Done 2026-12-26:** shared `Services/IndexMaintenanceSql.cs` (reader + refusals) for the parser path
@@ -169,7 +179,7 @@ comment), and T032 (SC-1..SC-6 numbers, below).
 
 ## Phase 4 — Script preamble (issue #940)
 
-- [ ] T019 [US4] `SET` option parser beside `TryExecuteTsqlDeclaration`: `NOCOUNT`, `ANSI_NULLS`, `QUOTED_IDENTIFIER`,
+- [x] T019 [US4] `SET` option parser beside `TryExecuteTsqlDeclaration`: `NOCOUNT`, `ANSI_NULLS`, `QUOTED_IDENTIFIER`,
   `ANSI_PADDING`/`ANSI_WARNINGS`/`ARITHABORT`/`CONCAT_NULL_YIELDS_NULL`/`NUMERIC_ROUNDABORT`, `XACT_ABORT`,
   `DATEFORMAT`, `STATISTICS IO|TIME`; honoured / no-op / refused per the spec table; unknown option refused by name.
   **Done 2026-12-26 (issue #940, first pass):** `Services/TsqlSessionPreamble.Decide` (quote-aware tokenizer + decision
@@ -181,7 +191,7 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   `tests/SharpCoreDB.Tests/TsqlPreambleTests.cs` — 9 cases (no-op preamble + a query, 11 refusals × option name and
   profile, `USE`, isolation under TSql, the Native guard), **red 6/9 before, 9/9 green after**; T-SQL + `AnsiPhase5`
   102/102.
-- [ ] T020 [US4] `SET IDENTITY_INSERT t ON|OFF` honoured per session (explicit values into the identity column, counter
+- [x] T020 [US4] `SET IDENTITY_INSERT t ON|OFF` honoured per session (explicit values into the identity column, counter
   advanced, second table refused); `USE [db]` current/unknown. **`USE` done 2026-12-26 (issue #940, first pass):**
   `USE [db]` accepted when it names the current database (`GetTsqlDatabaseName()`), refused with SQL Server's Msg 911
   wording otherwise (`TsqlPreambleTests.Use_CurrentDatabaseIsAccepted_AnyOtherIsRefused`, both layouts).
@@ -197,9 +207,18 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   written (`Table.AdvanceAutoIncrementPast` for the directory layout, `SingleFileTable.ApplyAutoIncrementLastUsed` for
   the single-file layout) so the next implicit insert continues the sequence. `TsqlPreambleTests` 17 cases (red 2/17
   before, 17/17 after).
-- [ ] T021 [US4] The SSMS preamble script end-to-end on both layouts; `SET TRANSACTION ISOLATION LEVEL` under `TSql`
+- [x] T021 [US4] The SSMS preamble script end-to-end on both layouts; `SET TRANSACTION ISOLATION LEVEL` under `TSql`
   still works; probe cases.
-- [ ] T022 [US4] Red proof, wider suite, `docs/CHANGELOG.md` entry for #940.
+  **Done 2026-12-26:** every statement of the script runs on both layouts (`TsqlPreambleTests` 17 cases:
+  `SET ANSI_NULLS/QUOTED_IDENTIFIER/NOCOUNT … ON`, `USE [current]`, `SET IDENTITY_INSERT [dbo].[Statuses] ON`,
+  `INSERT … ([Id],[Name]) VALUES (10,'New')`, `OFF`), `SetTransactionIsolation_StillWorks_UnderTsql` keeps the ANSI
+  path, and the probe corpus pins the preamble's error wording — Msg 544
+  (`05-errors-and-refusals/identity-insert-off-refused`), Msg 8101, Msg 8107 and Msg 911
+  (`Database 'other_db' does not exist.`), plus the `SET IDENTITY_INSERT` rows in `02-ddl-constraints.json`.
+- [x] T022 [US4] Red proof, wider suite, `docs/CHANGELOG.md` entry for #940.
+  **Done 2026-12-26:** red proofs recorded (4/13 failed before the statement half, 2/17 before the INSERT side),
+  T-SQL classes 1484/1484 including the differential probe corpus, full suite 10291 total / 0 failed / 1 skipped at
+  `9c8c46d2`, `docs/CHANGELOG.md` carries the three #940 entries.
 
 ## Phase 5 — Query syntax and hints (issues #941, #938)
 
@@ -224,7 +243,7 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   `TsqlQuerySyntaxTests.UpdateTop_AndDeleteTop_TouchAtMostTheNamedRows` (red 2/16 before, 18/18 after). **Still open:**
   the token-level rewrite (`TsqlTopPattern` is still one statement-anchored regex, so a `TOP` inside a subquery is not
   rewritten in place).
-- [ ] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.
+- [x] T024 [US5] `SELECT … INTO <table>` -> `CREATE TABLE … AS SELECT`; `INTO #temp` refused with the named message.
   **Done 2026-12-26 (issue #941, slice 1):** `Services/TsqlQuerySyntax.RewriteSelectInto` walks the statement (quote-,
   bracket- and parenthesis-aware, so an `INTO` in a literal or a nested query is left alone) and rewrites
   `SELECT <list> INTO <table> <rest>` to `CREATE TABLE <table> AS SELECT <list> <rest>`; `#name` is refused with
@@ -233,7 +252,7 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   `DatabaseExtensions` `SingleFileDatabase.ExecuteSQLCore` before the routing, because `SELECT … INTO` arrives as a
   query and the single-file DML parser has no table factory. `TsqlQuerySyntaxTests.SelectInto_CreatesTheTableWithItsRows`,
   `SelectInto_TempTableIsRefusedByName`, `PlainSelectWithIntoInALiteral_IsNotRewritten` (both layouts).
-- [ ] T025 [US5] `CROSS APPLY` / `OUTER APPLY` -> `JOIN LATERAL` / `LEFT JOIN LATERAL`; `N'…'` accepted wherever a
+- [x] T025 [US5] `CROSS APPLY` / `OUTER APPLY` -> `JOIN LATERAL` / `LEFT JOIN LATERAL`; `N'…'` accepted wherever a
   string literal is read. **`N'…'` done 2026-12-26 (issue #941, slice 1):**
   `TsqlQuerySyntax.RewriteUnicodeLiterals` drops the prefix outside quoted regions and bracketed names only (an `N`
   before a quote inside a literal is data); `TsqlQuerySyntaxTests.UnicodeStringLiteral_KeepsItsValue`. **`CROSS/OUTER
@@ -254,7 +273,11 @@ comment), and T032 (SC-1..SC-6 numbers, below).
   (`Table hint 'X' is not supported under the T-SQL profile: the engine takes no row, page or table locks.`).
   `TsqlTableHintTests` 11 cases (red 8/11 before, 11/11 after); T-SQL + CTE + index-option classes 313/313; the
   allow-list is documented in `docs/manual/query.md` §6.5.
-- [ ] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.
+- [x] T027 [US5] Red proofs, wider suite, `docs/CHANGELOG.md` entries for #941 and #938.
+  **Done 2026-12-26:** red proofs per slice (2/10 for APPLY, 4/14 for `TOP … PERCENT`/`WITH TIES`, 2/16 for
+  `UPDATE`/`DELETE TOP`, 8/11 for the hints); wider suites 118/118, 321/321, 333/333, 354/354 and 1486/1486
+  (incl. the SQLite oracle and the PostgreSQL probe); `docs/CHANGELOG.md` carries the five #941 entries and the #938
+  entry.
 
 ## Phase 6 — Scalar functions (issue #942)
 

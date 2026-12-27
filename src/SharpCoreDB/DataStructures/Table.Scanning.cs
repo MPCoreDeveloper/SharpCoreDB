@@ -113,21 +113,27 @@ public partial class Table
                 int checkOffset = 0;
                 for (int ci = 0; ci <= earlyWhereColIdx && checkOffset < recordData.Length; ci++)
                 {
+                    int bytesRead;
+                    object? val;
                     try
                     {
-                        var val = ReadTypedValueFromSpan(recordData[checkOffset..], this.ColumnTypes[ci], out int br);
-                        checkOffset += br;
-                        if (ci == earlyWhereColIdx)
-                        {
-                            var vs = val == DBNull.Value ? null : val?.ToString();
-                            if (!string.Equals(vs, earlyWhereValue, StringComparison.Ordinal))
-                                earlyMismatch = true;
-                        }
+                        val = ReadTypedValueFromSpan(recordData[checkOffset..], this.ColumnTypes[ci], out bytesRead);
                     }
-                    catch
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
-                        earlyMismatch = true;
-                        break;
+                        // Issue #981: an unreadable record fails the statement. Marking it as "does not match the
+                        // early WHERE" dropped it from the result with no error.
+                        throw new InvalidDataException(
+                            $"Record at offset {filePosition} of table '{Name}' could not be decoded ({ex.Message}). The statement fails instead of returning a partial result (issue #981).",
+                            ex);
+                    }
+
+                    checkOffset += bytesRead;
+                    if (ci == earlyWhereColIdx)
+                    {
+                        var vs = val == DBNull.Value ? null : val?.ToString();
+                        if (!string.Equals(vs, earlyWhereValue, StringComparison.Ordinal))
+                            earlyMismatch = true;
                     }
                 }
 
@@ -140,9 +146,8 @@ public partial class Table
 
             // Parse the record into a row (only for WHERE-matching or no-simple-WHERE records)
             var row = new Dictionary<string, object>();
-            bool valid = true;
             int offset = 0;
-            
+
             for (int i = 0; i < this.Columns.Count; i++)
             {
                 try
@@ -152,15 +157,18 @@ public partial class Table
                     row[this.Columns[i]] = value;
                     offset += bytesRead;
                 }
-                catch
+                catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
-                    valid = false;
-                    break;
+                    // Issue #981: an unreadable record fails the statement — `valid = false` dropped the row from the
+                    // result with no error.
+                    throw new InvalidDataException(
+                        $"Record at offset {filePosition} of table '{Name}' could not be decoded ({ex.Message}). The statement fails instead of returning a partial result (issue #981).",
+                        ex);
                 }
             }
-            
-            // Add row to results if valid and matches WHERE clause
-            if (valid && (string.IsNullOrEmpty(where) || EvaluateWhere(row, where)))
+
+            // Add row to results if it matches the WHERE clause
+            if (string.IsNullOrEmpty(where) || EvaluateWhere(row, where))
             {
                 results.Add(row);
             }
