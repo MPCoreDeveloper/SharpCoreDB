@@ -24,8 +24,12 @@ Both modes are also available to embedded users as `DatabaseConfig.WalDurability
   `GroupCommitWAL.Batching` flushes before it completes the pending commits).
 - A server-hosted database is built as `new DatabaseConfig { SqlDialect, SqliteRowIdMode, WalDurabilityMode }`
   (`DatabaseRegistry`), so its WAL is `FullSync` and `UseGroupCommitWal` stays at its default (`false`).
-- Recovery after a crash reads the WAL, discards a torn last record, and replays what was committed; the
-  crash-consistency suites in `SharpCoreDB.Tests` pin the WAL rules, this suite pins the server-level promise.
+- Recovery after a crash reads the WAL, discards a torn last record, and replays **what was committed**; an
+  uncommitted transaction is not replayed on either layout. The directory layout's commit point is the
+  `batch.commit` marker (`Storage.CommitLog`, issue #930): with the marker the write set is replayed, without it
+  the transaction was never committed and the storage layer's undo log restores the in-place overwrites it
+  patched; single-file storage replays its own WAL of block writes. The crash-consistency suites in
+  `SharpCoreDB.Tests` pin these rules, this suite pins the server-level promise.
 
 ## How the suite pins it
 

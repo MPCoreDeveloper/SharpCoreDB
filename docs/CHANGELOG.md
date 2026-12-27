@@ -327,6 +327,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The PostgreSQL wire reports a constraint violation and a missing table with PostgreSQL's SQLSTATE instead of
+  42601 (issue #980, outside review §1.5).** `BinaryProtocolHandler.ErrorCode` mapped only the busy/locked/conflict
+  exceptions and answered every other statement failure with `42601` (syntax error): a duplicate primary key or unique
+  key, a `NOT NULL`, `CHECK` or foreign-key violation and a missing table all looked like a typo to the client, so
+  retry logic keyed on `23505`/`42P01` never fired. New `PgSqlState.From(Exception)` (Server.Core) walks the
+  exception chain: the three existing types keep their codes (`PgTransactionBusyException`/`PgRowLockedException` →
+  `55P03`, `MvccWriteConflictException` → `40001`), `SqlSyntaxException` and the default stay `42601`, and the engine's
+  constraint wordings map to PostgreSQL 18's values — `UNIQUE constraint failed` / `violates unique constraint` →
+  `23505`, `cannot be NULL` → `23502`, `CHECK constraint violation` → `23514`, `violates foreign key constraint` →
+  `23503`, `no such table:` / `relation "x" does not exist` / `Table 'x' does not exist` → `42P01`. Every pgwire error
+  path that reports a statement failure uses that one function (`ErrorCode(ex)` at the simple, extended and EXPLAIN
+  handlers); the dialect startup check keeps `42601` (it is a syntax error in the startup parameter). Pinned by
+  `PgWireSqlStateTests` — the seven reference rows through Npgsql on **both** storage layouts, the extended protocol
+  with bound parameters, a statement failing inside an explicit transaction (the block rolls back, the session stays
+  usable), and the gRPC sibling (still `RpcException`/`Internal` with the constraint message). Red on master: the same
+  18 wire checks with the message mapping disabled give `42601` — 16 of 18 failed; after the fix 19/19 green, canaries
+  `PgWireAdvisoryLockTests` / `PgWireMvccRowLockTests` / `ErrorHandlingTests` 40/40.
+- **`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction are undone by `ROLLBACK` (issue #974 follow-up,
+  decision D1).** The DDL transaction log covered `CREATE TABLE`, `DROP TABLE` and `ALTER TABLE … ADD COLUMN`, but an
+  index or a view created inside `BEGIN` survived the rollback and a dropped one stayed gone — SQLite undoes those
+  too. Both layouts now record the step in `DdlTransactionLog`: `SqlParser` for the directory layout
+  (`ExecuteCreateIndex`, `ExecuteDropIndex` — both the SQLite and the T-SQL `ON table` spelling —, `ExecuteCreateView`,
+  `ExecuteDropView`), the single-file database for its own index path (`ExecuteCreateIndexInternal`,
+  `ExecuteDropIndexInternal`, which also rewrites the table's catalog entry) and its view path (`ExecuteCatalogDdl`
+  restores the parser's view registry and the catalog block). A replaced definition (a second `CREATE INDEX` of the same
+  name, `DROP_EXISTING = ON`) is restored, not just removed. Pinned by `DdlIndexViewInTransactionTests` (6 cases × both
+  layouts, each checked after a reopen: rollback/commit after `CREATE INDEX`, rollback after `DROP INDEX`, rollback/commit
+  after `CREATE VIEW`, rollback after `DROP VIEW`): red on master 8 of 12 (the four rollback cases on both layouts),
+  green 12/12; canaries `DdlInTransactionTests`, `SavepointFollowupTests`, `ViewPersistenceTests`,
+  `CreateUniqueIndexDuplicatesTests` 67/67. Still open on the multi-writer (MVCC) layout, recorded for a follow-up:
+  `DROP TABLE` inside an open MVCC transaction is refused ("DDL is exclusive"), while `CREATE INDEX` / `CREATE VIEW`
+  there are accepted and not undone by `ROLLBACK`.
+
 - **`ALTER TABLE … ADD COLUMN` after a write in the same transaction no longer loses committed rows (issue #1004).**
   On the directory layout `BEGIN; UPDATE t SET n = 0 WHERE id = 1; ALTER TABLE t ADD COLUMN c INTEGER; COMMIT;` left
   only `(1, 0)` after a reopen (rows 2 and 3 gone), and `DELETE` before the `ALTER` lost row 2 — the transaction
@@ -339,6 +372,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ALTER`; `INSERT`+`ALTER`; `UPDATE`+`ALTER`; `DELETE`+`ALTER` then `COMMIT`; `INSERT`+`ALTER` then `ROLLBACK`, all
   checked after a reopen); the directory repro gave `1:0` and `3:30` before the fix and matches single file / SQLite
   after; `DdlInTransactionTests` 20/20 and `SavepointFollowupTests` 6/6 still green.
+- **A read that cannot decode a record fails the statement instead of returning a shorter or empty row set; a sort
+  that throws fails the statement instead of returning rows in insertion order (issue #981, outside review §1.5).**
+  On the directory layout the page-based scan (`Table.PageBasedScan.cs`) skipped an undecodable record and returned
+  what it had when the scan threw, the parallel scan skipped the same records, `Table.Scanning.cs`'s columnar scan
+  dropped them, and `Table.QueryHelpers.cs`'s `ApplyOrdering` answered a failed comparison with the rows unsorted; the
+  fixed-width codec (`FixedWidthCodec.DeserializeRow`) turned a truncated record into a row with the columns decoded
+  so far. A detected fault had become a wrong answer. Now a record that cannot be decoded throws
+  `InvalidDataException` naming the record/table, a failed sort throws `InvalidOperationException` naming the ORDER BY
+  column, and the sort comparer of `ApplyOrdering` has an internal test seam (`Table.OrderingComparerOverride`) plus
+  `Table.EngineForTests` / `Database.StorageProviderForTests` / `SingleFileDatabase.StorageProviderForTests` to inject
+  a corrupt record in a test. Pinned by `SwallowedScanFailureTests` — the four reference rows of the acceptance table:
+  `Scan_UndecodableRecord_FailsStatement` (a raw record inserted through the page-based engine: red on master — it
+  answered 4 rows, one of them empty), `Scan_UndecodableRecord_FailsStatement_SingleFile` (a flipped byte in the
+  table's `table:t:data` block: already refused by the block checksum, now pinned), `OrderBy_ComparisonFails_FailsStatement`
+  (red on master: returned the rows in insertion order), `Aggregate_UndecodableRow_FailsStatement` (red on master:
+  `SELECT SUM(n)` answered over the shortened row set). Canaries: `AggregateQueryTests` 84/84, FixedWidth / legacy
+  migration / StructRowQuery 97/97.
+- **The manual, the durability page, the promise ledger and the conformance table now say what the engine does for a
+  transaction (issue #982, outside review §4).** `docs/manual/database.md` claimed "Full ACID" and named
+  `RecoveryManager` as the crash-recovery suite; no code path of the engine constructs `RecoveryManager` (the class and
+  its tests remain, off the recovery path). The section now states what holds on both layouts — one write transaction at
+  a time (serializable by construction), the `batch.commit` log as the directory layout's single commit point (#930) and
+  the block registry for single-file, `ROLLBACK` restoring the rows **and the indexes** (#972) — and that an interrupted
+  transaction is undone by the storage layer's own undo log (directory) and the WAL of block writes (single-file).
+  `docs/server/DURABILITY.md` now says explicitly that an uncommitted transaction is not replayed on either layout.
+  `docs/quality/PROMISE_LEDGER.md` P-003 and P-009 move from `Proven` to `Partial`, name the newly pinning tests
+  (`DdlInTransactionTests`, `SavepointFollowupTests`, `TransactionReadYourWritesTests`,
+  `TransactionCrashAtomicityTests.ReplayCommitLog_FinishesTheCommitTheKillInterrupted`) and say what is not pinned yet
+  (`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction — the #974 follow-ups — and the multi-writer MVCC
+  layout). `CONFORMANCE.md` row E lists those open follow-ups and the pinning classes. `PromiseLedgerTests` 2/2 green.
 - **A comparison written without spaces (`WHERE n<20`) is evaluated on the directory layout (issue #1003).** The
   whitespace splitter kept `n<20` as one token, so the operator was invisible and the truth test read the whole token
   as a column name: `WHERE n<20` matched no row without an error (`n<20`, `t.n<20`, `n<20 AND id>0`, `n<20 OR id=3` all

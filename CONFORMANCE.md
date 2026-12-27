@@ -27,7 +27,7 @@ Status: `Supported` (implemented and pinned) · `Partial` (implemented subset, p
 | D11 | Schemas (CREATE/DROP SCHEMA, schema-qualified names) | Supported | AnsiPhase4iTests |
 | D12 | Sequence objects (CREATE/DROP SEQUENCE, NEXT VALUE FOR) | Supported | AnsiPhase4fTests |
 | D13 | INSERT DEFAULT VALUES and ON CONFLICT upserts | Supported | AnsiPhase4aTests, OnConflictUpsertTests |
-| E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests, DdlInTransactionTests |
+| E | Transaction statements through SQL (BEGIN/START TRANSACTION, COMMIT, ROLLBACK, SET TRANSACTION ISOLATION LEVEL) | Supported | AnsiPhase5Tests, DdlInTransactionTests, SavepointFollowupTests, TransactionReadYourWritesTests |
 | E2 | Savepoints (SAVEPOINT, RELEASE SAVEPOINT, ROLLBACK TO SAVEPOINT) | Supported | AnsiPhase5SavepointTests |
 
 ## Declared optional packages
@@ -58,3 +58,10 @@ D1, as in SQLite): a `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN
 by `ROLLBACK` and by `ROLLBACK TO SAVEPOINT` past it, and kept by `COMMIT`, the same way on both storage layouts (a
 dropped table leaves the catalogue at once and its data file is removed at the commit point). `DEFERRABLE INITIALLY
 DEFERRED` foreign keys are accepted and their checks run at statement time.
+
+Still open in row E (the follow-ups of issue #974 and the open findings of #969/#995/#974): `CREATE INDEX` / `DROP INDEX`
+and `CREATE VIEW` / `DROP VIEW` run inside a transaction are not in the DDL transaction log yet — a `ROLLBACK` leaves
+them in place — and the multi-writer MVCC layout's DDL path is not exercised by the DDL-in-transaction tests. The
+reported cases themselves (writes after `CREATE TABLE` in a transaction, `ROLLBACK TO SAVEPOINT` after a read, DDL
+undone by `ROLLBACK`) are fixed on master and pinned by `CreateTableInTransactionTests`, `SavepointFollowupTests` and
+`DdlInTransactionTests`; those three issues stay open until the reporter's confirmation run.

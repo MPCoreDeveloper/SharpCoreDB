@@ -119,9 +119,31 @@ public partial class SqlParser
         // ViewInfo.IsMaterialized documents exactly that.
         var view = new ViewDefinition(viewName, selectQuery, materialized, declaredColumns, withCheckOption);
 
+        ViewDefinition? previousView;
         lock (_viewLock)
         {
+            _views.TryGetValue(viewName, out previousView);
             _views[viewName] = view;
+        }
+
+        // Issue #974 follow-up (D1): a CREATE VIEW inside an open transaction joins it — ROLLBACK removes the view
+        // again (or puts back the one it replaced), as SQLite undoes it.
+        if (this.Database is { IsBatchUpdateActive: true } createViewTransaction)
+        {
+            DdlTransactionLog.For(createViewTransaction).Record(undo: () =>
+            {
+                lock (_viewLock)
+                {
+                    if (previousView is null)
+                    {
+                        _views.Remove(viewName);
+                    }
+                    else
+                    {
+                        _views[viewName] = previousView;
+                    }
+                }
+            });
         }
     }
 
@@ -139,17 +161,47 @@ public partial class SqlParser
         if (!TryReadDdlObjectName(sql, ["DROP", "VIEW"], ["IF", "EXISTS"], out var name, out bool ifExists))
             throw new ArgumentException("View name is required");
 
+        bool dropped;
+        ViewDefinition? removedView;
         lock (_viewLock)
         {
-            if (!_views.Remove(name))
-            {
-                if (!ifExists)
-                    throw new InvalidOperationException($"View '{name}' does not exist");
-                // IF EXISTS: silently skip if view doesn't exist
-            }
+            dropped = _views.Remove(name, out removedView);
         }
-        
+
+        if (!dropped)
+        {
+            if (!ifExists)
+                throw new InvalidOperationException($"View '{name}' does not exist");
+            // IF EXISTS: silently skip if view doesn't exist
+        }
+        else if (this.Database is { IsBatchUpdateActive: true } dropViewTransaction && removedView is not null)
+        {
+            // Issue #974 follow-up (D1): a DROP VIEW inside an open transaction joins it — ROLLBACK puts the view back.
+            var restore = removedView;
+            DdlTransactionLog.For(dropViewTransaction).Record(undo: () =>
+            {
+                lock (_viewLock)
+                {
+                    _views[name] = restore;
+                }
+            });
+        }
+
         wal?.Log(sql);
+    }
+
+    /// <summary>
+    /// Removes a view from the registry without running DDL (issue #974 follow-up, D1): the single-file layout's
+    /// undo of a <c>CREATE VIEW</c> goes through here, then rewrites its catalog block.
+    /// </summary>
+    /// <param name="name">The view's name.</param>
+    /// <returns><see langword="true"/> when the view was registered.</returns>
+    internal bool RemoveViewForUndo(string name)
+    {
+        lock (_viewLock)
+        {
+            return _views.Remove(name);
+        }
     }
 
     /// <summary>

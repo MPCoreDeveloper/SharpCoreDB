@@ -6,6 +6,7 @@ namespace SharpCoreDB.DataStructures;
 
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using SharpCoreDB.Diagnostics;
 
 /// <summary>
@@ -358,7 +359,11 @@ public static class FixedWidthCodec
         {
             if (layout.Offsets[i] + layout.SlotSizes[i] > data.Length)
             {
-                break; // truncated / corrupt record
+                // Issue #981: a truncated record fails the read. `break` returned a row holding only the columns
+                // decoded so far — an empty row for a record shorter than its first slot — so a corrupt record
+                // became a wrong row the statement answered with no error.
+                throw new InvalidDataException(
+                    $"Record is {data.Length} bytes but the fixed-width layout needs {layout.Offsets[i] + layout.SlotSizes[i]} bytes for column {i} ('{columns[i]}'). The statement fails instead of returning a partial row (issue #981).");
             }
 
             var slot = data.Slice(layout.Offsets[i], layout.SlotSizes[i]);
