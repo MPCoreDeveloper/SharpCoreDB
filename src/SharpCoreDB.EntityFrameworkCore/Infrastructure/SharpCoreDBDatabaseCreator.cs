@@ -232,6 +232,18 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         {
             yield return BuildHistoryTableSql(entityType);
         }
+
+        // Issue #946: the vector indexes declared with HasVectorIndex(d => d.Embedding, "HNSW").
+        if (entityType.FindAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAnnotation)?.Value is string[] vectorIndexes)
+        {
+            var tableName = entityType.GetTableName();
+            foreach (var spec in vectorIndexes)
+            {
+                var parts = spec.Split('|');
+                var column = entityType.FindProperty(parts[0])?.GetColumnName() ?? parts[0];
+                yield return $"CREATE VECTOR INDEX IX_{tableName}_{column} ON {tableName}({column}) USING {parts[1]}";
+            }
+        }
     }
 
     private string BuildHistoryTableSql(IEntityType entityType)
@@ -316,6 +328,10 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
 
         var clrType = property.ClrType;
         var underlyingType = Nullable.GetUnderlyingType(clrType) ?? clrType;
+        if (underlyingType == typeof(float[]))
+        {
+            return "VECTOR"; // issue #946: a float[] property is the engine's VECTOR column
+        }
 
         return underlyingType.Name switch
         {

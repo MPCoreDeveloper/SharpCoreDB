@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core provider: `float[]` maps to the engine's `VECTOR` column and `HasVectorIndex(p => p.Embedding, "HNSW")`
+  creates the HNSW index (issue #946, spec 014 FR-3, part 1).** `FloatArrayVectorTypeMapping` maps the CLR vector to
+  `VECTOR` with the engine's bracketed literal (`[0.5, 0.25]`), both `FormatSqlValue` paths write it and
+  `SharpCoreDBDatabaseCreator.GetColumnType` asks for `VECTOR`; values round-trip as `float[]` on both layouts.
+  `HasVectorIndex` records `property|algorithm` in the `SharpCoreDB:VectorIndex` annotation and `EnsureCreated`
+  emits `CREATE VECTOR INDEX IX_<table>_<column> ON <table>(<column>) USING <algorithm>` (FLAT, HNSW, DISKANN; an
+  unknown algorithm is refused by name), reported by `information_schema.indexes` as `index_type` HNSW.
+  `VectorProviderTests`: Total 5, Failed 0. Not yet: `EF.Functions.VectorDistance`, `VectorSearch(...).WithApproximate()`,
+  the vector column omitted from the default SELECT, the hybrid-search matrix row.
 - **EF Core provider: the migrations SQL generator covers the EF Core 11 operation set (issue #950, spec 014 FR-7).**
   `SharpCoreDBMigrationsSqlGenerator` now also translates `AddPrimaryKey`/`DropPrimaryKey`,
   `AddForeignKey`/`DropForeignKey`, `AddUniqueConstraint`/`DropUniqueConstraint`, `RenameColumn`,

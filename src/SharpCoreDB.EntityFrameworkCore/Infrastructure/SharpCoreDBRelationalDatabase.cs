@@ -177,6 +177,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
         null => "NULL",
         bool b => b ? "1" : "0",
         string s => $"'{s.Replace("'", "''")}'",
+        float[] vector => FloatArrayVectorTypeMapping.FormatVector(vector),
         DateTime dt => $"'{dt:O}'",
         Guid g => $"'{g}'",
         // Issue #924: the temporal types beside DateTime, written as the quoted ISO text their value converter reads

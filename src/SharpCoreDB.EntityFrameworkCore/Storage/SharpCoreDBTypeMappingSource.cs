@@ -42,7 +42,8 @@ public class SharpCoreDBTypeMappingSource : RelationalTypeMappingSource
         [typeof(ushort)] = new UShortTypeMapping("INTEGER"),
         [typeof(uint)] = new UIntTypeMapping("INTEGER"),
         [typeof(ulong)] = new ULongTypeMapping("LONG"),
-        [typeof(char)] = new CharTypeMapping("TEXT")
+        [typeof(char)] = new CharTypeMapping("TEXT"),
+            [typeof(float[])] = new FloatArrayVectorTypeMapping()
     };
 
     /// <summary>
@@ -77,6 +78,7 @@ public class SharpCoreDBTypeMappingSource : RelationalTypeMappingSource
                 "ULID" => new StringTypeMapping("ULID", System.Data.DbType.String),
                 "BLOB" => new ByteArrayTypeMapping("BLOB"),
                 "FLOAT" => new FloatTypeMapping("REAL"),
+                "VECTOR" => new FloatArrayVectorTypeMapping(),
                 _ => null
             };
         }
