@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core 11: the provider projects aliased select items correctly, so `Queryable.FullJoin` works (issue #944, spec
+  014 FR-1, epic #951).** `SharpCoreDBCommand.ExtractRequestedColumns` read a select item as its raw text — the alias
+  of `"a"."Name" AS "Author"` included — and the projection then found no column by that name, so every row came back
+  with **no columns at all** (EF shaped `null` for each member of a `FULL JOIN` projection; the engine's own answer for
+  the same statement was right, 3 rows with `Author`/`Post`). A select item now answers under its alias
+  (`SharpCoreDBCommand.TryGetSelectAlias`, skipping quoted text and call parentheses), which is the name the engine
+  prints and the reader reads. Pinned by `EfCore11CompatibilityTests` (new, 8 pins on directory and single-file: `MaxBy`/
+  `MinBy`, `List.Exists`, `Queryable.FullJoin`, `ChangeTracker.GetEntriesForState`, `RemoveDbContext`, the delegate-less
+  `AddPooledDbContextFactory`), which is the first slice of the EF Core 11 compatibility matrix in
+  `specs/014-efcore-11-features/contracts/efcore-11-matrix.md`. The same pins caught a second provider defect: `SharpCoreDBDatabaseProvider.FormatSqlValue` had no `byte[]` arm and wrote a blob as the text `System.Byte[]` (the engine refused it: "Invalid value 'System.Byte[]' for data type Blob"); it now writes the hex literal `X'â€¦'` and a `byte[]` column round-trips. `byte[].Any()` is still not translated by EF Core 11.0.1's relational translator (pinned as EF's refusal, the translator tracked under #948).
 - **SQL/JSON tier 0: `json_valid`, `json_type`, `json_extract`, `json_array_length`, `json_quote`, `json_error_position`
   and the `->` / `->>` operators (issue #953, spec 015 FR-1, epic #959).** The engine answered
   `no such function: json_extract`; the six scalar functions and both operators now work on `TEXT` — no new

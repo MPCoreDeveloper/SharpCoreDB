@@ -385,7 +385,7 @@ public class SharpCoreDBCommand : DbCommand
             {
                 var name = current.ToString().Trim();
                 if (!string.IsNullOrWhiteSpace(name))
-                    columns.Add(name.Trim('"', '[', ']', '`', ' '));
+                    columns.Add(SelectItemColumnName(name));
                 current.Clear();
             }
             else
@@ -396,9 +396,75 @@ public class SharpCoreDBCommand : DbCommand
 
         var last = current.ToString().Trim();
         if (!string.IsNullOrWhiteSpace(last))
-            columns.Add(last.Trim('"', '[', ']', '`', ' '));
+            columns.Add(SelectItemColumnName(last));
 
         return columns;
+    }
+
+    /// <summary>
+    /// The name a select item answers under: the alias when the item ends in <c>AS alias</c>, otherwise its own text
+    /// with the surrounding quotes stripped. The raw text of an aliased item (<c>"a"."Name" AS "Author"</c>) is no
+    /// column the engine ever returns — projected onto it the rows came back with no columns at all (issue #944:
+    /// EF Core 11's <c>Queryable.FullJoin</c> projects <c>"a"."Name" AS "Author"</c>).
+    /// </summary>
+    /// <param name="item">One select-list item.</param>
+    /// <returns>The column name to project on.</returns>
+    private static string SelectItemColumnName(string item) =>
+        TryGetSelectAlias(item, out var alias) ? alias : item.Trim('"', '[', ']', '`', ' ');
+
+    /// <summary>The alias of a select item, when it ends in <c>AS alias</c> at its own level, outside quotes and calls.</summary>
+    /// <param name="item">One select-list item.</param>
+    /// <param name="alias">The alias with its quotes stripped.</param>
+    /// <returns><see langword="true"/> when an alias was read.</returns>
+    private static bool TryGetSelectAlias(string item, out string alias)
+    {
+        alias = string.Empty;
+        int depth = 0;
+        char quote = '\0';
+        for (int i = 0; i < item.Length; i++)
+        {
+            char c = item[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    quote = '\0';
+                }
+
+                continue;
+            }
+
+            switch (c)
+            {
+                case '"' or '\'' or '`':
+                    quote = c;
+                    continue;
+                case '(':
+                    depth++;
+                    continue;
+                case ')':
+                    depth--;
+                    continue;
+            }
+
+            if (depth != 0 || c is not ('A' or 'a') || i + 3 >= item.Length ||
+                string.Compare(item, i, "AS", 0, 2, StringComparison.OrdinalIgnoreCase) != 0 ||
+                (i > 0 && IsWordChar(item[i - 1])) || IsWordChar(item[i + 2]))
+            {
+                continue;
+            }
+
+            var tail = item[(i + 2)..].Trim();
+            if (tail.Length == 0)
+            {
+                return false;
+            }
+
+            alias = tail.Trim('"', '[', ']', '`', ' ');
+            return alias.Length > 0;
+        }
+
+        return false;
     }
 
     /// <summary>
