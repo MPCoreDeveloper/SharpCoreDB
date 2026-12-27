@@ -5,6 +5,7 @@
 namespace SharpCoreDB.EntityFrameworkCore.Tests.Migrations;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
@@ -17,7 +18,10 @@ public class SharpCoreDBMigrationsSqlGeneratorTests
 
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {
-            optionsBuilder.UseSharpCoreDB("Data Source=ef_migrations_test.db;Password=TestPassword123");
+            optionsBuilder
+                .UseSharpCoreDB("Data Source=ef_migrations_test.db;Password=TestPassword123")
+                // A suite this size creates more than twenty internal service providers; the warning is EF's, not this test's.
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
         }
     }
 

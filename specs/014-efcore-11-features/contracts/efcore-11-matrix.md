@@ -25,14 +25,14 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 
 | EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
 |---|---|---|---|
-| Better SQL for to-one joins (`AsSplitQuery` join pruning, redundant `ORDER BY` key removed) | free | emitted SQL changes; engine handles the shapes | #944 |
-| GroupBy enhancements (compose after `First`/`Single`/`Last`; aggregates over reference navigations via a join) | free | window functions + joins exist in the engine | #944 |
-| Reuse of single-result subqueries (`ROW_NUMBER` + `LEFT JOIN`) | free | window functions exist | #944 |
-| New collection predicate translations (`List.Exists`, `byte[].Any()` -> `length(x) > 0`) | free + provider for the length function | engine has `OCTET_LENGTH`/`length`; pin the translation | #944, #948 |
+| Better SQL for to-one joins (`AsSplitQuery` join pruning, redundant `ORDER BY` key removed) | free (observed shape pinned) | EF Core 11.0.1 still joins a to-one `Include` under `AsSplitQuery` into the parent query (`INNER JOIN "Authors"`); pinned as the emitted shape by `EfCore11CompatibilityTests.ToOneInclude_WithSplitQuery_PinsTheSqlShapeEF1101Emits` so a later pruning lands noticed | #944 |
+| GroupBy enhancements (compose after `First`/`Single`/`Last`; aggregates over reference navigations via a join) | free | window functions + joins exist in the engine. `GroupBy(…).Select(g => g.OrderByDescending(…).First())` answers the top row per group on both layouts — pinned by `EfCore11CompatibilityTests.GroupBy_ThenFirstPerGroup_AnswersTheTopRowOfEveryGroup`; the reference-navigation aggregate half is still to pin | #944 |
+| Reuse of single-result subqueries (`ROW_NUMBER` + `LEFT JOIN`) | **blocked** (engine) | EF Core 11.0.1 does not rewrite `Authors.Select(a => ctx.Posts.Where(p => p.AuthorId == a.Id).OrderBy(p => p.Id).Select(p => p.Title).FirstOrDefault())` to a window; it emits a **correlated scalar subquery with `ORDER BY … LIMIT 1` in the select list** and the engine answers **NULL** for it (`SUB ROWS: ann:<null> | bob:<null>` for the probe seed) — the engine gap is recorded, the row is not free until that subquery shape is answered | #1024 (engine) |
+| New collection predicate translations (`List.Exists`, `byte[].Any()` -> `length(x) > 0`) | free for `List.Exists`; provider for `byte[].Any()` | `List.Exists` translates (`IN (…)`) and is pinned by `EfCore11CompatibilityTests.ListExists_TranslatesAndFilters`. `byte[].Any()` is **not translated** by EF Core 11.0.1's relational translator (the SQLite provider carries its own) — the pin `ByteArrays_RoundTrip_AndByteArrayAnyIsStillNotTranslated` records EF's refusal, and the translator is #948 work. The same pin covers the provider's blob write: `FormatSqlValue` had no `byte[]` arm and wrote `System.Byte[]`, refused by the engine as "Invalid value … for data type Blob"; it now writes `X'…'` and the bytes round-trip | #944, #948 |
 | More compact SQL for null handling (`NULLIF`, null-propagation simplification) | free | `NULLIF` exists (`SqlParser.DML.cs:8954`) | #944 |
-| Support for the new .NET 11 `FullJoin` operator (`FULL JOIN`) | free | engine has `FULL OUTER JOIN` (`JoinExecutor.cs:34/132`); default relational generator emits the join text - pin it | #944 |
+| Support for the new .NET 11 `FullJoin` operator (`FULL JOIN`) | free (was a provider defect) | engine has `FULL OUTER JOIN` (`JoinExecutor.cs:34/132`) and answers the EF SQL (`SELECT "a"."Name" AS "Author", "p"."Title" AS "Post" FROM "Authors" AS "a" FULL JOIN "Posts" AS "p" ON …`) correctly — but the provider's projection dropped every column of an **aliased** select item (`ExtractRequestedColumns` kept `"a"."Name" AS "Author"` as the column name), so EF shaped `null`. Fixed in #944 (`TryGetSelectAlias`); pinned by `EfCore11CompatibilityTests.FullJoin_EmitsAFullJoinAndKeepsBothSides` | #944 |
 | Stripping of no-op `CAST`s | free | EF post-processing; assert no `CAST` for an already-matching column | #944 |
-| `MaxBy` / `MinBy` | free | `ORDER BY … LIMIT 1` | #944 |
+| `MaxBy` / `MinBy` | free — pinned | EF 11 translates them to `ORDER BY … LIMIT @p` (the limit is parameterised, not the literal `1`); `EfCore11CompatibilityTests.MaxBy_And_MinBy_AnswerTheExtremeRow_ThroughOrderByLimitOne` | #944 |
 | `EF.Functions.JsonPathExists()` | **blocked** | needs `JSON_PATH_EXISTS`/JSON path SQL; engine SQL/JSON not supported | — |
 
 ### SQL Server provider features (mirrored or not)
@@ -88,9 +88,9 @@ retries on transient failures - all **n/a**.
 
 | EF 11 item | Status | Pin / issue |
 |---|---|---|
-| Getting tracked entries by state (`ChangeTracker.GetEntriesForState`) | free | #944 |
-| Removing DbContext registrations (`RemoveDbContext`) | free | #944 |
-| Pooled factory without a configuration delegate (`AddPooledDbContextFactory`) | free | #944 |
+| Getting tracked entries by state (`ChangeTracker.GetEntriesForState`) | free — pinned | EF 11's signature is bool-per-state (`GetEntriesForState(added: true)`), not an `EntityState`; `EfCore11CompatibilityTests.ChangeTracker_GetEntriesForState_ReportsTheTrackedEntries` | #944 |
+| Removing DbContext registrations (`RemoveDbContext`) | free — pinned | `EfCore11CompatibilityTests.RemoveDbContext_TakesTheContextAndItsOptionsOutOfTheCollection` | #944 |
+| Pooled factory without a configuration delegate (`AddPooledDbContextFactory`) | free — pinned | `EfCore11CompatibilityTests.ServiceCollection_AddPooledDbContextFactoryWithoutADelegate_ResolvesTheFactory` | #944 |
 
 ### Other improvements
 

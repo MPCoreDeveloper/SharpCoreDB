@@ -344,6 +344,10 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         null => "NULL",
         bool b => b ? "1" : "0",
         string s => $"'{s.Replace("'", "''")}'",
+        // Issue #944: a byte[] goes in as its hex blob literal (the engine reads X'…' beside base64 and 0x…). The
+        // fallback arm formatted it with ToString() — the text "System.Byte[]" — and the INSERT refused it with
+        // "Invalid value 'System.Byte[]' for data type Blob".
+        byte[] blob => $"X'{Convert.ToHexString(blob)}'",
         DateTime dt => $"'{dt:O}'",
         Guid g => $"'{g}'",
         // Issue #924: the temporal types beside DateTime, written as the quoted ISO text their value converter reads

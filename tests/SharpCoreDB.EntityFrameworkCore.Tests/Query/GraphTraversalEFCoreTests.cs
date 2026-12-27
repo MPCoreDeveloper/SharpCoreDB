@@ -4,6 +4,7 @@
 // </copyright>
 namespace SharpCoreDB.EntityFrameworkCore.Tests.Query;
 
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using SharpCoreDB.EntityFrameworkCore.Query;
 using SharpCoreDB.Interfaces;
@@ -43,7 +44,9 @@ public class GraphTraversalEFCoreTests
 
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {
-            optionsBuilder.UseSharpCoreDB("Data Source=test_traverse.db;Password=TestPassword123");
+            optionsBuilder
+                .UseSharpCoreDB("Data Source=test_traverse.db;Password=TestPassword123")
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
         }
     }
 
