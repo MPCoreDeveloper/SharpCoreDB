@@ -15,6 +15,7 @@ public class SharpCoreDBMethodCallTranslatorPlugin(ISqlExpressionFactory sqlExpr
     [
         new SharpCoreDBStringMethodCallTranslator(sqlExpressionFactory),
         new SharpCoreDBCollateTranslator(sqlExpressionFactory),
+        new SharpCoreDBVectorDistanceTranslator(sqlExpressionFactory),
         new GraphTraversalMethodCallTranslator(sqlExpressionFactory)
     ];
 

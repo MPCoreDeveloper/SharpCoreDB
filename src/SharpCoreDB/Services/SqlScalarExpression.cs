@@ -75,6 +75,12 @@ internal static class SqlScalarExpression
         // SQL/JSON tier 0 (issue #953): the json1 scalar functions the expression parser may call.
         "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
         "JSON", "JSON_OBJECT", "JSON_ARRAY", "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_PATCH",
+        // Vector distance (issue #1034): the scalar form of the three functions the vector index orders by, so a
+        // SELECT list, a WHERE or an ORDER BY may compute one over a VECTOR column and a bracketed vector literal.
+        // Without them the SELECT item `VEC_DISTANCE_COSINE(Embedding, [1, 0, 0]) AS d` did not parse as an
+        // expression, the projection fell back to the whole scanned row (no `d` column at all) and ORDER BY the
+        // distance sorted nothing.
+        "VEC_DISTANCE_COSINE", "VEC_DISTANCE_L2", "VEC_DISTANCE_DOT",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -1323,6 +1329,14 @@ internal static class SqlScalarExpression
                 return ReadNumber();
             }
 
+            // Issue #1034: a bracketed vector literal (`[1, 0, 0]`, the form a VECTOR column is written and read in)
+            // is one literal, not a bracketed identifier. Only a comma-separated list of numbers counts, so the
+            // quoted-identifier reading of `[name]` is untouched.
+            if (c == '[' && TryReadVectorLiteral(out var vectorLiteral))
+            {
+                return new Literal(vectorLiteral);
+            }
+
             if (c is '[' or '"' or '`')
             {
                 return ReadColumn();
@@ -1649,6 +1663,43 @@ internal static class SqlScalarExpression
 
             _pos = afterName;
             return name;
+        }
+
+        /// <summary>
+        /// Issue #1034: reads a bracketed vector literal — <c>[1, 0, 0]</c>, the text form of a VECTOR value — and
+        /// advances past it. Returns <see langword="false"/> (position untouched) for anything else, so
+        /// <c>[name]</c> is still the bracketed identifier it was: only a comma-separated list of numbers is a vector.
+        /// </summary>
+        /// <param name="vector">The parsed elements.</param>
+        /// <returns><see langword="true"/> when a vector literal was read.</returns>
+        private bool TryReadVectorLiteral(out float[]? vector)
+        {
+            vector = null;
+            int close = text.IndexOf(']', _pos + 1);
+            if (close < 0)
+            {
+                return false;
+            }
+
+            var content = text[(_pos + 1)..close];
+            if (!content.Contains(','))
+            {
+                return false;
+            }
+
+            var parts = content.Split(',');
+            var values = new float[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (!float.TryParse(parts[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]))
+                {
+                    return false;
+                }
+            }
+
+            _pos = close + 1;
+            vector = values;
+            return true;
         }
 
         private Column ReadColumn()
@@ -2356,8 +2407,82 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary>
+    /// Issue #1034: whether <paramref name="name"/> is one of the three vector distance functions the vector index
+    /// orders by (<c>vec_distance_cosine</c>, <c>vec_distance_l2</c>, <c>vec_distance_dot</c>).
+    /// </summary>
+    private static bool IsVectorDistanceFunction(string name) =>
+        name.Equals("VEC_DISTANCE_COSINE", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("VEC_DISTANCE_L2", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("VEC_DISTANCE_DOT", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Issue #1034: evaluates <c>vec_distance_cosine|l2|dot(a, b)</c> with the numbers the vector index orders by
+    /// (<c>SharpCoreDB.VectorSearch.DistanceMetrics</c>): cosine is <c>1 - cos</c> in [0, 2], l2 is the Euclidean
+    /// distance and dot is the negated dot product, so a smaller value is always the nearer row. Either operand may be
+    /// the <c>float[]</c> (or blob/text) a VECTOR column returns, or the bracketed literal of the statement.
+    /// </summary>
+    /// <param name="name">The function name, as written.</param>
+    /// <param name="a">The evaluated arguments.</param>
+    /// <returns>The distance as a real, or <c>null</c> (SQL NULL) when an operand is NULL.</returns>
+    private static object? VectorDistance(string name, object?[] a)
+    {
+        RequireArguments(name.ToLowerInvariant(), a, 2);
+        if (a[0] is null || a[1] is null)
+        {
+            return null;
+        }
+
+        if (!DataStructures.VectorBinaryCodec.TryToVector(a[0], out var left) ||
+            !DataStructures.VectorBinaryCodec.TryToVector(a[1], out var right))
+        {
+            throw new InvalidOperationException(
+                $"{name} requires two vectors: a VECTOR column or a bracketed vector literal like [0.5, 0.25].");
+        }
+
+        if (left.Length != right.Length)
+        {
+            throw new InvalidOperationException($"Vector dimensions must match: {left.Length} vs {right.Length}");
+        }
+
+        // The accumulator order matches DistanceMetrics, so the scan and the vector index report the same distance.
+        double dot = 0, leftSquared = 0, rightSquared = 0, squaredDifference = 0;
+        for (int i = 0; i < left.Length; i++)
+        {
+            dot += left[i] * right[i];
+            leftSquared += left[i] * left[i];
+            rightSquared += right[i] * right[i];
+            double difference = left[i] - right[i];
+            squaredDifference += difference * difference;
+        }
+
+        switch (name.ToUpperInvariant())
+        {
+            case "VEC_DISTANCE_COSINE":
+                {
+                    double denominator = Math.Sqrt(leftSquared) * Math.Sqrt(rightSquared);
+
+                    // A zero vector has no direction: as in DistanceMetrics it counts as orthogonal (distance 1).
+                    return denominator < double.Epsilon ? 1.0 : 1.0 - (dot / denominator);
+                }
+
+            case "VEC_DISTANCE_L2":
+                return Math.Sqrt(squaredDifference);
+            default:
+                // VEC_DISTANCE_DOT: SQLite's distance functions are smaller-is-nearer, so the dot product is negated.
+                return -dot;
+        }
+    }
+
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
+        // Issue #1034: the vector distance functions are scalar functions of the projection, WHERE and ORDER BY on
+        // the scan and AST paths, not only of the vector-index route that recognised them by name.
+        if (IsVectorDistanceFunction(name))
+        {
+            return VectorDistance(name, a);
+        }
+
         if (JsonSqlFunctions.IsJsonFunction(name))
         {
             return JsonSqlFunctions.Evaluate(name, a);

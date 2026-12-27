@@ -125,11 +125,12 @@ public sealed class SqlVectorQueryTests : IDisposable
 
         Assert.Equal(2, rows.Count);
 
-        // A top-k index holds the k nearest rows; the k farthest cannot be derived from it, so the
-        // query must keep its scan behaviour rather than receive a nearest-k answer labelled as DESC.
-        // The scan path neither projects nor computes the distance, which is what this asserts.
-        Assert.DoesNotContain("distance", rows[0].Keys);
-        Assert.Contains("embedding", rows[0].Keys);
+        // A top-k index holds the k nearest rows; the k farthest cannot be derived from it, so the query stays on the
+        // scan - and since issue #1034 the scan really projects the distance and orders by it.
+        Assert.Contains("distance", rows[0].Keys);
+        Assert.DoesNotContain("embedding", rows[0].Keys);
+        Assert.All(rows, row => Assert.Equal(1.0, Convert.ToDouble(row["distance"], CultureInfo.InvariantCulture), 3));
+        Assert.DoesNotContain(1L, rows.Select(row => Convert.ToInt64(row["id"], CultureInfo.InvariantCulture)));
     }
 
     [Fact]
@@ -146,8 +147,10 @@ public sealed class SqlVectorQueryTests : IDisposable
             "FROM docs WHERE id > 1 ORDER BY distance LIMIT 2");
 
         Assert.Equal(2, rows.Count);
-        Assert.DoesNotContain("distance", rows[0].Keys);
-        Assert.Contains("embedding", rows[0].Keys);
+        Assert.Contains("distance", rows[0].Keys);
+        Assert.DoesNotContain("embedding", rows[0].Keys);
+        Assert.Equal(3L, Convert.ToInt64(rows[0]["id"], CultureInfo.InvariantCulture));
+        Assert.All(rows, row => Assert.True(Convert.ToInt64(row["id"], CultureInfo.InvariantCulture) > 1));
     }
 
     [Fact]
@@ -168,7 +171,9 @@ public sealed class SqlVectorQueryTests : IDisposable
             db,
             $"SELECT id, vec_distance_cosine(embedding, {QueryVectorLiteral}) AS distance " +
             "FROM docs ORDER BY distance LIMIT 2");
-        Assert.DoesNotContain("distance", scanned[0].Keys);
+        Assert.Contains("distance", scanned[0].Keys);
+        Assert.DoesNotContain("embedding", scanned[0].Keys);
+        Assert.Equal(1L, Convert.ToInt64(scanned[0]["id"], CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -182,7 +187,10 @@ public sealed class SqlVectorQueryTests : IDisposable
             "FROM docs ORDER BY distance LIMIT 2");
 
         Assert.Equal(2, rows.Count);
-        Assert.DoesNotContain("distance", rows[0].Keys);
+        Assert.Contains("distance", rows[0].Keys);
+        Assert.DoesNotContain("embedding", rows[0].Keys);
+        Assert.Equal(1L, Convert.ToInt64(rows[0]["id"], CultureInfo.InvariantCulture));
+        Assert.Equal(3L, Convert.ToInt64(rows[1]["id"], CultureInfo.InvariantCulture));
     }
 
     /// <summary>

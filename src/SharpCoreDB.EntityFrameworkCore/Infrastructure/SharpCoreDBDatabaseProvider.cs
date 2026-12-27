@@ -344,6 +344,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         null => "NULL",
         bool b => b ? "1" : "0",
         string s => $"'{s.Replace("'", "''")}'",
+        float[] vector => FloatArrayVectorTypeMapping.FormatVector(vector),
         // Issue #944: a byte[] goes in as its hex blob literal (the engine reads X'…' beside base64 and 0x…). The
         // fallback arm formatted it with ToString() — the text "System.Byte[]" — and the INSERT refused it with
         // "Invalid value 'System.Byte[]' for data type Blob".

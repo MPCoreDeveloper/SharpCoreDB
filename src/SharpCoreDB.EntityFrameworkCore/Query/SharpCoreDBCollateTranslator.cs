@@ -105,6 +105,25 @@ public static class SharpCoreDBDbFunctionsExtensions
     }
 
     /// <summary>
+    /// Issue #946: the distance between two vectors, translated by <see cref="SharpCoreDBVectorDistanceTranslator"/> to
+    /// the engine's <c>VEC_DISTANCE_COSINE</c>, <c>VEC_DISTANCE_L2</c> or <c>VEC_DISTANCE_DOT</c>.
+    /// </summary>
+    /// <param name="functions">The DbFunctions instance.</param>
+    /// <param name="metric">The distance metric: <c>cosine</c>, <c>l2</c> or <c>dot</c>.</param>
+    /// <param name="left">The first vector.</param>
+    /// <param name="right">The second vector.</param>
+    /// <returns>The distance; smaller is closer for cosine and l2.</returns>
+    public static double VectorDistance(
+        this DbFunctions functions,
+        string metric,
+        float[] left,
+        float[] right)
+    {
+        throw new InvalidOperationException(
+            $"{nameof(VectorDistance)} is a database function and can only be used in LINQ to Entities queries.");
+    }
+
+    /// <summary>
     /// Translates to GRAPH_TRAVERSE(startNodeId, relationshipColumn, maxDepth, strategy).
     /// </summary>
     /// <param name="startNodeId">Starting node ID.</param>
