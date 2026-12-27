@@ -8373,7 +8373,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     private static readonly Regex AggregateCallTextRegex = new(
-        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|LISTAGG)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
+        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|LISTAGG|JSON_GROUP_ARRAY)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
@@ -8515,6 +8515,19 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <returns>The aggregate value.</returns>
     private object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
     {
+        // json_group_object(name, value) is the only two-column aggregate: it needs both column references per row.
+        if (column.AggregateFunction == "JSON_GROUP_OBJECT" && !string.IsNullOrEmpty(column.AggregateSecondColumn))
+        {
+            var nameReference = new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
+            var valueReference = new ColumnReferenceNode
+            {
+                TableAlias = column.AggregateSecondTableAlias,
+                ColumnName = column.AggregateSecondColumn,
+            };
+            return JsonSqlFunctions.JsonGroupObject(
+                group.Select(row => (GetValue(row, nameReference), GetValue(row, valueReference))));
+        }
+
         var rows = group;
         if (column.AggregateFilter is { } filter)
         {
@@ -8540,20 +8553,44 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateAggregateCall(FunctionCallNode func, List<Dictionary<string, object>> group)
     {
+        // json_group_object takes two arguments (name, value), so it cannot go through the single-valueOf overload.
+        if (func.Arguments.Count == 2 &&
+            string.Equals(func.FunctionName, "JSON_GROUP_OBJECT", StringComparison.OrdinalIgnoreCase))
+        {
+            var keyArgument = func.Arguments[0];
+            var valueArgument = func.Arguments[1];
+            return JsonSqlFunctions.JsonGroupObject(
+                group.Select(row => (EvaluateJsonAggregateArgument(keyArgument, row), EvaluateJsonAggregateArgument(valueArgument, row))));
+        }
+
+        bool jsonAggregate = func.FunctionName.StartsWith("JSON_GROUP_", StringComparison.OrdinalIgnoreCase);
         var argument = func.Arguments.Count > 0 ? func.Arguments[0] : null;
         return EvaluateAggregate(
             func.FunctionName,
-            argument is null or ColumnReferenceNode { ColumnName: "*" } ? null : row => EvaluateExpression(argument, row),
+            argument is null or ColumnReferenceNode { ColumnName: "*" } ? null
+                : row => jsonAggregate ? EvaluateJsonAggregateArgument(argument, row) : EvaluateExpression(argument, row),
             func.IsDistinct,
             func.Arguments.Count > 1 && func.Arguments[1] is LiteralNode { Value: string separator } ? separator : null,
             group);
     }
 
+    /// <summary>
+    /// Evaluates one argument of a JSON aggregate: a <c>json(...)</c> or <c>json_object(...)</c> call keeps its JSON
+    /// wrapper (the generic expression path unwraps it to plain text), so <c>json_group_array(json(x))</c> emits the
+    /// wrapped value verbatim, as SQLite does.
+    /// </summary>
+    /// <param name="argument">The aggregate's argument expression.</param>
+    /// <param name="row">The row being read.</param>
+    /// <returns>The argument's value, a <see cref="JsonText"/> for a JSON wrapper.</returns>
+    private object? EvaluateJsonAggregateArgument(ExpressionNode argument, Dictionary<string, object> row) =>
+        argument is FunctionCallNode func ? EvaluateFunctionCallInRow(func, row) : EvaluateExpression(argument, row);
+
     /// <summary>True when <paramref name="func"/> is an aggregate: one of SQLite's, MIN and MAX with one argument.</summary>
     private static bool IsAggregateCall(FunctionCallNode func) =>
         func.FunctionName.ToUpperInvariant() switch
         {
-            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" => true,
+            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" or
+                "JSON_GROUP_ARRAY" or "JSON_GROUP_OBJECT" => true,
             "MIN" or "MAX" => func.Arguments.Count == 1,
             _ => false,
         };
@@ -8577,10 +8614,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 : throw new NotSupportedException($"{functionName}(*) is not an aggregate.");
         }
 
-        var values = group
-            .Select(valueOf)
-            .Where(static value => value is not null and not DBNull)
-            .ToList();
+        // json_group_array keeps the NULLs: SQLite emits a NULL row as JSON null inside the array, while every other
+        // aggregate here skips them.
+        var rows = group.Select(valueOf).ToList();
+        var values = rows.Where(static value => value is not null and not DBNull).ToList();
 
         // COUNT(DISTINCT b.aid) counted every row: the DISTINCT was read and dropped.
         if (distinct)
@@ -8598,6 +8635,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             case "COUNT":
                 return (long)values.Count;
+            case "JSON_GROUP_ARRAY":
+                // SQLite's json_group_array over the group's values in row order; a NULL row is JSON null, so this
+                // reads the unfiltered rows (DISTINCT keeps the non-NULL dedupe every other aggregate uses).
+                return JsonSqlFunctions.JsonGroupArray(distinct ? values : rows);
             case "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG":
                 // SQLite answers NULL when a group holds no non-NULL value (CastleSoft's PR #694 pinned it); joining an
                 // empty list returned the empty string instead.

@@ -798,7 +798,7 @@ public partial class EnhancedSqlParser
             // Check for aggregate function
             var funcMatch = Regex.Match(
                 _sql.Substring(_position),
-                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|LISTAGG|TOTAL)\s*\(",
+                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|LISTAGG|JSON_GROUP_ARRAY|JSON_GROUP_OBJECT|TOTAL)\s*\(",
                 RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
             if (funcMatch.Success)
@@ -838,25 +838,48 @@ public partial class EnhancedSqlParser
 
                 if (MatchToken(","))
                 {
-                    // The second argument is a number for the percentile / bucket aggregates and a string for the
-                    // string aggregates: `group_concat(label, ', ')` (issue #685 row 5) used to be reported as a parse
-                    // error, so the whole statement was refused once parsing became strict.
-                    var literal = ParseLiteral();
-                    if (literal?.Value is string separator)
+                    if (column.AggregateFunction == "JSON_GROUP_OBJECT")
                     {
-                        column.AggregateSeparator = separator;
-                    }
-                    else if (literal?.Value is double doubleValue)
-                    {
-                        column.AggregateArgument = doubleValue;
-                    }
-                    else if (literal?.Value is int intValue)
-                    {
-                        column.AggregateArgument = intValue;
+                        // json_group_object(name, value) takes a second column reference where the other aggregates
+                        // take a literal separator or percentile.
+                        var valueAlias = ConsumeIdentifier();
+                        if (valueAlias != null && MatchToken("."))
+                        {
+                            column.AggregateSecondTableAlias = valueAlias;
+                            column.AggregateSecondColumn = ConsumeIdentifier();
+                        }
+                        else
+                        {
+                            column.AggregateSecondColumn = valueAlias;
+                        }
+
+                        if (string.IsNullOrEmpty(column.AggregateSecondColumn))
+                        {
+                            RecordError("Expected a column argument for the aggregate function");
+                        }
                     }
                     else
                     {
-                        RecordError("Expected a literal argument for the aggregate function");
+                        // The second argument is a number for the percentile / bucket aggregates and a string for the
+                        // string aggregates: `group_concat(label, ', ')` (issue #685 row 5) used to be reported as a
+                        // parse error, so the whole statement was refused once parsing became strict.
+                        var literal = ParseLiteral();
+                        if (literal?.Value is string separator)
+                        {
+                            column.AggregateSeparator = separator;
+                        }
+                        else if (literal?.Value is double doubleValue)
+                        {
+                            column.AggregateArgument = doubleValue;
+                        }
+                        else if (literal?.Value is int intValue)
+                        {
+                            column.AggregateArgument = intValue;
+                        }
+                        else
+                        {
+                            RecordError("Expected a literal argument for the aggregate function");
+                        }
                     }
                 }
 
@@ -1032,7 +1055,7 @@ public partial class EnhancedSqlParser
         TimeSpan.FromSeconds(1));
 
     private static readonly Regex AggregateCallHead = new(
-        @"^\s*(?:COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(",
+        @"^\s*(?:COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|JSON_GROUP_ARRAY|JSON_GROUP_OBJECT)\s*\(",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
