@@ -85,6 +85,68 @@ public sealed class SingleFileWriteQueueFlushTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Issue #993 (the coverage-run failure of this class): the same tail window, with the write-behind worker holding
+    /// a dequeued batch of its own — the queue reads empty and the registry is not dirty yet, while that batch is on
+    /// its way to disk. Decided without the write-batch lock, the flush answered "nothing pending" in that window,
+    /// cleared the pending flag and returned with the tail write off the registry snapshot on disk. The seams park the
+    /// flush at its pending decision and the worker between dequeue and commit, so the order is fixed.
+    /// </summary>
+    [Fact]
+    public async Task AWriteQueuedWhileTheWorkerHoldsADequeuedBatch_IsNotLostByTheFlushThatReturns()
+    {
+        var path = Path.Combine(_root, "tail-worker.scdb");
+        var late = Encoding.UTF8.GetBytes("late-value");
+
+        using (var provider = SingleFileStorageProvider.Open(path, Options))
+        {
+            await provider.WriteBlockAsync("seed", Encoding.UTF8.GetBytes("seed-value"));
+
+            var inTail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseTail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            provider.FlushTailForTesting = async () =>
+            {
+                inTail.TrySetResult(true);
+                await releaseTail.Task;
+            };
+
+            var flush = provider.FlushAsync();
+
+            // The flush has drained its queue, the header is written and it is parked before its pending decision.
+            _ = await inTail.Task;
+
+            using var parked = new ManualResetEventSlim(false);
+            using var proceed = new ManualResetEventSlim(false);
+            provider.WriteBatchDequeuedForTesting = () =>
+            {
+                parked.Set();
+                proceed.Wait(TimeSpan.FromSeconds(30));
+            };
+
+            await provider.WriteBlockAsync("late", late);
+            Assert.True(parked.Wait(TimeSpan.FromSeconds(10)), "the write worker did not dequeue the tail write");
+
+            // The flush decides "anything left?" now — with the worker holding the dequeued, uncommitted batch.
+            releaseTail.TrySetResult(true);
+            await Task.Delay(TimeSpan.FromMilliseconds(400));
+            proceed.Set();
+            await flush;
+            provider.WriteBatchDequeuedForTesting = null;
+            provider.FlushTailForTesting = null;
+
+            using var snapshot = new BlockRegistry(provider);
+            snapshot.Reload(provider.RootRegistryOffset, provider.RootRegistryLength);
+            Assert.True(
+                snapshot.TryGetBlock("late", out _),
+                "the write queued in the flush's tail was not persisted by the flush that returned (issue #993)");
+        }
+
+        using (var reopened = SingleFileStorageProvider.Open(path, Options))
+        {
+            Assert.Equal(late, await reopened.ReadBlockAsync("late"));
+        }
+    }
+
     [Fact]
     public async Task FlushesRacingConcurrentWrites_LeaveNoQueuedWriteBehind()
     {
