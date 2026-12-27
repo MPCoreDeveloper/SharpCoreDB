@@ -160,78 +160,131 @@ public sealed class VectorIndexManager : IDisposable
 
         lock (_buildLock)
         {
-            // Dispose old index if replacing
-            if (_indexes.TryRemove(key, out var oldIndex))
-            {
-                oldIndex.Dispose();
-            }
-
-            _manifests.TryRemove(key, out _);
-
-            // Read all rows to determine dimensions and populate index
-            var rows = table.Select();
-            int dimensions = DetectDimensions(rows, columnName);
-
-            var index = CreateIndex(indexType, dimensions, config, diskAnn);
-
-            // Add all existing vectors with sequential IDs
-            long id = 0;
-            foreach (var row in rows)
-            {
-                if (row.TryGetValue(columnName, out var val) && val is not null)
-                {
-                    var vec = CoerceToFloatArray(val);
-                    if (vec.Length == dimensions)
-                    {
-                        index.Add(id, vec);
-                    }
-                }
-
-                id++;
-            }
-
-            _indexes[key] = index;
-
-            if (_options.UseContentVerifiedArtifacts)
-            {
-                // The flag is not decoration: a build under it must produce a canonical manifest and
-                // verify it before the index is published. A failure is a failed build, not a warning.
-                if (index is not IVerifiableIndex verifiable)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw new NotSupportedException(
-                        $"Vector index type {indexType} does not support content-verified artifacts");
-                }
-
-                ArtifactManifest manifest = verifiable.Manifest;
-                BuildResult verification = verifiable.Verify(manifest);
-                if (verification is not BuildResult.Success)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw ArtifactException.Integrity(
-                        $"Index {key} failed content verification after build: {verification}");
-                }
-
-                // Also check the bytes a caller would store, not only the in-memory object: the open
-                // path verifies the FETCHED bytes, so that is the document this build must produce.
-                try
-                {
-                    ArtifactVerifier.VerifyManifestBytes(verifiable.SerializeManifest(), manifest.ArtifactId);
-                }
-                catch (ArtifactException)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw;
-                }
-
-                _manifests[key] = manifest;
-            }
-
-            return index;
+            return BuildIndexLocked(key, table, columnName, indexType, config, diskAnn);
         }
+    }
+
+    /// <summary>
+    /// Builds the index under <see cref="_buildLock"/>: replace the old one, read the rows, populate and publish.
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="table">The table containing vector data.</param>
+    /// <param name="columnName">The VECTOR column.</param>
+    /// <param name="indexType">The index type to build.</param>
+    /// <param name="config">Optional HNSW config.</param>
+    /// <param name="diskAnn">Optional DiskANN parameters (issue #960).</param>
+    /// <returns>The built index.</returns>
+    private IVectorIndex BuildIndexLocked(
+        string key,
+        ITable table,
+        string columnName,
+        VectorIndexType indexType,
+        HnswConfig? config,
+        DiskAnnConfig? diskAnn)
+    {
+        // Dispose old index if replacing
+        if (_indexes.TryRemove(key, out var oldIndex))
+        {
+            oldIndex.Dispose();
+        }
+
+        _manifests.TryRemove(key, out _);
+
+        // Read all rows to determine dimensions and populate index
+        var rows = table.Select();
+        int dimensions = DetectDimensions(rows, columnName);
+
+        var index = CreateIndex(indexType, dimensions, config, diskAnn);
+        Populate(index, rows, columnName, dimensions);
+        _indexes[key] = index;
+        PublishVerifiedManifest(key, index, indexType);
+
+        return index;
+    }
+
+    /// <summary>
+    /// Adds every vector of <paramref name="rows"/> whose length matches the index's dimensionality, with the row's
+    /// position as its index id.
+    /// </summary>
+    /// <param name="index">The index to fill.</param>
+    /// <param name="rows">The rows, in table order.</param>
+    /// <param name="columnName">The VECTOR column.</param>
+    /// <param name="dimensions">The dimensionality the index was built for.</param>
+    private static void Populate(
+        IVectorIndex index,
+        List<Dictionary<string, object>> rows,
+        string columnName,
+        int dimensions)
+    {
+        long id = 0;
+        foreach (var row in rows)
+        {
+            if (row.TryGetValue(columnName, out var val) && val is not null)
+            {
+                var vec = CoerceToFloatArray(val);
+                if (vec.Length == dimensions)
+                {
+                    index.Add(id, vec);
+                }
+            }
+
+            id++;
+        }
+    }
+
+    /// <summary>
+    /// Verifies and retains the canonical manifest when <see cref="VectorSearchOptions.UseContentVerifiedArtifacts"/> is
+    /// on: the flag is not decoration — a build under it must produce a manifest and verify it before the index is
+    /// published, and a failure is a failed build, not a warning.
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The just-built index.</param>
+    /// <param name="indexType">The index type that was built.</param>
+    private void PublishVerifiedManifest(string key, IVectorIndex index, VectorIndexType indexType)
+    {
+        if (!_options.UseContentVerifiedArtifacts)
+        {
+            return;
+        }
+
+        if (index is not IVerifiableIndex verifiable)
+        {
+            DiscardFailedBuild(key, index);
+            throw new NotSupportedException(
+                $"Vector index type {indexType} does not support content-verified artifacts");
+        }
+
+        ArtifactManifest manifest = verifiable.Manifest;
+        BuildResult verification = verifiable.Verify(manifest);
+        if (verification is not BuildResult.Success)
+        {
+            DiscardFailedBuild(key, index);
+            throw ArtifactException.Integrity(
+                $"Index {key} failed content verification after build: {verification}");
+        }
+
+        // Also check the bytes a caller would store, not only the in-memory object: the open
+        // path verifies the FETCHED bytes, so that is the document this build must produce.
+        try
+        {
+            ArtifactVerifier.VerifyManifestBytes(verifiable.SerializeManifest(), manifest.ArtifactId);
+        }
+        catch (ArtifactException)
+        {
+            DiscardFailedBuild(key, index);
+            throw;
+        }
+
+        _manifests[key] = manifest;
+    }
+
+    /// <summary>Removes and disposes an index whose build failed verification, so nothing half-built is left behind.</summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The index to discard.</param>
+    private void DiscardFailedBuild(string key, IVectorIndex index)
+    {
+        index.Dispose();
+        _indexes.TryRemove(key, out _);
     }
 
     /// <summary>

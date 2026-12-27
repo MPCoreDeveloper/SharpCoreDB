@@ -8,6 +8,7 @@ namespace SharpCoreDB.Services;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 /// <summary>
 /// The one definition of the <c>USING DISKANN ( key = value, … )</c> parameter list (issue #960): the canonical key
@@ -263,12 +264,9 @@ public static class DiskAnnParameters
             }
         }
 
-        foreach (var pair in parameters)
+        foreach (var pair in parameters.Where(pair => Array.IndexOf(CanonicalKeys, pair.Key.ToLowerInvariant()) < 0))
         {
-            if (Array.IndexOf(CanonicalKeys, pair.Key.ToLowerInvariant()) < 0)
-            {
-                ordered.Add($"{pair.Key.ToLowerInvariant()} = {pair.Value}");
-            }
+            ordered.Add($"{pair.Key.ToLowerInvariant()} = {pair.Value}");
         }
 
         return ordered.Count == 0 ? string.Empty : $" ({string.Join(", ", ordered)})";
@@ -363,13 +361,10 @@ public static class DiskAnnParameters
             return true;
         }
 
-        foreach (var pair in parameters)
+        foreach (var pair in parameters.Where(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)))
         {
-            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
-            {
-                value = pair.Value;
-                return true;
-            }
+            value = pair.Value;
+            return true;
         }
 
         return false;
