@@ -23,7 +23,7 @@ using System.Text.Json;
 /// lexemes kept, and the escapes SQLite emits.
 /// </para>
 /// </summary>
-internal static class JsonSqlFunctions
+internal static partial class JsonSqlFunctions
 {
     /// <summary>SQLite's message for input that is not well-formed JSON (pinned by the oracle corpus).</summary>
     internal const string MalformedJson = "malformed JSON";
@@ -32,7 +32,7 @@ internal static class JsonSqlFunctions
     /// <param name="upperName">The upper-case function name.</param>
     /// <returns><see langword="true"/> for the six tier-0 JSON functions.</returns>
     internal static bool IsJsonFunction(string upperName) => upperName is
-        "JSON_VALID" or "JSON_TYPE" or "JSON_EXTRACT" or "JSON_ARRAY_LENGTH" or "JSON_QUOTE" or "JSON_ERROR_POSITION";
+        "JSON_VALID" or "JSON_TYPE" or "JSON_EXTRACT" or "JSON_ARRAY_LENGTH" or "JSON_QUOTE" or "JSON_ERROR_POSITION" || IsJsonWriterFunction(upperName);
 
     /// <summary>Evaluates one of the tier-0 JSON SQL functions.</summary>
     /// <param name="upperName">The upper-case function name.</param>
@@ -46,6 +46,7 @@ internal static class JsonSqlFunctions
         "JSON_ARRAY_LENGTH" => JsonArrayLength(arguments),
         "JSON_QUOTE" => JsonQuote(arguments),
         "JSON_ERROR_POSITION" => JsonErrorPosition(arguments),
+        _ when IsJsonWriterFunction(upperName) => EvaluateWriter(upperName, arguments),
         _ => throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a JSON SQL function"),
     };
 
@@ -332,7 +333,7 @@ internal static class JsonSqlFunctions
 
     /// <summary>One selected element of a parsed document.</summary>
     /// <param name="Element">The element.</param>
-    private readonly record struct JsonSelection(JsonElement Element)
+    internal readonly record struct JsonSelection(JsonElement Element)
     {
         /// <summary>Wraps an element.</summary>
         /// <param name="element">The element.</param>
@@ -340,7 +341,7 @@ internal static class JsonSqlFunctions
         internal static JsonSelection Of(JsonElement element) => new(element);
     }
 
-    private enum PathStepKind
+    internal enum PathStepKind
     {
         Member,
         Index,
@@ -349,7 +350,7 @@ internal static class JsonSqlFunctions
         Wildcard,
     }
 
-    private readonly record struct PathStep(PathStepKind Kind, string Name, long Index);
+    internal readonly record struct PathStep(PathStepKind Kind, string Name, long Index);
 
     /// <summary>The first element a path selects, or <see langword="null"/> when it selects nothing.</summary>
     /// <param name="root">The document root.</param>
@@ -365,7 +366,7 @@ internal static class JsonSqlFunctions
     /// <param name="root">The document root.</param>
     /// <param name="path">The JSON path.</param>
     /// <returns>The selected elements.</returns>
-    private static List<JsonSelection> Select(JsonElement root, string path)
+    internal static List<JsonSelection> Select(JsonElement root, string path)
     {
         var steps = ParsePath(path);
         var current = new List<JsonSelection> { JsonSelection.Of(root) };
@@ -442,7 +443,7 @@ internal static class JsonSqlFunctions
     /// <param name="path">The path text.</param>
     /// <returns>The steps.</returns>
     /// <exception cref="InvalidOperationException">The path is not a JSON path (SQLite's <c>JSON path error near …</c>).</exception>
-    private static List<PathStep> ParsePath(string path)
+    internal static List<PathStep> ParsePath(string path)
     {
         var steps = new List<PathStep>();
         if (path.Length == 0 || path[0] != '$')
@@ -574,12 +575,12 @@ internal static class JsonSqlFunctions
     /// <summary>SQLite's refusal for a path it cannot read.</summary>
     /// <param name="near">The text at which the parse stopped.</param>
     /// <returns>The exception.</returns>
-    private static InvalidOperationException PathError(string near) => new($"JSON path error near '{near}'");
+    internal static InvalidOperationException PathError(string near) => new($"JSON path error near '{near}'");
 
     /// <summary>The compact JSON text of an element, the way SQLite prints it: no whitespace, source number lexemes kept.</summary>
     /// <param name="element">The element.</param>
     /// <returns>The JSON text.</returns>
-    private static string SerializeElement(JsonElement element)
+    internal static string SerializeElement(JsonElement element)
     {
         var builder = new StringBuilder();
         WriteElement(builder, element);
@@ -649,7 +650,7 @@ internal static class JsonSqlFunctions
     /// <summary>A JSON string literal with SQLite's escapes: <c>"</c>, <c>\</c> and the short control escapes; other controls as <c>\u00XX</c>.</summary>
     /// <param name="text">The text to quote.</param>
     /// <returns>The quoted JSON string.</returns>
-    private static string Quote(string text)
+    internal static string Quote(string text)
     {
         var builder = new StringBuilder(text.Length + 2);
         builder.Append('"');
@@ -716,13 +717,13 @@ internal static class JsonSqlFunctions
     /// <summary>Whether a JSON number literal has no fraction and no exponent — SQLite calls that an integer.</summary>
     /// <param name="raw">The literal as written.</param>
     /// <returns><see langword="true"/> for an integer literal.</returns>
-    private static bool IsIntegerLexeme(string raw) => raw.IndexOfAny(['.', 'e', 'E']) < 0;
+    internal static bool IsIntegerLexeme(string raw) => raw.IndexOfAny(['.', 'e', 'E']) < 0;
 
     /// <summary>Parses a JSON argument, or throws SQLite's <c>malformed JSON</c>.</summary>
     /// <param name="value">The argument.</param>
     /// <returns>The parsed document.</returns>
     /// <exception cref="InvalidOperationException">The text is not well-formed JSON.</exception>
-    private static JsonDocument ParseDocument(object? value)
+    internal static JsonDocument ParseDocument(object? value)
     {
         try
         {
@@ -753,7 +754,7 @@ internal static class JsonSqlFunctions
     /// <summary>One argument as text, the way SQLite reads it.</summary>
     /// <param name="value">The argument.</param>
     /// <returns>The text.</returns>
-    private static string Text(object? value) =>
+    internal static string Text(object? value) =>
         value is null ? string.Empty : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
 
     /// <summary>One argument as an integer (the json_valid flags).</summary>
@@ -768,7 +769,7 @@ internal static class JsonSqlFunctions
     /// <param name="minimum">The smallest accepted count.</param>
     /// <param name="maximum">The largest accepted count, or -1 for no upper bound.</param>
     /// <exception cref="InvalidOperationException">The count is outside the range.</exception>
-    private static void RequireCount(string function, IReadOnlyList<object?> arguments, int minimum, int maximum = -1)
+    internal static void RequireCount(string function, IReadOnlyList<object?> arguments, int minimum, int maximum = -1)
     {
         if (arguments.Count < minimum || (maximum >= 0 && arguments.Count > maximum))
         {

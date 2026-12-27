@@ -1,0 +1,167 @@
+[
+  {
+    "name": "json_object_pairs_and_types",
+    "setup": [],
+    "query": "SELECT json_object('a', 1, 'b', 'x', 'c', NULL, 'd', 1.5)"
+  },
+  {
+    "name": "json_object_empty_is_an_empty_object",
+    "setup": [],
+    "query": "SELECT json_object()"
+  },
+  {
+    "name": "json_object_duplicate_key_last_wins",
+    "setup": [],
+    "query": "SELECT json_object('a', 1, 'a', 2)"
+  },
+  {
+    "name": "json_object_odd_argument_count_raises",
+    "setup": [],
+    "query": "SELECT json_object('a')"
+  },
+  {
+    "name": "json_object_takes_a_json_array_verbatim",
+    "setup": [],
+    "query": "SELECT json_object('a', json_array(2, 3))"
+  },
+  {
+    "name": "json_object_takes_a_json_wrapper_verbatim",
+    "setup": [],
+    "query": "SELECT json_object('a', json('{}'))"
+  },
+  {
+    "name": "json_array_types_and_null",
+    "setup": [],
+    "query": "SELECT json_array(1, 'a', NULL, 1.5, 1)"
+  },
+  {
+    "name": "json_array_empty",
+    "setup": [],
+    "query": "SELECT json_array()"
+  },
+  {
+    "name": "json_array_takes_wrappers_verbatim",
+    "setup": [],
+    "query": "SELECT json_array(json('{\"x\":1}'), json('[1]'))"
+  },
+  {
+    "name": "json_wrapper_minifies",
+    "setup": [],
+    "query": "SELECT json('{ \"a\" : 1 }')"
+  },
+  {
+    "name": "json_wrapper_malformed_raises",
+    "setup": [],
+    "query": "SELECT json('{')"
+  },
+  {
+    "name": "json_set_replaces_an_existing_key",
+    "setup": [],
+    "query": "SELECT json_set('{\"a\":1}', '$.a', 2)"
+  },
+  {
+    "name": "json_set_adds_a_missing_key",
+    "setup": [],
+    "query": "SELECT json_set('{\"a\":1}', '$.b', 2)"
+  },
+  {
+    "name": "json_set_with_a_json_wrapper_value",
+    "setup": [],
+    "query": "SELECT json_set('{\"a\":1}', '$.a', json('{\"b\":2}'))"
+  },
+  {
+    "name": "json_set_null_value_is_json_null",
+    "setup": [],
+    "query": "SELECT json_set('{\"a\":1}', '$.a', NULL)"
+  },
+  {
+    "name": "json_set_on_a_null_document_is_null",
+    "setup": [],
+    "query": "SELECT json_set(NULL, '$.a', 1) IS NULL"
+  },
+  {
+    "name": "json_set_an_array_element",
+    "setup": [],
+    "query": "SELECT json_set('[1,2]', '$[0]', 9)"
+  },
+  {
+    "name": "json_insert_leaves_an_existing_key",
+    "setup": [],
+    "query": "SELECT json_insert('{\"a\":1}', '$.a', 2)"
+  },
+  {
+    "name": "json_insert_adds_a_missing_key",
+    "setup": [],
+    "query": "SELECT json_insert('{\"a\":1}', '$.b', 2)"
+  },
+  {
+    "name": "json_insert_appends_at_the_array_end",
+    "setup": [],
+    "query": "SELECT json_insert('[1,2]', '$[#]', 3)"
+  },
+  {
+    "name": "json_replace_changes_an_existing_key",
+    "setup": [],
+    "query": "SELECT json_replace('{\"a\":1}', '$.a', 2)"
+  },
+  {
+    "name": "json_replace_skips_a_missing_key",
+    "setup": [],
+    "query": "SELECT json_replace('{\"a\":1}', '$.b', 2)"
+  },
+  {
+    "name": "json_remove_a_key",
+    "setup": [],
+    "query": "SELECT json_remove('{\"a\":1,\"b\":2}', '$.a')"
+  },
+  {
+    "name": "json_remove_two_paths",
+    "setup": [],
+    "query": "SELECT json_remove('{\"a\":1,\"b\":2}', '$.a', '$.b')"
+  },
+  {
+    "name": "json_remove_an_array_element",
+    "setup": [],
+    "query": "SELECT json_remove('[1,2,3]', '$[1]')"
+  },
+  {
+    "name": "json_patch_rfc7396_merge",
+    "setup": [],
+    "query": "SELECT json_patch('{\"a\":{\"b\":1},\"c\":2}', '{\"a\":{\"b\":null},\"c\":3}')"
+  },
+  {
+    "name": "json_patch_null_removes_a_member",
+    "setup": [],
+    "query": "SELECT json_patch('{\"a\":1}', '{\"a\":null}')"
+  },
+  {
+    "name": "json_patch_empty_object_keeps_the_target",
+    "setup": [],
+    "query": "SELECT json_patch('{\"a\":1}', '{}')"
+  },
+  {
+    "name": "json_patch_an_array_replaces_the_target",
+    "setup": [],
+    "query": "SELECT json_patch('{\"a\":[1,2]}', '{\"a\":[3]}')"
+  },
+  {
+    "name": "json_patch_with_a_null_patch",
+    "setup": [],
+    "query": "SELECT json_patch('{\"a\":1}', 'null') IS NULL"
+  },
+  {
+    "name": "json_writers_feed_the_tier0_readers",
+    "setup": [],
+    "query": "SELECT json_extract(json_object('a', json_array(1, 2)), '$.a[1]'), json_array_length(json_array(1, 2, 3)), json_type(json_object('a', 1)), json_valid(json_object('a', 1))"
+  },
+  {
+    "name": "json_set_with_a_path_that_is_not_a_json_path_raises",
+    "setup": [],
+    "query": "SELECT json_set('{\"a\":1}', 'a', 2)"
+  },
+  {
+    "name": "json_set_malformed_document_raises",
+    "setup": [],
+    "query": "SELECT json_set('{', '$.a', 1)"
+  }
+]

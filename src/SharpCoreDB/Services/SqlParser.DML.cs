@@ -8860,7 +8860,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         return expression switch
         {
-            FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
+            FunctionCallNode func => JsonSqlFunctions.Unwrap(EvaluateFunctionCallInRow(func, row)),
             LiteralNode literal => literal.Value,
             ColumnReferenceNode column => GetValue(row, column),
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
@@ -8984,16 +8984,21 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             };
         }
 
+        var name = func.FunctionName.ToUpperInvariant();
+
+        // A JSON writer emits a JSON-subtyped argument verbatim (issue #952, SQLite's wrapper rule); every other call
+        // reads its arguments as values, so the wrapper is unwrapped on the way in.
+        bool keepJsonSubtype = JsonSqlFunctions.IsJsonWriterFunction(name);
         var args = new object?[func.Arguments.Count];
         for (int i = 0; i < func.Arguments.Count; i++)
         {
             // A stored NULL is DBNull: as an argument it is SQL NULL, or upper(name) of a NULL name was '' (and
             // upper(name) || '-' was '-' where SQLite answers NULL).
-            var value = EvaluateExpression(func.Arguments[i], row);
+            var value = keepJsonSubtype && func.Arguments[i] is FunctionCallNode nested
+                ? EvaluateFunctionCallInRow(nested, row)
+                : EvaluateExpression(func.Arguments[i], row);
             args[i] = value is DBNull ? null : value;
         }
-
-        var name = func.FunctionName.ToUpperInvariant();
 
         object? EvalConditional()
         {
@@ -10040,7 +10045,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             ParameterNode parameter => ResolveParameter(parameter.ParameterName),
             // A function operand is evaluated like a SELECT-list function; it used to be NULL, so
             // strftime('%Y', at) = '2026' matched no row on this path either.
-            FunctionCallNode func => EvaluateFunctionCallInRow(func, row),
+            FunctionCallNode func => JsonSqlFunctions.Unwrap(EvaluateFunctionCallInRow(func, row)),
             // Arithmetic and concatenation in a comparison: id + 1 = 2, (id * 2) > 5.
             BinaryExpressionNode binary => EvaluateBinaryValueExpression(binary, row),
             // A window function in a WHERE is SQLite's "misuse of window function".

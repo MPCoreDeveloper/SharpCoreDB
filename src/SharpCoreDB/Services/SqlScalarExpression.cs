@@ -74,6 +74,7 @@ internal static class SqlScalarExpression
         "SYNC_TIMESTAMP",
         // SQL/JSON tier 0 (issue #953): the json1 scalar functions the expression parser may call.
         "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
+        "JSON", "JSON_OBJECT", "JSON_ARRAY", "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_PATCH",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -506,7 +507,7 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>Evaluates a parsed expression against a row (<c>null</c> is SQL NULL).</summary>
-    internal static object? Evaluate(Node node, Dictionary<string, object>? row) => Eval(node, row ?? EmptyRow);
+    internal static object? Evaluate(Node node, Dictionary<string, object>? row) => JsonSqlFunctions.Unwrap(Eval(node, row ?? EmptyRow));
 
     /// <summary>
     /// Evaluates a WHERE condition against a row when it involves a computed expression. Returns <c>false</c> â€”
