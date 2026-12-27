@@ -79,6 +79,55 @@ public sealed class VectorProviderTests : IDisposable
     [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
+    public void VectorDistance_And_VectorSearch_OrderByTheDistance(string mode)
+    {
+        string path = NewPath(mode);
+        using (var seed = CreateContext(path))
+        {
+            seed.Database.EnsureCreated();
+            seed.Docs.AddRange(
+                new VecDoc { Id = 1, Title = "a", Embedding = [1f, 0f, 0f] },
+                new VecDoc { Id = 2, Title = "b", Embedding = [0f, 1f, 0f] },
+                new VecDoc { Id = 3, Title = "c", Embedding = [0.9f, 0.1f, 0f] });
+            seed.SaveChanges();
+        }
+
+        using var context = CreateContext(path);
+        float[] query = [1f, 0f, 0f];
+
+        var search = context.Docs.VectorSearch(d => d.Embedding, query, 2).WithApproximate().Select(d => d.Id);
+        var sql = search.ToQueryString();
+
+        Assert.Contains("VEC_DISTANCE_COSINE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ORDER BY", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
+        var ids = search.ToList();
+        Assert.Equal(2, ids.Count);
+        Assert.Contains(1, ids);
+
+        var manualSql = context.Docs
+            .OrderBy(d => SharpCoreDB.EntityFrameworkCore.Query.SharpCoreDBDbFunctionsExtensions.VectorDistance(
+                EF.Functions, "cosine", d.Embedding, query))
+            .Take(2)
+            .Select(d => d.Id)
+            .ToQueryString();
+        Assert.Contains("VEC_DISTANCE_COSINE", manualSql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void VectorSearch_UnknownMetric_IsRefusedByName()
+    {
+        using var context = CreateContext(NewPath("directory"));
+        context.Database.EnsureCreated();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            context.Docs.VectorSearch(d => d.Embedding, [1f, 0f, 0f], 1, "manhattan").ToList());
+        Assert.Contains("Unknown vector distance metric", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
     public void VectorProperty_RoundTrips_ThroughTheVectorColumn(string mode)
     {
         string path = NewPath(mode);
