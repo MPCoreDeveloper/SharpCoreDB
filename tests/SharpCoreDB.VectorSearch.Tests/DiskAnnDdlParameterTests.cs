@@ -352,7 +352,7 @@ internal sealed class RecordingVectorOptimizer : IVectorQueryOptimizer
     public bool CanOptimize(string tableName, string columnName, string distanceFunctionName, int limit) =>
         _inner.CanOptimize(tableName, columnName, distanceFunctionName, limit);
 
-    public List<Dictionary<string, object>> ExecuteOptimized(
+    public List<Dictionary<string, object>>? ExecuteOptimized(
         ITable table,
         string tableName,
         string vectorColumnName,

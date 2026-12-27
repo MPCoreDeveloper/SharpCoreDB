@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A vector query reads k rows, not the table (issue #962, spec 016 E3, epic #968).** `VectorQueryOptimizer.ExecuteOptimized`
+  materialised the whole table (`table.Select(...)`) and indexed into it with the id the index reported — a top-5 query
+  over a million rows copied a million rows. The build now records each id's **row key** — the primary key value, or
+  the hidden `_rowid` of a keyless single-file table, read through the new `ITable.SelectIncludingRowId` (which
+  returns the hidden storage columns) — and the query resolves each hit through `ITable.FindByPrimaryKey`: k point
+  lookups instead of a full read. `ExecuteOptimized` now returns `null` — "take the scan" — when an id cannot be
+  resolved (a keyless table has no map; a hit whose row was deleted since the build), instead of answering with fewer
+  or guessed rows. The map is rebuilt when an index is restored from its artifact (#961), and hidden storage columns
+  are stripped from a row read by key, so `SELECT *` shows the same columns with an index as without one.
+  Pinned by `tests/SharpCoreDB.VectorSearch.Tests/VectorQueryRowFetchTests.cs` (6 cases: 5 hits read with 5 point
+  lookups and **zero** table reads, the Flat answer equals the scan, a delete that shifts the positions still returns
+  the right rows, a vanished hit declines, a keyless table declines, and a single-file keyless table resolves through
+  its hidden `_rowid` end to end). **Red proof**: with only `VectorQueryOptimizer` restored to the pre-#962 code, 4 of
+  6 fail. Suites: `SharpCoreDB.VectorSearch.Tests` 410/410; `SharpCoreDB.Tests` DiskAnn + Vector classes 84/84.
+  The 100K-row measurement (task T021) is **not** in this change — it needs a quiet machine — and stays in the issue.
 - **A built DISKANN graph survives a restart (issue #961, spec 016 E2, epic #968).** Until now the engine's stored form
   was HNSW only: `VectorIndexManager.TrySerialize` answered `null` for a DISKANN index and `LoadSerialized` refused
   anything but `HNSW`, so every reopen fell back to a scan. The graph now travels as its sealed Vamana component

@@ -2762,7 +2762,9 @@ public partial class SqlParser
             limit,
             noEncrypt);
 
-        return ProjectVectorRows(rows, selectClause, distanceAlias, call.Function);
+        // The optimizer declines when it cannot answer exactly — a hit that does not resolve to its row, an index
+        // without a row-key map (issue #962). Null means "take the scan path", never "return fewer rows".
+        return rows is null ? null : ProjectVectorRows(rows, selectClause, distanceAlias, call.Function);
     }
 
     /// <summary>
