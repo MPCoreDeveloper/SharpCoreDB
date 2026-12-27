@@ -98,6 +98,28 @@ public sealed class MvccStore : IMvccStore
     }
 
     /// <summary>
+    /// Whether a transaction or a snapshot lease is open on the store (issue #1017: DDL is exclusive — design §5
+    /// decision 4; <see cref="DropTable"/> refuses on the same condition). The parser asks this before a schema
+    /// statement, so CREATE/DROP INDEX, CREATE/DROP VIEW and CREATE/ALTER TABLE are refused inside an open MVCC
+    /// transaction like DROP TABLE is, instead of being accepted and left behind by a ROLLBACK.
+    /// </summary>
+    public bool HasOpenTransactionOrSnapshot
+    {
+        get
+        {
+            _stateLock.EnterReadLock();
+            try
+            {
+                return _open.Count > 0 || _snapshots.Count > 0;
+            }
+            finally
+            {
+                _stateLock.ExitReadLock();
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets the oldest snapshot anything may still read: the lowest snapshot of an open transaction or of a snapshot
     /// lease, or the last commit LSN when neither exists (design §4: the horizon purge and checkpoints respect). A
     /// version whose end LSN is at or below it can never be visible again.

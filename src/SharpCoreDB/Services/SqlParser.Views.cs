@@ -60,6 +60,8 @@ public partial class SqlParser
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create view in readonly mode");
 
+        EnsureMvccDdlExclusive("CREATE VIEW");
+
         // Keywords and identifiers are read from the statement text: a quoted view name ("v one", [v], `v`) is one
         // token and names the same view as its bare spelling (issue #778).
         var text = sql.AsSpan();
@@ -155,6 +157,8 @@ public partial class SqlParser
     {
         if (isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot drop view in readonly mode");
+
+        EnsureMvccDdlExclusive("DROP VIEW");
 
         // Read from the statement text, like DROP TABLE: "v", [v], `v` and a quoted name with a space resolve the
         // same view the (bare) definition is keyed by (issue #778).
