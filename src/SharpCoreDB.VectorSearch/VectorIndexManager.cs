@@ -128,6 +128,29 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="columnName">The VECTOR column containing float[] or byte[] data.</param>
     /// <param name="indexType">The index type to build.</param>
     /// <param name="config">Optional HNSW config (uses defaults from options if null).</param>
+    /// <returns>The built index.</returns>
+    /// <remarks>
+    /// The signature this overload keeps is the one every caller compiled against before issue #960: a DiskANN
+    /// configuration is passed through the overload beside it, not by an optional parameter here — an added optional
+    /// parameter would have replaced the method and broken a consumer built against the earlier package.
+    /// </remarks>
+    public IVectorIndex BuildIndex(
+        ITable table,
+        string tableName,
+        string columnName,
+        VectorIndexType indexType,
+        HnswConfig? config = null) =>
+        this.BuildIndex(table, tableName, columnName, indexType, config, diskAnn: null);
+
+    /// <summary>
+    /// Builds a vector index with explicit HNSW and DiskANN configuration — the DiskANN side is the
+    /// <c>USING DISKANN ( … )</c> parameter list (issue #960).
+    /// </summary>
+    /// <param name="table">The table containing vector data.</param>
+    /// <param name="tableName">The table name (for registry keying).</param>
+    /// <param name="columnName">The VECTOR column containing float[] or byte[] data.</param>
+    /// <param name="indexType">The index type to build.</param>
+    /// <param name="config">Optional HNSW config (uses defaults from options if null).</param>
     /// <param name="diskAnn">
     /// Optional DiskANN graph parameters — the <c>USING DISKANN ( … )</c> knobs (issue #960) — used instead of the
     /// <see cref="VectorSearchOptions"/> defaults when the index type is <see cref="VectorIndexType.DiskAnn"/>. The
@@ -142,8 +165,8 @@ public sealed class VectorIndexManager : IDisposable
         string tableName,
         string columnName,
         VectorIndexType indexType,
-        HnswConfig? config = null,
-        DiskAnnConfig? diskAnn = null)
+        HnswConfig? config,
+        DiskAnnConfig? diskAnn)
     {
         ArgumentNullException.ThrowIfNull(table);
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
