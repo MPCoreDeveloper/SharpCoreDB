@@ -114,6 +114,18 @@ public interface IVectorQueryOptimizer
     byte[]? TrySerializeIndex(string tableName, string columnName) => null;
 
     /// <summary>
+    /// Describes the vector engine that answers for a declared index kind, so the engine can record the identity in an
+    /// artifact and refuse an artifact another engine (or another engine revision) wrote (issue #961).
+    /// </summary>
+    /// <param name="indexType">The declared index type ("FLAT", "HNSW" or "DISKANN").</param>
+    /// <returns>
+    /// The engine identity, or <see langword="null"/> when this implementation does not describe its engines — an
+    /// optimizer that predates the identity keeps the older rule, where the declared index type and the vector
+    /// fingerprint alone decide whether an artifact is restored.
+    /// </returns>
+    VectorIndexIdentity? DescribeEngine(string indexType) => null;
+
+    /// <summary>
     /// Restores a persisted index artifact.
     /// </summary>
     /// <param name="table">The table the index belongs to.</param>

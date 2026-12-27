@@ -85,8 +85,9 @@ Honesty matters more than a headline:
   wording that overstated it, are tracked as issue #967, with the quantization/on-disk decision gated on a 1M-vector
   measurement in issue #966.
 - SQL index parameters (`USING DISKANN(max_neighbors = 64, query_list_size = 200)`) are read, validated and persisted
-  with the definition since #960 (see [`DISKANN_SQL_DDL.md`](DISKANN_SQL_DDL.md)); restart persistence for a DISKANN
-  index is still open (#961) — after a reopen the definition is reported and queries scan until the index is rebuilt.
+  with the definition since #960, and since #961 a built graph survives a restart (the artifact carries the engine
+  identity and the parameter map, and is discarded when either disagrees with the definition) — see
+  [`DISKANN_SQL_DDL.md`](DISKANN_SQL_DDL.md).
 - Filtered vector queries currently scan; a predicated beam search is #965.
 
 ## Roadmap

@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A built DISKANN graph survives a restart (issue #961, spec 016 E2, epic #968).** Until now the engine's stored form
+  was HNSW only: `VectorIndexManager.TrySerialize` answered `null` for a DISKANN index and `LoadSerialized` refused
+  anything but `HNSW`, so every reopen fell back to a scan. The graph now travels as its sealed Vamana component
+  (`DiskAnnIndex.ToGraphBytes` / `FromGraphBytes`, magic `SCDNDG01`, declared once as
+  `VectorStorageFormat.DiskAnnMagic`) and is restored **without a rebuild** (`GraphBuildCount` stays 1, pinned).
+  The artifact envelope (format v2, `Storage/VectorIndexArtifact.cs`) records two things beside the vector fingerprint
+  it already carried: the **engine identity** — id and revision, `diskann@1.0.0-csharp-vamana` — and the **canonical
+  parameter map** the definition carries from #960 (`USING DISKANN ( max_neighbors = 64, … )`). On open the graph is
+  restored only when the fingerprint matches **and** the engine revision and the parameters equal the definition; an
+  artifact another engine revision wrote, or a definition with other knobs, is discarded and the query scans. A v1
+  envelope (written by 2.3.x, HNSW only — no identity, no parameters) is still read, so an existing database keeps its
+  restored HNSW index. The optimizer describes its engines through the new default member
+  `IVectorQueryOptimizer.DescribeEngine(indexType)`, so a custom optimizer keeps compiling and falls back to the older
+  type + fingerprint rule.
+  Pinned by `tests/SharpCoreDB.Tests/Vector/DiskAnnIndexPersistenceTests.cs` (9 cases: restart without a rebuild on
+  both layouts, an insert discards the artifact, a dropped index leaves nothing, parameters differ → discarded, foreign
+  engine revision → discarded, foreign payload → nothing live and the query scans) and
+  `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnGraphPersistenceTests.cs` (6: the serialized form is the graph
+  component, restore answers the same neighbours with `GraphBuildCount` 1, foreign magic / truncated graph refused with
+  no index left, FLAT has no stored form, `DescribeEngine` names each kind). **Red proof**: with only
+  `VectorIndexManager` restored to the pre-#961 seam, 3 of 6 codec cases and **9 of 9** engine cases fail.
+  `docs/Vectors/DISKANN_SQL_DDL.md` and `DISKANN.md` now state what persistence does. The CHANGELOG entry of the
+  original vector-artifact work described HNSW only; this one is the DiskANN half.
 - **`USING DISKANN ( key = value, … )` now configures the index the statement declared (issue #960, spec 016 E1, epic
   #968).** The parameter list was parsed and thrown away: `USING DISKANN(max_neighbors = 64)` silently built a graph
   with 32, and a typo (`max_neighbours`) was accepted just as silently. `CREATE VECTOR INDEX … USING DISKANN ( … )` now

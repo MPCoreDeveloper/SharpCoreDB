@@ -47,19 +47,19 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
   layouts; explain reports them. Plus `docs/Vectors/DISKANN_SQL_DDL.md` rewritten to the syntax that exists and a
   `docs/CHANGELOG.md` entry.
 
-## Phase 3 — E2 (#961): a DISKANN index survives a restart — S/M
+## Phase 3 — E2 (#961): a DISKANN index survives a restart — S/M (done in #961)
 
-- [ ] T011 `VectorIndexManager.TrySerialize`: a `DiskAnnIndex` arm → `ToGraphBytes()`; `LoadSerialized` accepts
+- [x] T011 `VectorIndexManager.TrySerialize`: a `DiskAnnIndex` arm → `ToGraphBytes()`; `LoadSerialized` accepts
   `"DISKANN"` → `FromGraphBytes`, with the same catch-and-`false` contract as HNSW (add `ArtifactException`).
-- [ ] T012 `Storage/VectorIndexArtifact.cs`: carry the engine id/revision and the parameter map; `RestoreVectorArtifacts`
+- [x] T012 `Storage/VectorIndexArtifact.cs`: carry the engine id/revision and the parameter map; `RestoreVectorArtifacts`
   discards on a mismatch with the declared definition. Add `VectorStorageFormat.DiskAnnMagic` (the codec's `SCDNDG01`).
-- [ ] T013 `tests/SharpCoreDB.Tests/Vector/DiskAnnIndexPersistenceTests.cs`: a DISKANN twin of
+- [x] T013 `tests/SharpCoreDB.Tests/Vector/DiskAnnIndexPersistenceTests.cs`: a DISKANN twin of
   `VectorIndexPersistenceTests` (survives without a rebuild; discarded after a vector insert; nothing after `DROP
   INDEX`), both layouts, with the same counting-optimizer decorator.
-- [ ] T014 Refusals pinned: parameters differ from the definition → discarded; foreign magic → nothing restored;
+- [x] T014 Refusals pinned: parameters differ from the definition → discarded; foreign magic → nothing restored;
   truncated body → nothing restored; a read-only open neither loads nor writes the stale artifact.
-- [ ] T015 `docs/CHANGELOG.md`: the persistence promise now covers DiskANN (the 2841 entry says HNSW only today).
-- [ ] T016 Verify the restore does not double-count the engine's build (build counter / `GraphBuildCount`), and that the
+- [x] T015 `docs/CHANGELOG.md`: the persistence promise now covers DiskANN (the 2841 entry says HNSW only today).
+- [x] T016 Verify the restore does not double-count the engine's build (build counter / `GraphBuildCount`), and that the
   restored graph returns the same ids and distances as the built one.
 
 ## Phase 4 — E3 (#962): a vector query reads k rows, not the table — M

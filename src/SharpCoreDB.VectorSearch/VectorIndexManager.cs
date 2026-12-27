@@ -415,14 +415,23 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="columnName">The vector column name.</param>
     /// <returns>
     /// The artifact, or <see langword="null"/> when there is nothing to persist: no index, or an index type with no stored
-    /// form (a FLAT index is a linear scan and needs none).
+    /// form (a FLAT index is a linear scan and needs none). HNSW stores its node graph and DISKANN its sealed Vamana graph
+    /// (issue #961).
     /// </returns>
     public byte[]? TrySerialize(string tableName, string columnName)
     {
         var key = MakeKey(tableName, columnName);
-        return _indexes.TryGetValue(key, out var index) && index is HnswIndex hnsw
-            ? HnswPersistence.Serialize(hnsw)
-            : null;
+        if (!_indexes.TryGetValue(key, out var index))
+        {
+            return null;
+        }
+
+        return index switch
+        {
+            HnswIndex hnsw => HnswPersistence.Serialize(hnsw),
+            DiskAnnIndex diskAnn => diskAnn.ToGraphBytes(),
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -435,15 +444,18 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="artifact">The bytes from <see cref="TrySerialize"/>.</param>
     /// <returns><see langword="true"/> when the index is live again.</returns>
     /// <remarks>
-    /// Only HNSW has a stored form. A corrupt or incompatible artifact returns <see langword="false"/> and leaves no index
-    /// behind, so the caller answers with a full scan instead of trusting a half-read graph.
+    /// HNSW and DISKANN have a stored form (a FLAT index is a linear scan and needs none). A corrupt or incompatible
+    /// artifact returns <see langword="false"/> and leaves no index behind, so the caller answers with a full scan instead
+    /// of trusting a half-read graph.
     /// </remarks>
     public bool LoadSerialized(ITable table, string tableName, string columnName, string indexType, byte[] artifact)
     {
         ArgumentNullException.ThrowIfNull(table);
         ArgumentNullException.ThrowIfNull(artifact);
 
-        if (!string.Equals(indexType, "HNSW", StringComparison.OrdinalIgnoreCase) || artifact.Length == 0)
+        bool isHnsw = string.Equals(indexType, "HNSW", StringComparison.OrdinalIgnoreCase);
+        bool isDiskAnn = string.Equals(indexType, "DISKANN", StringComparison.OrdinalIgnoreCase);
+        if ((!isHnsw && !isDiskAnn) || artifact.Length == 0)
         {
             return false;
         }
@@ -459,10 +471,12 @@ public sealed class VectorIndexManager : IDisposable
                     existing.Dispose();
                 }
 
-                _indexes[key] = HnswPersistence.Deserialize(artifact);
+                _indexes[key] = isDiskAnn
+                    ? DiskAnnIndex.FromGraphBytes(artifact)
+                    : HnswPersistence.Deserialize(artifact);
                 return true;
             }
-            catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException)
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or ArtifactException)
             {
                 _indexes.TryRemove(key, out _);
                 return false;

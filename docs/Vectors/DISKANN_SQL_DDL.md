@@ -64,13 +64,21 @@ that answers with them:
 Vector Index Scan (DiskAnn, count=10000, R=64, L_build=200, L_search=200, diskann@1.0.0-csharp-vamana)
 ```
 
-## What is not there yet
+## Persistence across a restart
 
-A DISKANN graph is **not persisted across a restart** in this build: the engine's known serialized form is HNSW's
-(issue #961, spec 016 E2, persists the graph and its parameters). After a reopen the definition and its parameters are
-still reported, and a vector query answers from a scan until the index is rebuilt. Vector writes keep the live index in
-step (issue #963), filtered vector search (#965) and the vector-index-aware GraphRAG cost model (#964) are the other
-open children of epic #968.
+A built DISKANN graph is stored in the vector artifact beside the database (`vec_<table>_<column>.bin` in directory
+storage, a block in a `.scdb`) and restored on the next open — without a rebuild (issue #961, spec 016 E2):
+
+- the artifact records the **engine identity** (`diskann@1.0.0-csharp-vamana`) and the **parameter map** the
+  definition carries (`USING DISKANN ( … )`), beside the SHA-256 fingerprint of the vector column;
+- on open the graph is restored only when the fingerprint matches **and** the engine revision and the parameters match
+  the definition — a graph another engine revision wrote, or a definition with other knobs, is discarded and the query
+  scans instead of trusting it;
+- an insert, an update or a delete of an embedding moves the fingerprint, so the artifact is cleared rather than
+  restored against rows it never saw.
+
+What is still open (epic #968): vector writes keep the live index in step (#963), filtered vector search (#965), the
+vector-index-aware GraphRAG cost model (#964), the identity and documentation contract (#967) and quantization (#966).
 
 ## C# equivalent
 

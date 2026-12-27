@@ -285,4 +285,7 @@ internal sealed class CountingVectorOptimizer : IVectorQueryOptimizer
         this._activity.Loads++;
         this._inner.LoadIndex(table, tableName, columnName, indexType, artifact);
     }
+
+    public VectorIndexIdentity? DescribeEngine(string indexType) =>
+        this._inner.DescribeEngine(indexType);
 }

@@ -187,6 +187,20 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
         _indexManager.TrySerialize(tableName, columnName);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The identity an artifact is stamped with and compared against (issue #961): the engine that actually builds the
+    /// graph for the declared index kind, with the revision whose behaviour formed it. An index kind this optimizer does
+    /// not know answers <see langword="null"/>, and the artifact then falls back to the type + fingerprint rule.
+    /// </remarks>
+    public VectorIndexIdentity? DescribeEngine(string indexType) => indexType?.Trim().ToUpperInvariant() switch
+    {
+        "DISKANN" => new VectorIndexIdentity(DiskAnnIndex.EngineId, DiskAnnIndex.EngineRevision),
+        "HNSW" => new VectorIndexIdentity(HnswIndex.EngineId, HnswIndex.EngineRevision),
+        "FLAT" => new VectorIndexIdentity(FlatIndex.EngineId, FlatIndex.EngineRevision),
+        _ => null,
+    };
+
+    /// <inheritdoc />
     public void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact) =>
         _indexManager.LoadSerialized(table, tableName, columnName, indexType, artifact);
 }
