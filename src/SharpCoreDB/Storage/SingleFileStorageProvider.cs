@@ -1134,6 +1134,30 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     internal Func<Task>? FlushTailForTesting { get; set; }
 
     /// <summary>
+    /// Issue #993 test seam: invoked by the write-behind worker while it holds <see cref="_writeBatchLock"/>, after it
+    /// has dequeued a batch and before the batch is written and committed to the registry — the window in which the
+    /// queue is empty while a dequeued batch is not committed yet. Blocks the worker until the test releases it.
+    /// </summary>
+    internal Action? WriteBatchDequeuedForTesting { get; set; }
+
+    /// <summary>
+    /// Whether a flush that returns has nothing left to persist (issue #993). Taken under
+    /// <see cref="_writeBatchLock"/> — the lock the write-behind worker holds while it dequeues a batch AND commits its
+    /// entries to the registry — so the answer cannot be "nothing" while the worker sits on dequeued writes that are
+    /// not committed yet. Read without the lock, that window made a flush clear the pending flag and return with the
+    /// tail write off the registry snapshot on disk (the coverage-run failure: the local registry named the block, the
+    /// file did not).
+    /// </summary>
+    /// <returns><see langword="true"/> when the queue is empty and the registry holds nothing dirty.</returns>
+    private bool NothingPendingLocked()
+    {
+        lock (_writeBatchLock)
+        {
+            return _writeQueue.Reader.Count == 0 && !_blockRegistry.HasDirtyEntries;
+        }
+    }
+
+    /// <summary>
     /// Gets the table directory manager for schema operations.
     /// </summary>
     internal TableDirectoryManager TableDirectoryManager => _tableDirectoryManager;
@@ -1910,6 +1934,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
                             if (batch.Count > 0)
                             {
+                                WriteBatchDequeuedForTesting?.Invoke();
                                 WriteBatchToDiskCoreLocked(batch);
                             }
                         }
@@ -1934,6 +1959,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
                             if (batch.Count > 0)
                             {
+                                WriteBatchDequeuedForTesting?.Invoke();
                                 WriteBatchToDiskCoreLocked(batch);
                             }
                         }
@@ -2210,7 +2236,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // flag after its own enqueue, and resetting it here would make HasPendingChanges report clean — a
         // following FlushAsync would then early-return and leave that write queued until the background
         // worker's next tick: a durability gap if the process closes the file in between.
-        if (_writeQueue.Reader.Count == 0)
+        // Issue #993: the check takes _writeBatchLock — the worker may hold a dequeued batch that is not committed to
+        // the registry yet (the queue looks empty, the work is not done).
+        if (NothingPendingLocked())
         {
             Volatile.Write(ref _hasPendingWrites, 0);
         }
@@ -2306,11 +2334,6 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         await FlushPendingWritesAsync(cancellationToken, flushToDisk: false).ConfigureAwait(false);
 
-        if (FlushTailForTesting is { } flushTail)
-        {
-            await flushTail().ConfigureAwait(false);
-        }
-
         if (flushToDisk)
         {
             _fileStream.Flush(flushToDisk: true);
@@ -2326,11 +2349,22 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             await _fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        // Issue #921 test seam: awaited at the tail of a flush, after the write queue has been drained and the header
+        // written, and before the pending decision (#993 moved it past the header write so a test can also place a
+        // write into the window in which the write-behind worker holds a dequeued batch).
+        if (FlushTailForTesting is { } flushTail)
+        {
+            await flushTail().ConfigureAwait(false);
+        }
+
         // Issue #921: a write that is queued while this flush runs is not left behind it. The pending flag is cleared
         // only when the queue is empty and the registry holds nothing dirty — anything that arrived meanwhile is
         // flushed here (bounded), and while it is not, the flag stays up so the caller's next FlushAsync() does not
         // early-return on a pending write.
-        for (var pass = 0; pass < 4 && (_writeQueue.Reader.Count > 0 || _blockRegistry.HasDirtyEntries); pass++)
+        // Issue #993: both the condition and the flag clear take _writeBatchLock (NothingPendingLocked) — read without
+        // it they saw "queue empty, registry clean" while the write-behind worker held dequeued-but-uncommitted writes,
+        // and the flush returned with the tail write missing from the registry on disk.
+        for (var pass = 0; pass < 4 && !NothingPendingLocked(); pass++)
         {
             await FlushPendingWritesAsync(cancellationToken, flushToDisk: flushToDisk).ConfigureAwait(false);
 
@@ -2341,7 +2375,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             await FlushRegistryIfDirtyAsync(cancellationToken, flushToDisk).ConfigureAwait(false);
         }
 
-        if (_writeQueue.Reader.Count == 0 && !_blockRegistry.HasDirtyEntries)
+        if (NothingPendingLocked())
         {
             Volatile.Write(ref _hasPendingWrites, 0);
         }

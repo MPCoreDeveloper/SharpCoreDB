@@ -327,6 +327,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A flush that returns no longer leaves a tail write behind the write-behind worker's uncommitted batch (issue #993,
+  the intermittent Coverage-job failure of `SingleFileWriteQueueFlushTests`).** `FlushInternalAsync` decided "anything
+  left to persist?" — and cleared the pending flag — by reading the queue length and the registry's dirty state without
+  the write-batch lock. Between `WriteHeaderAsync` (which takes that lock) and the check, the write-behind worker can
+  take the lock, dequeue the tail write and still be mid-write: the queue reads empty, the registry is not dirty yet,
+  the flush returned, and the registry snapshot on disk did not name the block the flush was supposed to persist.
+  Both decisions now go through `NothingPendingLocked()`, which reads the queue and the dirty count under
+  `_writeBatchLock` — the lock the worker holds across dequeue + commit — so the check waits for the in-flight batch
+  and then sees its dirty entry, and the flush flushes the registry before returning. `FlushPendingWritesAsync`'s own
+  flag clear uses the same check. Pinned by
+  `SingleFileWriteQueueFlushTests.AWriteQueuedWhileTheWorkerHoldsADequeuedBatch_IsNotLostByTheFlushThatReturns`: the new
+  test seam `SingleFileStorageProvider.WriteBatchDequeuedForTesting` parks the worker between dequeue and commit, and
+  `FlushTailForTesting` (now invoked after the header write, right before the pending decision) parks the flush at its
+  decision — red on master (the flush returns, the snapshot lacks the block), green with the fix; class +
+  `SingleFileBlockChecksumTests` 26/26.
+
 - **The PostgreSQL wire reports a constraint violation and a missing table with PostgreSQL's SQLSTATE instead of
   42601 (issue #980, outside review §1.5).** `BinaryProtocolHandler.ErrorCode` mapped only the busy/locked/conflict
   exceptions and answered every other statement failure with `42601` (syntax error): a duplicate primary key or unique
