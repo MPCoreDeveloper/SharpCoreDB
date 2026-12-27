@@ -1,0 +1,47 @@
+[
+  {
+    "name": "json_group_array_numbers",
+    "setup": [],
+    "query": "SELECT json_group_array(x) FROM (SELECT 1 AS x UNION ALL SELECT 2)"
+  },
+  {
+    "name": "json_group_array_empty_group_is_empty_array",
+    "setup": [],
+    "query": "SELECT json_group_array(x) FROM (SELECT 1 AS x WHERE 0)"
+  },
+  {
+    "name": "json_group_array_null_row_is_json_null",
+    "setup": [],
+    "query": "SELECT json_group_array(x) FROM (SELECT NULL AS x UNION ALL SELECT 'a' UNION ALL SELECT 1)"
+  },
+  {
+    "name": "json_group_array_strings_are_quoted_and_escaped",
+    "setup": [],
+    "query": "SELECT json_group_array(s) FROM (SELECT 'a' AS s UNION ALL SELECT 'b\"c')"
+  },
+  {
+    "name": "json_group_array_json_wrapper_is_verbatim",
+    "setup": [],
+    "query": "SELECT json_group_array(json(x)) FROM (SELECT '[1]' AS x UNION ALL SELECT '{\"a\":2}')"
+  },
+  {
+    "name": "json_group_object_pairs_and_types",
+    "setup": [],
+    "query": "SELECT json_group_object(k, v) FROM (SELECT 'a' AS k, 1 AS v UNION ALL SELECT 'b', 'x')"
+  },
+  {
+    "name": "json_group_object_null_key_row_is_skipped",
+    "setup": [],
+    "query": "SELECT json_group_object(k, v) FROM (SELECT NULL AS k, 1 AS v UNION ALL SELECT 'b', 2)"
+  },
+  {
+    "name": "json_group_object_empty_group_is_empty_object",
+    "setup": [],
+    "query": "SELECT json_group_object(k, v) FROM (SELECT 'a' AS k, 1 AS v WHERE 0)"
+  },
+  {
+    "name": "json_group_object_null_value_is_json_null",
+    "setup": [],
+    "query": "SELECT json_group_object(k, v) FROM (SELECT 'a' AS k, NULL AS v)"
+  }
+]

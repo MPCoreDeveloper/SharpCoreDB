@@ -14,6 +14,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 /// <summary>
@@ -8373,7 +8374,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     private static readonly Regex AggregateCallTextRegex = new(
-        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|LISTAGG)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
+        @"^\s*(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|LISTAGG|JSON_GROUP_ARRAY)\s*\(\s*(DISTINCT\s+)?(?:(\*)|(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*))\s*\)\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
@@ -8515,6 +8516,19 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// <returns>The aggregate value.</returns>
     private object? EvaluateAggregate(ColumnNode column, List<Dictionary<string, object>> group)
     {
+        // json_group_object(name, value) is the only two-column aggregate: it needs both column references per row.
+        if (column.AggregateFunction == "JSON_GROUP_OBJECT" && !string.IsNullOrEmpty(column.AggregateSecondColumn))
+        {
+            var nameReference = new ColumnReferenceNode { TableAlias = column.TableAlias, ColumnName = column.Name };
+            var valueReference = new ColumnReferenceNode
+            {
+                TableAlias = column.AggregateSecondTableAlias,
+                ColumnName = column.AggregateSecondColumn,
+            };
+            return JsonSqlFunctions.JsonGroupObject(
+                group.Select(row => (GetValue(row, nameReference), GetValue(row, valueReference))));
+        }
+
         var rows = group;
         if (column.AggregateFilter is { } filter)
         {
@@ -8540,20 +8554,44 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateAggregateCall(FunctionCallNode func, List<Dictionary<string, object>> group)
     {
+        // json_group_object takes two arguments (name, value), so it cannot go through the single-valueOf overload.
+        if (func.Arguments.Count == 2 &&
+            string.Equals(func.FunctionName, "JSON_GROUP_OBJECT", StringComparison.OrdinalIgnoreCase))
+        {
+            var keyArgument = func.Arguments[0];
+            var valueArgument = func.Arguments[1];
+            return JsonSqlFunctions.JsonGroupObject(
+                group.Select(row => (EvaluateJsonAggregateArgument(keyArgument, row), EvaluateJsonAggregateArgument(valueArgument, row))));
+        }
+
+        bool jsonAggregate = func.FunctionName.StartsWith("JSON_GROUP_", StringComparison.OrdinalIgnoreCase);
         var argument = func.Arguments.Count > 0 ? func.Arguments[0] : null;
         return EvaluateAggregate(
             func.FunctionName,
-            argument is null or ColumnReferenceNode { ColumnName: "*" } ? null : row => EvaluateExpression(argument, row),
+            argument is null or ColumnReferenceNode { ColumnName: "*" } ? null
+                : row => jsonAggregate ? EvaluateJsonAggregateArgument(argument, row) : EvaluateExpression(argument, row),
             func.IsDistinct,
             func.Arguments.Count > 1 && func.Arguments[1] is LiteralNode { Value: string separator } ? separator : null,
             group);
     }
 
+    /// <summary>
+    /// Evaluates one argument of a JSON aggregate: a <c>json(...)</c> or <c>json_object(...)</c> call keeps its JSON
+    /// wrapper (the generic expression path unwraps it to plain text), so <c>json_group_array(json(x))</c> emits the
+    /// wrapped value verbatim, as SQLite does.
+    /// </summary>
+    /// <param name="argument">The aggregate's argument expression.</param>
+    /// <param name="row">The row being read.</param>
+    /// <returns>The argument's value, a <see cref="JsonSqlFunctions.JsonText"/> for a JSON wrapper.</returns>
+    private object? EvaluateJsonAggregateArgument(ExpressionNode argument, Dictionary<string, object> row) =>
+        argument is FunctionCallNode func ? EvaluateFunctionCallInRow(func, row) : EvaluateExpression(argument, row);
+
     /// <summary>True when <paramref name="func"/> is an aggregate: one of SQLite's, MIN and MAX with one argument.</summary>
     private static bool IsAggregateCall(FunctionCallNode func) =>
         func.FunctionName.ToUpperInvariant() switch
         {
-            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" => true,
+            "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" or
+                "JSON_GROUP_ARRAY" or "JSON_GROUP_OBJECT" => true,
             "MIN" or "MAX" => func.Arguments.Count == 1,
             _ => false,
         };
@@ -8577,10 +8615,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 : throw new NotSupportedException($"{functionName}(*) is not an aggregate.");
         }
 
-        var values = group
-            .Select(valueOf)
-            .Where(static value => value is not null and not DBNull)
-            .ToList();
+        // json_group_array keeps the NULLs: SQLite emits a NULL row as JSON null inside the array, while every other
+        // aggregate here skips them.
+        var rows = group.Select(valueOf).ToList();
+        var values = rows.Where(static value => value is not null and not DBNull).ToList();
 
         // COUNT(DISTINCT b.aid) counted every row: the DISTINCT was read and dropped.
         if (distinct)
@@ -8598,6 +8636,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             case "COUNT":
                 return (long)values.Count;
+            case "JSON_GROUP_ARRAY":
+                // SQLite's json_group_array over the group's values in row order; a NULL row is JSON null, so this
+                // reads the unfiltered rows (DISTINCT keeps the non-NULL dedupe every other aggregate uses).
+                return JsonSqlFunctions.JsonGroupArray(distinct ? values : rows);
             case "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG":
                 // SQLite answers NULL when a group holds no non-NULL value (CastleSoft's PR #694 pinned it); joining an
                 // empty list returned the empty string instead.
@@ -9186,6 +9228,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
+        // SQL:2016: x IS [NOT] JSON [...] as a value is 1 / 0, never unknown.
+        if (IsJsonPredicateOperator(binary.Operator))
+        {
+            var jsonValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
+            return EvaluateIsJsonPredicate(binary.Operator, jsonValue) ? 1L : 0L;
+        }
+
         if (binary.Operator is IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
         {
             var truthValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
@@ -9581,7 +9630,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
                     or IsDistinctFrom or IsNotDistinctFrom
-                    or IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
+                    or IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword
+                    || IsJsonPredicateOperator(op))
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
@@ -9733,8 +9783,109 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             IsNotFalseKeyword => IsTruthPredicate(IsNotFalseKeyword, leftValue),
             IsUnknownKeyword => IsTruthPredicate(IsUnknownKeyword, leftValue),
             IsNotUnknownKeyword => IsTruthPredicate(IsNotUnknownKeyword, leftValue),
+            _ when IsJsonPredicateOperator(binary.Operator) => EvaluateIsJsonPredicate(binary.Operator, leftValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
         };
+    }
+
+    /// <summary>True when <paramref name="op"/> is a parsed <c>IS [NOT] JSON ...</c> predicate.</summary>
+    /// <param name="op">The operator text the parser produced.</param>
+    /// <returns>Whether the operator is a JSON predicate.</returns>
+    private static bool IsJsonPredicateOperator(string op) =>
+        op.StartsWith("IS JSON", StringComparison.Ordinal) || op.StartsWith("IS NOT JSON", StringComparison.Ordinal);
+
+    /// <summary>
+    /// SQL:2016 <c>x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS]</c>. The predicate is never
+    /// unknown: NULL and an empty string are simply not JSON, and a malformed document is not JSON either.
+    /// </summary>
+    /// <param name="op">The parsed predicate text (negation and modifiers included).</param>
+    /// <param name="value">The value being tested.</param>
+    /// <returns>True or false.</returns>
+    internal static bool EvaluateIsJsonPredicate(string op, object? value)
+    {
+        bool isJson = IsJsonDocument(value, op);
+        return op.StartsWith("IS NOT JSON", StringComparison.Ordinal) ? !isJson : isJson;
+    }
+
+    /// <summary>Whether <paramref name="value"/> is JSON of the shape and key rule <paramref name="op"/> names.</summary>
+    /// <param name="value">The value being tested.</param>
+    /// <param name="op">The parsed predicate text.</param>
+    /// <returns>True when the value is JSON of that shape.</returns>
+    private static bool IsJsonDocument(object? value, string op)
+    {
+        if (value is null or DBNull)
+        {
+            return false;
+        }
+
+        string text = value is JsonSqlFunctions.JsonText json ? json.Text : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+        if (text.Trim().Length == 0)
+        {
+            return false;
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            bool shape = true;
+            if (op.Contains(" SCALAR", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null;
+            }
+            else if (op.Contains(" ARRAY", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind == JsonValueKind.Array;
+            }
+            else if (op.Contains(" OBJECT", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind == JsonValueKind.Object;
+            }
+
+            return shape && (!op.Contains(" WITH UNIQUE KEYS", StringComparison.Ordinal) || HasUniqueJsonKeys(root));
+        }
+    }
+
+    /// <summary>Whether every object in <paramref name="element"/> has unique key names (the standard's UNIQUE KEYS).</summary>
+    /// <param name="element">The JSON element to walk.</param>
+    /// <returns>True when no object repeats a name.</returns>
+    private static bool HasUniqueJsonKeys(System.Text.Json.JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!names.Add(property.Name) || !HasUniqueJsonKeys(property.Value))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (!HasUniqueJsonKeys(item))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return true;
+        }
     }
 
     /// <summary>

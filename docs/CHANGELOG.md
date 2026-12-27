@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQL/JSON tier 1b: the JSON aggregates `json_group_array(x)` and `json_group_object(name, value)`, and the
+  `IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS]` predicate (issue #954, spec 015 FR-3).**
+  The aggregates follow SQLite: a NULL row is JSON `null` inside the array (`json_group_object` skips a NULL name and
+  emits a NULL value as `null`), an empty group is `[]` / `{}`, and a `json(...)` / `json_object(...)` argument keeps
+  its JSON wrapper so `json_group_array(json(x))` emits the wrapped value verbatim instead of quoting it.
+  `json_group_object` is the engine's first two-column aggregate: the SELECT-list parser reads the second reference
+  (with its table alias) into `ColumnNode.AggregateSecondColumn`, and both the column and the expression/HAVING paths
+  evaluate the pair per row. `IS [NOT] JSON` is never unknown — NULL and the empty string are not JSON — and
+  `WITH UNIQUE KEYS` walks every level for a repeated name; it parses in the AST expression parser and in the scalar
+  expression parser (`AnsiExpressionCompatTests`, both storages). New oracle corpus
+  `tests/Probes/Sqlite/11-json-aggregates.json` (9 cases, live SQLite): `SqliteSyntaxOracleTests` Total 5, Failed 0.
 - **T-SQL profile: SQL Server's JSON spellings â€” `ISJSON`, `JSON_VALUE`, `JSON_QUERY`, `JSON_PATH_EXISTS` and
   `JSON_MODIFY` (issue #955, spec 015 FR-5).** SQL Server's lax-mode semantics over the SQL/JSON value model and path
   evaluator of the epic (`Services/TsqlJsonFunctions.cs`): a missing path or a selected value of the wrong shape

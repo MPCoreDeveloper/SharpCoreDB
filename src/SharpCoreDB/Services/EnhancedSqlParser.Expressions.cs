@@ -111,6 +111,49 @@ public partial class EnhancedSqlParser
                 };
             }
 
+            // SQL:2016: x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS].
+            if (MatchKeyword("JSON"))
+            {
+                string predicate = isNot ? "IS NOT JSON" : "IS JSON";
+                if (MatchKeyword("VALUE"))
+                {
+                    predicate += " VALUE";
+                }
+                else if (MatchKeyword("SCALAR"))
+                {
+                    predicate += " SCALAR";
+                }
+                else if (MatchKeyword("ARRAY"))
+                {
+                    predicate += " ARRAY";
+                }
+                else if (MatchKeyword("OBJECT"))
+                {
+                    predicate += " OBJECT";
+                }
+
+                if (MatchKeyword("WITH"))
+                {
+                    if (!MatchKeyword("UNIQUE") || !MatchKeyword("KEYS"))
+                    {
+                        RecordError("Expected UNIQUE KEYS after WITH");
+                    }
+
+                    predicate += " WITH UNIQUE KEYS";
+                }
+                else if (MatchKeyword("WITHOUT"))
+                {
+                    if (!MatchKeyword("UNIQUE") || !MatchKeyword("KEYS"))
+                    {
+                        RecordError("Expected UNIQUE KEYS after WITHOUT");
+                    }
+
+                    predicate += " WITHOUT UNIQUE KEYS";
+                }
+
+                return new BinaryExpressionNode { Position = _position, Left = left, Operator = predicate };
+            }
+
             // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN — never UNKNOWN.
             if (MatchKeyword("TRUE"))
             {

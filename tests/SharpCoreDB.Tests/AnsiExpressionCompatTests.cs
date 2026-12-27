@@ -129,6 +129,29 @@ public sealed class AnsiExpressionCompatTests : IDisposable
             ("SELECT LENGTH('abc') AS a, upper('abc') AS b, 'a' || 'b' AS c, 1 + 2 AS d", "3|ABC|ab|3"),
             ("SELECT substr('abcdef', 2, 3) AS a, ltrim('xxyxx', 'x') AS b", "bcd|yxx"),
             ("SELECT ltrim('xxyxx', 'x') AS v FROM u WHERE id = 1", "yxx"),
+
+        // SQL:2016 x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS] - never unknown.
+        ("SELECT ('{\"a\":1}' IS JSON) AS v", "1"),
+        ("SELECT ('{\"a\":1}' IS JSON VALUE) AS v", "1"),
+        ("SELECT ('{\"a\":1}' IS JSON OBJECT) AS v", "1"),
+        ("SELECT ('{\"a\":1}' IS JSON ARRAY) AS v", "0"),
+        ("SELECT ('[1,2]' IS JSON ARRAY) AS v", "1"),
+        ("SELECT ('42' IS JSON SCALAR) AS v", "1"),
+        ("SELECT ('\"x\"' IS JSON SCALAR) AS v", "1"),
+        ("SELECT ('null' IS JSON SCALAR) AS v", "1"),
+        ("SELECT ('[1]' IS JSON SCALAR) AS v", "0"),
+        ("SELECT ('nope' IS JSON) AS v", "0"),
+        ("SELECT ('' IS JSON) AS v", "0"),
+        ("SELECT (NULL IS JSON) AS v", "0"),
+        ("SELECT ('nope' IS NOT JSON) AS v", "1"),
+        ("SELECT ('{\"a\":1}' IS NOT JSON) AS v", "0"),
+        ("SELECT ('{\"a\":1,\"b\":2}' IS JSON WITH UNIQUE KEYS) AS v", "1"),
+        ("SELECT ('{\"a\":1,\"a\":2}' IS JSON WITH UNIQUE KEYS) AS v", "0"),
+        ("SELECT ('{\"a\":1,\"a\":2}' IS JSON WITHOUT UNIQUE KEYS) AS v", "1"),
+        ("SELECT ('{\"a\":{\"b\":1,\"b\":2}}' IS JSON WITH UNIQUE KEYS) AS v", "0"),
+        ("SELECT id FROM t WHERE ('{\"a\":1}' IS JSON) AND id <= 2 ORDER BY id", "1;2"),
+        ("SELECT id FROM t WHERE ('nope' IS NOT JSON) AND id = 3 ORDER BY id", "3"),
+        ("SELECT name, (name IS JSON) AS j FROM u WHERE id = 1", "abxx|0"),
         };
 
         OnBoth(db =>

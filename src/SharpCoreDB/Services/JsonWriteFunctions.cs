@@ -40,6 +40,51 @@ internal static partial class JsonSqlFunctions
     /// <returns>The value the engine and its callers see.</returns>
     internal static object? Unwrap(object? value) => value is JsonText json ? json.Text : value;
 
+    /// <summary>
+    /// <c>json_group_array</c>'s element form of one row value: SQLite's <c>json_quote</c> rules (a NULL becomes JSON
+    /// <c>null</c>), with a <c>json()</c>-wrapped value emitted verbatim because its text is already JSON.
+    /// </summary>
+    /// <param name="value">The row's value.</param>
+    /// <returns>The JSON element text.</returns>
+    internal static string JsonAggregateElement(object? value) => value switch
+    {
+        JsonText json => json.Text,
+        null or DBNull => "null",
+        _ => JsonQuote([value]) as string ?? "null",
+    };
+
+    /// <summary>
+    /// <c>json_group_array(X)</c>: the group's values as a JSON array in row order; an empty group answers <c>[]</c>
+    /// (SQLite's semantics: a NULL row is JSON <c>null</c> inside the array).
+    /// </summary>
+    /// <param name="values">The group's values, NULLs included.</param>
+    /// <returns>The JSON array text.</returns>
+    internal static string JsonGroupArray(IEnumerable<object?> values) =>
+        "[" + string.Join(",", values.Select(JsonAggregateElement)) + "]";
+
+    /// <summary>
+    /// <c>json_group_object(K, V)</c>: the group's key/value pairs as a JSON object in row order; a row whose key is
+    /// NULL is skipped and a NULL value is JSON <c>null</c> (SQLite's semantics).
+    /// </summary>
+    /// <param name="pairs">The group's key/value pairs.</param>
+    /// <returns>The JSON object text.</returns>
+    internal static string JsonGroupObject(IEnumerable<(object? Key, object? Value)> pairs)
+    {
+        var parts = new List<string>();
+        foreach (var (key, value) in pairs)
+        {
+            if (key is null or DBNull)
+            {
+                continue;
+            }
+
+            string name = key is JsonText keyJson ? keyJson.Text : Text(key);
+            parts.Add(Quote(name) + ":" + JsonAggregateElement(value));
+        }
+
+        return "{" + string.Join(",", parts) + "}";
+    }
+
     /// <summary>The mutable node a writer edits: an object with ordered members, an array, or a leaf kept as its JSON text.</summary>
     private abstract class JsonNode
     {

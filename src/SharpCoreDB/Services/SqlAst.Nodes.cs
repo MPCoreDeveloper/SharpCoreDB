@@ -150,6 +150,17 @@ public class ColumnNode : SqlNode
     public string? AggregateSeparator { get; set; }
 
     /// <summary>
+    /// Gets or sets the second column reference of a two-column aggregate (<c>json_group_object(name, value)</c>),
+    /// or <see langword="null"/> when the statement gives none.
+    /// </summary>
+    public string? AggregateSecondColumn { get; set; }
+
+    /// <summary>
+    /// Gets or sets the table alias qualifying <see cref="AggregateSecondColumn"/>, or <see langword="null"/>.
+    /// </summary>
+    public string? AggregateSecondTableAlias { get; set; }
+
+    /// <summary>
     /// Gets or sets whether the aggregate reads each distinct value once (<c>COUNT(DISTINCT col)</c>).
     /// </summary>
     public bool AggregateDistinct { get; set; }
