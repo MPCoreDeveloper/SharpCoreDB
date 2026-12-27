@@ -44,6 +44,17 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
             }
         }
 
+        // Issue #945: a complex type's properties answer their bare name from GetColumnName() (two complex properties
+        // with a same-named member collide: Address.PostalCode and Shipping.PostalCode both asked for "PostalCode"),
+        // so the provider names the flattened way - Address_PostalCode, Shipping_PostalCode.
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var complexProperty in entityType.GetComplexProperties())
+            {
+                NameComplexTypeColumns(complexProperty.ComplexType, complexProperty.Name);
+            }
+        }
+
         // Harden DateTime support: convert the temporal CLR types <-> ISO-8601 string for storage.
         // This ensures reliable comparisons and avoids coercion/NRE issues in the provider.
         // Issue #922: the stored text is the UTC instant — a DATETIME column holds UTC, and the value read back
@@ -56,7 +67,7 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
         // DateOnly, TimeOnly and TimeSpan had no converter at all, which is how they hit the same cast.
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
-            foreach (var property in entityType.GetProperties())
+            foreach (var property in entityType.EnumerateFlattenedProperties().Cast<IProperty>())
             {
                 if (property.GetValueConverter() is not null)
                 {
@@ -209,7 +220,7 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
     {
         IMutableProperty? start = null;
         IMutableProperty? end = null;
-        foreach (var property in entityType.GetProperties())
+        foreach (var property in entityType.EnumerateFlattenedProperties().Cast<IMutableProperty>())
         {
             var period = property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string;
             if (period == SharpCoreDBTemporalPropertyExtensions.PeriodStart)
@@ -223,6 +234,26 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
         }
 
         return (start, end);
+    }
+
+    /// <summary>
+    /// Issue #945: names a complex type's columns the flattened way (<c>Address_PostalCode</c>, and nested levels
+    /// joined with <c>_</c>), because <c>GetColumnName()</c> answers the bare property name for them and two complex
+    /// properties with a same-named member would share one column.
+    /// </summary>
+    /// <param name="complexType">The complex type whose properties get the prefix.</param>
+    /// <param name="prefix">The complex property's name (the flattened prefix).</param>
+    private static void NameComplexTypeColumns(IMutableTypeBase complexType, string prefix)
+    {
+        foreach (var property in complexType.GetProperties())
+        {
+            property.SetColumnName($"{prefix}_{property.Name}");
+        }
+
+        foreach (var nested in complexType.GetComplexProperties())
+        {
+            NameComplexTypeColumns(nested.ComplexType, $"{prefix}_{nested.Name}");
+        }
     }
 
     private static (IMutableProperty Start, IMutableProperty End) RequirePeriodPair(

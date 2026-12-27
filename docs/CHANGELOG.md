@@ -477,6 +477,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **EF Core provider: complex types (`ComplexProperty`) map to flattened columns — `Address_Street`, `Address_PostalCode`
+  (issue #945, spec 014 FR-2).** `entityType.GetProperties()` does not include a complex type's properties, so the
+  provider never created, wrote or read their columns (`no such column: c.Address_PostalCode`): every column
+  enumeration in the provider (`SharpCoreDBDatabaseCreator`, `SharpCoreDBDatabaseProvider`,
+  `SharpCoreDBRelationalDatabase`, `SharpCoreDBModelCustomizer`, `SharpCoreDBTemporalQueryExtensions`) now walks
+  `EnumerateFlattenedProperties()` (own properties, then each complex property recursively). A complex type's
+  properties answer their bare name from `GetColumnName()`, so two complex properties with a same-named member
+  collided (`Address.PostalCode` and `Shipping.PostalCode` both asked for `PostalCode`): the model customizer names
+  them `{prefix}_{property}` (`Address_PostalCode`, nested levels joined with `_`), and the DDL asks
+  `IsColumnNullable()` so an optional complex property's NOT NULL member still yields a nullable column.
+  `ComplexTypeTests` (both layouts, `HasIndex(c => c.Address.PostalCode)`): insert/read round trip, nested comparison,
+  `ExecuteUpdate` writing the flattened column, index on a complex-type property in the model and in the generated
+  `CreateIndexOperation` SQL — Total 5, Failed 0.
 - **API compatibility gate (master CI, Pack NuGet Packages): `IMvccStore.HasOpenTransactionOrSnapshot` no longer
   breaks the published 2.3.20 contract.** #1017 added the member to the public interface abstractly, so `dotnet pack`
   (which validates the package against 2.3.20) failed with `CP0006: Cannot add interface member` on every master push

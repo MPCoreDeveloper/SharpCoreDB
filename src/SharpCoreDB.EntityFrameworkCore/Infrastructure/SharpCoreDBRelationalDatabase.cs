@@ -67,7 +67,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             IProperty? skippedAutoKeyProp = null;
             var isGenerated = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
 
-            foreach (var prop in entry.EntityType.GetProperties())
+            foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
             {
                 var col = prop.GetColumnName();
                 if (isGenerated(col))
@@ -121,7 +121,7 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
             var setClauses = new List<string>();
             var whereClauses = new List<string>();
             var isGeneratedColumn = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
-            foreach (var prop in entry.EntityType.GetProperties())
+            foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
             {
                 // ✅ FIX: Remove quotes from column names - SharpCoreDB parser doesn't handle them
                 var col = prop.GetColumnName();

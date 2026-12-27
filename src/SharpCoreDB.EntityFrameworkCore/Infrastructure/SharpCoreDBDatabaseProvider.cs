@@ -100,7 +100,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             IProperty? skippedAutoKeyProp = null;
             var isGenerated = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
 
-            foreach (var prop in entry.EntityType.GetProperties())
+            foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
             {
                 var col = prop.GetColumnName();
                 if (isGenerated(col))
@@ -159,7 +159,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             var setClauses = new List<string>();
             var whereClauses = new List<string>();
             var isGeneratedColumn = SharpCoreDBGeneratedColumns.Of(conn.DbInstance, tableName);
-            foreach (var prop in entry.EntityType.GetProperties())
+            foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
             {
                 // ✅ FIX: Remove quotes from column names
                 var col = prop.GetColumnName();
@@ -217,7 +217,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
     }
 
     private static IProperty? FindPeriodProperty(IEntityType entityType, string period) =>
-        entityType.GetProperties()
+        entityType.EnumerateFlattenedProperties().Cast<IProperty>()
             .FirstOrDefault(property => string.Equals(
                 property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
                 period,
@@ -237,7 +237,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
     {
         var cols = new List<string>();
         var vals = new List<string>();
-        foreach (var prop in entry.EntityType.GetProperties())
+        foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
         {
             cols.Add(prop.GetColumnName());
             if (prop == periodStart)
