@@ -2116,10 +2116,11 @@ public partial class SqlParser
 
         // table(column): the column identifier in parentheses, unquoted (a quoted one may contain spaces).
         var openParen = SqlIdentifierScanner.SkipWhitespace(text, cursor);
+        int closeParen;
         if (openParen >= text.Length || text[openParen] != '('
             || !TryReadDdlIdentifier(text, openParen + 1, out var columnName, out int afterColumn)
-            || SqlIdentifierScanner.SkipWhitespace(text, afterColumn) >= text.Length
-            || text[SqlIdentifierScanner.SkipWhitespace(text, afterColumn)] != ')')
+            || (closeParen = SqlIdentifierScanner.SkipWhitespace(text, afterColumn)) >= text.Length
+            || text[closeParen] != ')')
         {
             throw new InvalidOperationException("CREATE VECTOR INDEX requires column name in parentheses");
         }
@@ -2134,20 +2135,8 @@ public partial class SqlParser
         if (table.ColumnTypes[colIndex] != DataType.Vector)
             throw new InvalidOperationException($"Column '{columnName}' is not a VECTOR type. CREATE VECTOR INDEX requires a VECTOR column.");
 
-        // Parse USING clause for index type
-        var indexType = "FLAT";
-        var upperSql = sql.ToUpperInvariant();
-        var usingIdx = upperSql.IndexOf("USING");
-        if (usingIdx > 0)
-        {
-            var afterUsing = sql[(usingIdx + 5)..].Trim();
-            if (afterUsing.StartsWith("HNSW", StringComparison.OrdinalIgnoreCase))
-                indexType = "HNSW";
-            else if (afterUsing.StartsWith("FLAT", StringComparison.OrdinalIgnoreCase))
-                indexType = "FLAT";
-            else if (afterUsing.StartsWith("DISKANN", StringComparison.OrdinalIgnoreCase))
-                indexType = "DISKANN";
-        }
+        // The USING clause names the index kind and, for DISKANN, the graph's knobs (issue #960).
+        var (indexType, parameters) = ReadVectorIndexKind(text, closeParen + 1);
 
         // The vector definition is the persisted record; the definition also mirrors the three vector_index:* keys the
         // extension module consumes, so a reopened database reports the same index it declared.
@@ -2157,16 +2146,75 @@ public partial class SqlParser
             Columns = [columnName],
             Kind = PersistedIndexDto.VectorKind,
             Algorithm = indexType,
+            Parameters = parameters,
             IsUnique = false,
             Sql = sql,
         });
 
         // Phase 5.4: Build live in-memory index if optimizer is registered
         // Supports DISKANN via VectorIndexManager / DiskAnnIndex
-        this.VectorQueryOptimizer?.BuildIndex(table, tableName, columnName, indexType);
+        this.VectorQueryOptimizer?.BuildIndex(table, tableName, columnName, indexType, parameters);
         this.VectorIndexBuiltCallback?.Invoke(tableName, columnName);
 
         wal?.Log(sql);
+    }
+
+    /// <summary>
+    /// Reads the optional <c>USING &lt;FLAT|HNSW|DISKANN&gt;[( key = value, … )]</c> clause that follows the indexed
+    /// column of <c>CREATE VECTOR INDEX</c> (issue #960).
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="cursor">The index just past the column list's closing parenthesis.</param>
+    /// <returns>
+    /// The declared index kind (<c>FLAT</c> when the statement names none) and, for <c>DISKANN</c>, the canonical
+    /// parameter map — <see langword="null"/> when the statement named no parameter.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// A <c>USING DISKANN</c> parameter list is unterminated, or names a key, value or bound the grammar does not
+    /// accept. The statement registers nothing then.
+    /// </exception>
+    private static (string IndexType, SortedDictionary<string, string>? Parameters) ReadVectorIndexKind(
+        ReadOnlySpan<char> text,
+        int cursor)
+    {
+        const string Flat = "FLAT";
+        const string Hnsw = "HNSW";
+        const string DiskAnn = "DISKANN";
+
+        if (!SqlIdentifierScanner.TrySkipKeyword(text, cursor, "USING", out int afterUsing) ||
+            !SqlIdentifierScanner.TryReadIdentifier(text, afterUsing, out int typeStart, out int typeEnd))
+        {
+            return (Flat, null);
+        }
+
+        var kind = text[typeStart..typeEnd];
+        if (kind.Equals(Hnsw, StringComparison.OrdinalIgnoreCase))
+        {
+            // `USING HNSW(M = 16, …)` keeps today's reading: the kind is honoured and a parameter list after it is not
+            // interpreted here (issue #960 keeps this change to DISKANN).
+            return (Hnsw, null);
+        }
+
+        if (!kind.Equals(DiskAnn, StringComparison.OrdinalIgnoreCase))
+        {
+            return (Flat, null);
+        }
+
+        int open = SqlIdentifierScanner.SkipWhitespace(text, typeEnd);
+        if (open >= text.Length || text[open] != '(')
+        {
+            return (DiskAnn, null);
+        }
+
+        int close = text[open..].IndexOf(')');
+        if (close < 0)
+        {
+            throw new InvalidOperationException(
+                "USING DISKANN parameter list is missing its closing parenthesis");
+        }
+
+        var parameters = DiskAnnParameters.Parse(new string(text[(open + 1)..(open + close)]));
+        return (DiskAnn, parameters.Count == 0 ? null : parameters);
     }
 
     /// <summary>

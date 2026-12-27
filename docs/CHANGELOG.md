@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`USING DISKANN ( key = value, … )` now configures the index the statement declared (issue #960, spec 016 E1, epic
+  #968).** The parameter list was parsed and thrown away: `USING DISKANN(max_neighbors = 64)` silently built a graph
+  with 32, and a typo (`max_neighbours`) was accepted just as silently. `CREATE VECTOR INDEX … USING DISKANN ( … )` now
+  reads six knobs — `max_neighbors` (4‥256), `construction_list_size` / `query_list_size` (10‥10 000), `alpha` (finite,
+  ≥ 1.0), `build_passes` (≥ 1) and `target_recall` ((0, 1]) — from **one** bound table
+  (`Services/DiskAnnParameters.cs`) shared with `DiskAnnConfig.Validate`, so the statement and the graph cannot
+  disagree. An unknown key, a non-numeric value or an out-of-range value refuses the statement **by name** and
+  registers nothing.
+  The canonical map (lower-case keys, sorted, invariant culture) is persisted on the definition
+  (`PersistedIndexDto.Parameters`, additive JSON) and is what a reopen reads instead of re-parsing the stored SQL; a
+  logical copy replays it as DDL, so the copy declares the same index. The build receives the map through a new
+  **default interface member** (`IVectorQueryOptimizer.BuildIndex(…, parameters)`, so a custom optimizer keeps
+  compiling) and `VectorIndexManager.BuildIndex(…, DiskAnnConfig? diskAnn = null)`; a knob the statement does not name
+  is the configured default — `VectorSearchOptions.DefaultDiskAnnMaxNeighbors` / `ConstructionListSize` /
+  `QueryListSize` / `Alpha` / `BuildPasses` — never a zero. `GetExplainPlan` names the graph's knobs and the engine:
+  `Vector Index Scan (DiskAnn, count=…, R=64, L_build=200, L_search=200, diskann@1.0.0-csharp-vamana)`.
+  `target_recall` is **informational**, decided here and recorded as such in the manifest and the docs: the beam is `k`
+  and `query_list_size`, not a recall target. `USING HNSW(…)` / `USING FLAT` keep their behaviour.
+  Pinned by `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnDdlParameterTests.cs` (26 cases, **21 red** with the old
+  parser restored: canonical map, bare defaults, 16 refusals, unterminated list, close/reopen on both layouts, the
+  built graph's reported config, `EXPLAIN`, options defaults, the shared bound) and
+  `tests/SharpCoreDB.Tests/Vector/DiskAnnParameterCopyTests.cs` (the logical copy, both layouts).
+  `docs/Vectors/DISKANN_SQL_DDL.md` is rewritten to the syntax that exists (the old page documented a `WITH ( … )`
+  clause no parser accepted). A DISKANN graph is still not persisted across a restart — that is issue #961.
 - **A filtered index is real now: `CREATE [UNIQUE] INDEX … WHERE <predicate>` keeps its filter and a filtered `UNIQUE`
   index constrains exactly the rows the predicate selects (issue #936, phase 2).** Phase 1 refused the statement — honest,
   but it made SQL Server's and EF Core's `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT NULL` unusable. The

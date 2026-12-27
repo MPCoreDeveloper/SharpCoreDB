@@ -8,6 +8,7 @@ namespace SharpCoreDB;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SharpCoreDB.Services;
 
 /// <summary>
 /// Copies a database into another one **logically**: schema through the engine's own DDL, rows through SQL, and the
@@ -300,8 +301,12 @@ internal static class LogicalDatabaseCopy
                     var algorithm = string.IsNullOrWhiteSpace(definition.Algorithm)
                         ? string.Empty
                         : $" USING {definition.Algorithm}";
+
+                    // Issue #960: the graph parameters are part of the definition — a copy that dropped them would
+                    // declare a different index than the source (the same reason the INCLUDE list below is replayed).
+                    var parameters = DiskAnnParameters.FormatClause(definition.Parameters);
                     target.ExecuteSQL(
-                        $"CREATE VECTOR INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){algorithm}");
+                        $"CREATE VECTOR INDEX {definition.Name} ON {tableName}({string.Join(", ", columns.Select(Quote))}){algorithm}{parameters}");
                 }
                 else
                 {

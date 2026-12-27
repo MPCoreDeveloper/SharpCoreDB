@@ -6,6 +6,8 @@ namespace SharpCoreDB.VectorSearch;
 
 using System.Collections.Frozen;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Services;
+using SharpCoreDB.VectorSearch.Index;
 
 /// <summary>
 /// Implements <see cref="IVectorQueryOptimizer"/> by routing eligible queries
@@ -95,12 +97,27 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
         {
             VectorIndexType.Hnsw => $"Vector Index Scan (HNSW, count={index.Count})",
             VectorIndexType.Flat => $"Vector Index Scan (Flat/Exact, count={index.Count})",
+            // The graph's own knobs and the engine that answers with them (issue #960): R, L_build and L_search are
+            // what a query plan reader needs to tell two DISKANN indexes apart.
+            VectorIndexType.DiskAnn when index is DiskAnnIndex graph =>
+                $"Vector Index Scan (DiskAnn, count={index.Count}, R={graph.Config.MaxNeighbors}, " +
+                $"L_build={graph.Config.ConstructionSearchListSize}, L_search={graph.Config.QuerySearchListSize}, " +
+                $"{DiskAnnIndex.EngineId}@{DiskAnnIndex.EngineRevision})",
             _ => $"Vector Index Scan ({index.IndexType})",
         };
     }
 
     /// <inheritdoc />
-    public void BuildIndex(ITable table, string tableName, string columnName, string indexType)
+    public void BuildIndex(ITable table, string tableName, string columnName, string indexType) =>
+        this.BuildIndex(table, tableName, columnName, indexType, parameters: null);
+
+    /// <inheritdoc />
+    public void BuildIndex(
+        ITable table,
+        string tableName,
+        string columnName,
+        string indexType,
+        IReadOnlyDictionary<string, string>? parameters)
     {
         // The SQL parser whitelists FLAT / HNSW / DISKANN (see SqlParser.DDL.cs). DISKANN used to
         // fall into the default arm and silently build a FlatIndex, so `USING DISKANN` produced an
@@ -113,7 +130,42 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
             _ => VectorIndexType.Flat,
         };
 
-        _indexManager.BuildIndex(table, tableName, columnName, type);
+        // The graph parameters the statement named (issue #960). Absent knobs take the VectorSearchOptions defaults,
+        // which the manager owns — so a bare `USING DISKANN` builds from the same table of defaults as before.
+        var diskAnn = type == VectorIndexType.DiskAnn ? CreateDiskAnnConfig(parameters) : null;
+
+        _indexManager.BuildIndex(table, tableName, columnName, type, config: null, diskAnn: diskAnn);
+    }
+
+    /// <summary>
+    /// Turns a declared parameter map into the graph configuration for one build, starting from the manager's
+    /// configured defaults and overriding only the knobs the statement named.
+    /// </summary>
+    /// <param name="parameters">The canonical map, or <see langword="null"/> when the statement named none.</param>
+    /// <returns>The configuration, or <see langword="null"/> when there is nothing to override.</returns>
+    private DiskAnnConfig? CreateDiskAnnConfig(IReadOnlyDictionary<string, string>? parameters)
+    {
+        if (parameters is null || parameters.Count == 0)
+        {
+            return null;
+        }
+
+        DiskAnnConfig defaults = _indexManager.DiskAnnDefaults;
+        return new DiskAnnConfig
+        {
+            MaxNeighbors = DiskAnnParameters.ReadInt(
+                parameters, DiskAnnParameters.MaxNeighbors, defaults.MaxNeighbors),
+            ConstructionSearchListSize = DiskAnnParameters.ReadInt(
+                parameters, DiskAnnParameters.ConstructionListSize, defaults.ConstructionSearchListSize),
+            QuerySearchListSize = DiskAnnParameters.ReadInt(
+                parameters, DiskAnnParameters.QueryListSize, defaults.QuerySearchListSize),
+            Alpha = DiskAnnParameters.ReadDouble(parameters, DiskAnnParameters.Alpha, defaults.Alpha),
+            BuildPasses = DiskAnnParameters.ReadInt(
+                parameters, DiskAnnParameters.BuildPasses, defaults.BuildPasses),
+            TargetRecall = DiskAnnParameters.ReadDouble(
+                parameters, DiskAnnParameters.TargetRecall, defaults.TargetRecall),
+            DistanceFunction = defaults.DistanceFunction,
+        };
     }
 
     /// <inheritdoc />

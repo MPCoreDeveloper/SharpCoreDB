@@ -29,20 +29,20 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
   `spec.md` §3, its tasks and its success criteria; labels `priority:p1`–`p3` (+ `performance` on #962/#966, `type:epic`
   + `type:roadmap` on the epic).
 
-## Phase 2 — E1 (#960): the declared index is configured by the statement that declared it — S/M
+## Phase 2 — E1 (#960): the declared index is configured by the statement that declared it — S/M (done in #960)
 
-- [ ] T006 `Services/SqlParser.DDL.cs:1915-1928`: parse the optional `( key = value, … )` list after `USING DISKANN`;
+- [x] T006 `Services/SqlParser.DDL.cs:1915-1928`: parse the optional `( key = value, … )` list after `USING DISKANN`;
   map `max_neighbors`, `construction_list_size`, `query_list_size`, `alpha`, `build_passes`, `target_recall`; throw on
   an unknown key, a non-numeric value and an out-of-range value (one shared validator with `DiskAnnConfig.Validate`).
-- [ ] T007 Persist the canonical parameter map on `PersistedIndexDto` (additive field, sorted keys, invariant culture)
+- [x] T007 Persist the canonical parameter map on `PersistedIndexDto` (additive field, sorted keys, invariant culture)
   and read it back on reopen instead of re-parsing SQL; keep the SQL text as the record of the statement.
-- [ ] T008 `Interfaces/IVectorQueryOptimizer.cs`: add the parameter-carrying `BuildIndex` overload as a **default
+- [x] T008 `Interfaces/IVectorQueryOptimizer.cs`: add the parameter-carrying `BuildIndex` overload as a **default
   interface member** delegating to today's four-argument one; `VectorQueryOptimizer` and `VectorIndexManager` implement
   it; `VectorIndexManager.BuildIndex` gains a `DiskAnnConfig? diskAnn` overload beside `HnswConfig? config`.
-- [ ] T009 `VectorSearchOptions`: `DefaultDiskAnnMaxNeighbors` / `ConstructionListSize` / `QueryListSize` / `Alpha` /
+- [x] T009 `VectorSearchOptions`: `DefaultDiskAnnMaxNeighbors` / `ConstructionListSize` / `QueryListSize` / `Alpha` /
   `BuildPasses`; `CreateIndex` reads them instead of literals; `GetExplainPlan` gains a DiskANN arm naming count, R,
   L_build, L_search and the engine revision.
-- [ ] T010 `DiskAnnDdlParameterTests` (red first): bare `USING DISKANN` keeps the defaults; `max_neighbors = 64` reaches
+- [x] T010 `DiskAnnDdlParameterTests` (red first): bare `USING DISKANN` keeps the defaults; `max_neighbors = 64` reaches
   `DiskAnnConfig`; unknown key throws and registers nothing; out-of-range throws; parameters survive close/reopen on both
   layouts; explain reports them. Plus `docs/Vectors/DISKANN_SQL_DDL.md` rewritten to the syntax that exists and a
   `docs/CHANGELOG.md` entry.

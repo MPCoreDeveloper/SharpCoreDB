@@ -128,17 +128,33 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="columnName">The VECTOR column containing float[] or byte[] data.</param>
     /// <param name="indexType">The index type to build.</param>
     /// <param name="config">Optional HNSW config (uses defaults from options if null).</param>
+    /// <param name="diskAnn">
+    /// Optional DiskANN graph parameters — the <c>USING DISKANN ( … )</c> knobs (issue #960) — used instead of the
+    /// <see cref="VectorSearchOptions"/> defaults when the index type is <see cref="VectorIndexType.DiskAnn"/>. The
+    /// dimensionality is filled in from the data whatever the caller passed.
+    /// </param>
     /// <returns>The built index.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="diskAnn"/> was given for an index type that is not DiskANN.
+    /// </exception>
     public IVectorIndex BuildIndex(
         ITable table,
         string tableName,
         string columnName,
         VectorIndexType indexType,
-        HnswConfig? config = null)
+        HnswConfig? config = null,
+        DiskAnnConfig? diskAnn = null)
     {
         ArgumentNullException.ThrowIfNull(table);
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+
+        if (diskAnn is not null && indexType != VectorIndexType.DiskAnn)
+        {
+            throw new ArgumentException(
+                $"DiskANN parameters only apply to a DISKANN index — this build asks for {indexType}",
+                nameof(diskAnn));
+        }
 
         var key = MakeKey(tableName, columnName);
 
@@ -156,7 +172,7 @@ public sealed class VectorIndexManager : IDisposable
             var rows = table.Select();
             int dimensions = DetectDimensions(rows, columnName);
 
-            var index = CreateIndex(indexType, dimensions, config);
+            var index = CreateIndex(indexType, dimensions, config, diskAnn);
 
             // Add all existing vectors with sequential IDs
             long id = 0;
@@ -247,7 +263,25 @@ public sealed class VectorIndexManager : IDisposable
         _manifests.Clear();
     }
 
-    private IVectorIndex CreateIndex(VectorIndexType indexType, int dimensions, HnswConfig? config)
+    /// <summary>
+    /// Gets the DiskANN parameters a build without a declared parameter list uses: the
+    /// <see cref="VectorSearchOptions"/> dials, with the dimensionality filled in by the build (issue #960).
+    /// </summary>
+    internal DiskAnnConfig DiskAnnDefaults => new()
+    {
+        MaxNeighbors = _options.DefaultDiskAnnMaxNeighbors,
+        ConstructionSearchListSize = _options.DefaultDiskAnnConstructionListSize,
+        QuerySearchListSize = _options.DefaultDiskAnnQueryListSize,
+        Alpha = _options.DefaultDiskAnnAlpha,
+        BuildPasses = _options.DefaultDiskAnnBuildPasses,
+        TargetRecall = DiskAnnConfig.DefaultTargetRecall,
+    };
+
+    private IVectorIndex CreateIndex(
+        VectorIndexType indexType,
+        int dimensions,
+        HnswConfig? config,
+        DiskAnnConfig? diskAnn)
     {
         return indexType switch
         {
@@ -258,15 +292,31 @@ public sealed class VectorIndexManager : IDisposable
                 M = _options.DefaultM,
                 EfConstruction = _options.DefaultEfConstruction,
             }),
-            VectorIndexType.DiskAnn => new DiskAnnIndex(new DiskAnnConfig
-            {
-                Dimensions = dimensions,
-                MaxNeighbors = 32,
-                ConstructionSearchListSize = 200,
-                QuerySearchListSize = 100,
-                TargetRecall = 0.95
-            }),
+            VectorIndexType.DiskAnn => new DiskAnnIndex(ResolveDiskAnnConfig(dimensions, diskAnn)),
             _ => throw new ArgumentOutOfRangeException(nameof(indexType), indexType, "Unsupported vector index type")
+        };
+    }
+
+    /// <summary>
+    /// Completes a DiskANN configuration for one build: the declared (or default) knobs with the dimensionality the
+    /// data has, so a parameter never has to name dimensions it cannot know.
+    /// </summary>
+    /// <param name="dimensions">The dimensionality detected from the table.</param>
+    /// <param name="diskAnn">The declared parameters, or <see langword="null"/> for the configured defaults.</param>
+    /// <returns>The configuration the graph is built with.</returns>
+    private DiskAnnConfig ResolveDiskAnnConfig(int dimensions, DiskAnnConfig? diskAnn)
+    {
+        var source = diskAnn ?? this.DiskAnnDefaults;
+        return new DiskAnnConfig
+        {
+            Dimensions = dimensions,
+            DistanceFunction = source.DistanceFunction,
+            MaxNeighbors = source.MaxNeighbors,
+            ConstructionSearchListSize = source.ConstructionSearchListSize,
+            QuerySearchListSize = source.QuerySearchListSize,
+            TargetRecall = source.TargetRecall,
+            Alpha = source.Alpha,
+            BuildPasses = source.BuildPasses,
         };
     }
 

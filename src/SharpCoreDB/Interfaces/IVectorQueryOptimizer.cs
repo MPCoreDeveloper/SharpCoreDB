@@ -63,6 +63,33 @@ public interface IVectorQueryOptimizer
     void BuildIndex(ITable table, string tableName, string columnName, string indexType);
 
     /// <summary>
+    /// Builds or rebuilds a vector index with the graph parameters the declaring statement named — the
+    /// <c>USING DISKANN ( max_neighbors = 64, … )</c> list (issue #960) — instead of the implementation's own defaults.
+    /// </summary>
+    /// <param name="table">The table containing vector data.</param>
+    /// <param name="tableName">The table name for registry keying.</param>
+    /// <param name="columnName">The VECTOR column name.</param>
+    /// <param name="indexType">The index type ("FLAT", "HNSW" or "DISKANN").</param>
+    /// <param name="parameters">
+    /// The canonical parameter map the definition carries (<c>SharpCoreDB.Services.DiskAnnParameters</c>), or
+    /// <see langword="null"/> when the statement named none.
+    /// </param>
+    /// <remarks>
+    /// A default interface member, so an optimizer written before the parameter channel keeps compiling: it delegates
+    /// to <see cref="BuildIndex(ITable, string, string, string)"/> and simply ignores the parameters — its index is
+    /// built with its own defaults, which is exactly what it did before. <c>USING DISKANN(knob = value)</c> is still
+    /// honoured by the engine's definition, so nothing is silently lost from the catalogue when such an optimizer is
+    /// installed.
+    /// </remarks>
+    void BuildIndex(
+        ITable table,
+        string tableName,
+        string columnName,
+        string indexType,
+        IReadOnlyDictionary<string, string>? parameters)
+        => BuildIndex(table, tableName, columnName, indexType);
+
+    /// <summary>
     /// Drops a vector index from the registry.
     /// </summary>
     /// <param name="tableName">The table name.</param>
