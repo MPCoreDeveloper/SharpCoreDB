@@ -34,8 +34,13 @@ public interface IVectorQueryOptimizer
     /// <param name="queryVector">The query vector (float[], byte[], or JSON string).</param>
     /// <param name="limit">Maximum number of results (k).</param>
     /// <param name="noEncrypt">Whether to bypass encryption.</param>
-    /// <returns>Pre-sorted results with a "distance" key included, ordered closest first.</returns>
-    List<Dictionary<string, object>> ExecuteOptimized(
+    /// <returns>
+    /// Pre-sorted results with a "distance" key included, ordered closest first — all <paramref name="limit"/> of them,
+    /// or <see langword="null"/> when the optimizer cannot answer the query exactly (issue #962: a hit that cannot be
+    /// resolved to its row, or an index without a recorded row-key map). The caller then scans: a shorter answer, or one
+    /// guessed from a position, is never an acceptable substitute.
+    /// </returns>
+    List<Dictionary<string, object>>? ExecuteOptimized(
         ITable table,
         string tableName,
         string vectorColumnName,

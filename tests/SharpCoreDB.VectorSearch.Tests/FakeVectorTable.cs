@@ -16,9 +16,12 @@ using SharpCoreDB.Services;
 internal sealed class FakeVectorTable : ITable
 {
     private readonly List<Dictionary<string, object>> _rows;
+    private readonly int _primaryKeyIndex;
 
-    public FakeVectorTable(int dimensions, int rowCount)
+    public FakeVectorTable(int dimensions, int rowCount, int primaryKeyIndex = 0)
     {
+        _primaryKeyIndex = primaryKeyIndex;
+
         var rng = new Random(42);
         _rows = new List<Dictionary<string, object>>(rowCount);
         for (int i = 0; i < rowCount; i++)
@@ -50,7 +53,7 @@ internal sealed class FakeVectorTable : ITable
     public List<string> Columns { get; }
     public List<DataType> ColumnTypes { get; }
     public string DataFile { get; set; } = string.Empty;
-    public int PrimaryKeyIndex => 0;
+    public int PrimaryKeyIndex => _primaryKeyIndex;
     public bool HasInternalRowId => false;
     public List<bool> IsAuto { get; } = [false, false];
     public List<bool> IsNotNull { get; } = [false, false];
@@ -60,11 +63,44 @@ internal sealed class FakeVectorTable : ITable
     public List<CollationType> ColumnCollations { get; } = [CollationType.Binary, CollationType.Binary];
     public List<string?> ColumnLocaleNames { get; } = [null, null];
 
+    /// <summary>Gets how many table reads (any <c>Select</c> form) the code under test issued.</summary>
+    internal int TableReads { get; private set; }
+
+    /// <summary>Gets how many point lookups by key the code under test issued.</summary>
+    internal int KeyLookups { get; private set; }
+
+    /// <summary>Resets the read counters, so a test measures only the query it runs afterwards.</summary>
+    internal void ResetCounts()
+    {
+        this.TableReads = 0;
+        this.KeyLookups = 0;
+    }
+
+    /// <summary>Removes a row by its primary key value, as a DELETE would (which shifts the later positions).</summary>
+    /// <param name="key">The key of the row to remove.</param>
+    internal void RemoveRow(object key)
+    {
+        if (_primaryKeyIndex < 0)
+        {
+            return;
+        }
+
+        _rows.RemoveAll(row =>
+            row.TryGetValue(Columns[_primaryKeyIndex], out var value) && Equals(value, key));
+    }
+
     // ── Data access ──
     public List<Dictionary<string, object>> Select(string? where = null, string? orderBy = null, bool asc = true)
-        => _rows;
+    {
+        this.TableReads++;
+        return _rows;
+    }
+
     public List<Dictionary<string, object>> Select(string? where, string? orderBy, bool asc, bool noEncrypt)
-        => _rows;
+    {
+        this.TableReads++;
+        return _rows;
+    }
 
     // ── Stubs (not used in vector tests) ──
     public void Insert(Dictionary<string, object> row) { }
@@ -72,7 +108,17 @@ internal sealed class FakeVectorTable : ITable
     public long[] InsertBatchFromBuffer(ReadOnlySpan<byte> encodedData, int rowCount) => [];
     public void Update(string? where, Dictionary<string, object> updates) { }
     public void Delete(string? where) { }
-    public Dictionary<string, object>? FindByPrimaryKey(object key) => null;
+    public Dictionary<string, object>? FindByPrimaryKey(object key)
+    {
+        this.KeyLookups++;
+        if (_primaryKeyIndex < 0)
+        {
+            return null;
+        }
+
+        return _rows.FirstOrDefault(row =>
+            row.TryGetValue(Columns[_primaryKeyIndex], out var value) && Equals(value, key));
+    }
     public List<Dictionary<string, object>> FindByIndex(string column, object value) => [];
     public bool UpdateByPrimaryKey(object key, Dictionary<string, object> updates) => false;
     public bool DeleteByPrimaryKey(object key) => false;

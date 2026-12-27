@@ -5,6 +5,7 @@
 namespace SharpCoreDB.VectorSearch;
 
 using System.Collections.Frozen;
+using SharpCoreDB.Constants;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.Services;
 using SharpCoreDB.VectorSearch.Index;
@@ -41,7 +42,7 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
     }
 
     /// <inheritdoc />
-    public List<Dictionary<string, object>> ExecuteOptimized(
+    public List<Dictionary<string, object>>? ExecuteOptimized(
         ITable table,
         string tableName,
         string vectorColumnName,
@@ -69,21 +70,51 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
         // Execute index search — returns pre-sorted top-k by distance
         var searchResults = index.Search(query, limit);
 
-        // Fetch full rows from the table and inject distance
-        var allRows = table.Select(null, null, true, noEncrypt);
+        // Resolve the k hits by row key (issue #962): an id is the row's position when the index was built, and the key
+        // recorded at build time turns a hit into that row — k point lookups instead of materialising the whole table.
         var results = new List<Dictionary<string, object>>(searchResults.Count);
-
         foreach (var sr in searchResults)
         {
-            if (sr.Id >= 0 && sr.Id < allRows.Count)
+            if (!_indexManager.TryGetRowKey(tableName, vectorColumnName, sr.Id, out var rowKey))
             {
-                var row = new Dictionary<string, object>(allRows[(int)sr.Id]);
-                row["distance"] = sr.Distance;
-                results.Add(row);
+                // No map (a keyless table, or an index built elsewhere): the caller scans rather than guesses.
+                return null;
             }
+
+            var row = table.FindByPrimaryKey(rowKey);
+            if (row is null)
+            {
+                // The row is gone (deleted since the build, or the index is stale): an answer that silently drops it
+                // would be shorter than k, so the caller scans.
+                return null;
+            }
+
+            var copy = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
+            StripHiddenColumns(copy);
+            copy["distance"] = sr.Distance;
+            results.Add(copy);
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Removes the hidden storage columns (<c>_rowid</c>, <c>__scdb_vrowid</c>) from a row read by key: a scan strips
+    /// them, so an optimized row must not carry them either — <c>SELECT *</c> would otherwise show a different column
+    /// set with an index than without one (issue #962).
+    /// </summary>
+    /// <param name="row">The row to clean.</param>
+    private static void StripHiddenColumns(Dictionary<string, object> row)
+    {
+        if (row.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var column in row.Keys.Where(PersistenceConstants.IsHiddenInternalColumnName).ToList())
+        {
+            row.Remove(column);
+        }
     }
 
     /// <inheritdoc />

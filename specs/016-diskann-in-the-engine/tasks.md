@@ -62,21 +62,21 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 - [x] T016 Verify the restore does not double-count the engine's build (build counter / `GraphBuildCount`), and that the
   restored graph returns the same ids and distances as the built one.
 
-## Phase 4 — E3 (#962): a vector query reads k rows, not the table — M
+## Phase 4 — E3 (#962): a vector query reads k rows, not the table — M (done in #962; T021 open — needs a quiet machine)
 
-- [ ] T017 An id → row-key map built in `VectorIndexManager.BuildIndex` (primary key value, else the internal `_rowid`),
+- [x] T017 An id → row-key map built in `VectorIndexManager.BuildIndex` (primary key value, else the internal `_rowid`),
   kept beside the index, covered by the vector fingerprint, and invalidated with it.
-- [ ] T018 `VectorQueryOptimizer.ExecuteOptimized`: resolve each hit through the map (`FindByPrimaryKey` / the `_rowid`
+- [x] T018 `VectorQueryOptimizer.ExecuteOptimized`: resolve each hit through the map (`FindByPrimaryKey` / the `_rowid`
   locator) instead of `table.Select(null, null, true, noEncrypt)`; keep the `distance` column and the row order; decline
   (return null) when the map is missing or an id does not resolve.
-- [ ] T019 `VectorQueryRowFetchTests` (red first, with a counting `ITable` decorator): k rows read, not N; the Flat answer
+- [x] T019 `VectorQueryRowFetchTests` (red first, with a counting `ITable` decorator): k rows read, not N; the Flat answer
   equals the scan; a keyless table resolves through `_rowid`; a delete that shifts `Select()` order still returns the
   right rows; no map → the query scans.
-- [ ] T020 Parity: the existing `VectorQueryOptimizerTests` and the DML projection tests stay green; an optimized answer
+- [x] T020 Parity: the existing `VectorQueryOptimizerTests` and the DML projection tests stay green; an optimized answer
   equals the scan answer for the same corpus and engine.
 - [ ] T021 Measure (constitution III): 100,000 rows, encrypted and `NoEncryptMode=true` side by side, through this
   repository's harness; materialised rows and qps recorded in `docs/Vectors/PERFORMANCE_NOTES.md` with the harness cited.
-- [ ] T022 `docs/CHANGELOG.md` entry.
+- [x] T022 `docs/CHANGELOG.md` entry.
 
 ## Phase 5 — E4 (#963): writes keep the index in step (or drop it) — M
 

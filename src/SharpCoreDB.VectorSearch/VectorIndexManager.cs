@@ -20,6 +20,13 @@ public sealed class VectorIndexManager : IDisposable
     private readonly ConcurrentDictionary<string, IVectorIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ArtifactManifest> _manifests = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _buildLock = new();
+
+    /// <summary>
+    /// The row key (the primary key value, or the hidden <c>_rowid</c> of a keyless table) of every index id, per index
+    /// (issue #962). The id a search reports is a row's position in one read; the key is what turns the hit into that
+    /// row — <see cref="ITable.FindByPrimaryKey"/> — instead of materialising the whole table to index into it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, object[]> _rowKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly VectorSearchOptions _options;
 
     /// <summary>
@@ -190,16 +197,91 @@ public sealed class VectorIndexManager : IDisposable
 
         _manifests.TryRemove(key, out _);
 
-        // Read all rows to determine dimensions and populate index
-        var rows = table.Select();
+        // Read all rows to determine dimensions and populate the index. The hidden storage columns come along so each
+        // row's key can be recorded beside its id (issue #962).
+        var rows = table.SelectIncludingRowId(null, null, true, false);
         int dimensions = DetectDimensions(rows, columnName);
 
         var index = CreateIndex(indexType, dimensions, config, diskAnn);
         Populate(index, rows, columnName, dimensions);
         _indexes[key] = index;
+        RememberRowKeys(key, table, rows);
         PublishVerifiedManifest(key, index, indexType);
 
         return index;
+    }
+
+    /// <summary>
+    /// Records (or drops) the id → row-key map of an index: the primary key value when the table has one, otherwise the
+    /// hidden <c>_rowid</c> of a keyless single-file table. A table without a usable key records no map, and the
+    /// optimizer then declines the query so it scans — never guesses a row from a position (issue #962).
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="table">The table the rows came from.</param>
+    /// <param name="rows">The rows in build order, hidden storage columns included.</param>
+    private void RememberRowKeys(string key, ITable table, List<Dictionary<string, object>> rows)
+    {
+        if (BuildRowKeys(table, rows) is { } rowKeys)
+        {
+            _rowKeys[key] = rowKeys;
+        }
+        else
+        {
+            _rowKeys.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>
+    /// Reads the row key of every id the build assigned: the key column's value, or <see langword="null"/> when the
+    /// table has no key column or a row has no value for it.
+    /// </summary>
+    /// <param name="table">The table the rows came from.</param>
+    /// <param name="rows">The rows in build order.</param>
+    /// <returns>The key of each id, or <see langword="null"/> when the rows cannot be addressed by key.</returns>
+    private static object[]? BuildRowKeys(ITable table, List<Dictionary<string, object>> rows)
+    {
+        int keyIndex = table.PrimaryKeyIndex;
+        if (keyIndex < 0 || keyIndex >= table.Columns.Count)
+        {
+            return null;
+        }
+
+        var keyColumn = table.Columns[keyIndex];
+        var keys = new object[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (!rows[i].TryGetValue(keyColumn, out var key) || key is null or DBNull)
+            {
+                return null;
+            }
+
+            keys[i] = key;
+        }
+
+        return keys;
+    }
+
+    /// <summary>
+    /// Gets the row key an index id names (issue #962), or <see langword="false"/> when the index carries no map — a
+    /// table without a key, or an index this manager did not build or restore.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column.</param>
+    /// <param name="id">The index id a search result carries.</param>
+    /// <param name="rowKey">The row key, when one is recorded.</param>
+    /// <returns><see langword="true"/> when the id resolves to a recorded row key.</returns>
+    internal bool TryGetRowKey(string tableName, string columnName, long id, out object rowKey)
+    {
+        rowKey = string.Empty;
+        if (!_rowKeys.TryGetValue(MakeKey(tableName, columnName), out var keys) ||
+            id < 0 ||
+            id >= keys.LongLength)
+        {
+            return false;
+        }
+
+        rowKey = keys[id];
+        return true;
     }
 
     /// <summary>
@@ -295,6 +377,7 @@ public sealed class VectorIndexManager : IDisposable
     {
         var key = MakeKey(tableName, columnName);
         _manifests.TryRemove(key, out _);
+        _rowKeys.TryRemove(key, out _);
         if (_indexes.TryRemove(key, out var index))
         {
             index.Dispose();
@@ -314,6 +397,7 @@ public sealed class VectorIndexManager : IDisposable
 
         _indexes.Clear();
         _manifests.Clear();
+        _rowKeys.Clear();
     }
 
     /// <summary>
@@ -471,14 +555,21 @@ public sealed class VectorIndexManager : IDisposable
                     existing.Dispose();
                 }
 
-                _indexes[key] = isDiskAnn
+                IVectorIndex restored = isDiskAnn
                     ? DiskAnnIndex.FromGraphBytes(artifact)
                     : HnswPersistence.Deserialize(artifact);
+
+                // The ids in the artifact name the rows the build read, in that order — and the engine checked the
+                // fingerprint against the table before calling here, so those are the rows it holds now. Read their
+                // keys again, or the restored index could not resolve a hit to its row (#962).
+                RememberRowKeys(key, table, table.SelectIncludingRowId(null, null, true, false));
+                _indexes[key] = restored;
                 return true;
             }
             catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or ArtifactException)
             {
                 _indexes.TryRemove(key, out _);
+                _rowKeys.TryRemove(key, out _);
                 return false;
             }
         }

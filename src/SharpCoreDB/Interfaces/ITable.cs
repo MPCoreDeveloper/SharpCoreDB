@@ -311,6 +311,20 @@ public interface ITable
     List<Dictionary<string, object>> Select(string? where, string? orderBy, bool asc, bool noEncrypt);
 
     /// <summary>
+    /// Selects rows including the hidden internal storage columns (<c>_rowid</c>, and <c>__scdb_vrowid</c> in virtual
+    /// integer rowid mode). The vector index reads its rows through this while it builds, so it can record each row's
+    /// key and resolve a hit to its row instead of to a position in a fresh read (issue #962). A table with no hidden
+    /// columns answers as <see cref="Select(string?, string?, bool, bool)"/> does.
+    /// </summary>
+    /// <param name="where">The where clause string.</param>
+    /// <param name="orderBy">The column to order by.</param>
+    /// <param name="asc">Whether to order ascending.</param>
+    /// <param name="noEncrypt">If true, bypasses encryption for this select.</param>
+    /// <returns>The selected rows, hidden storage columns included.</returns>
+    List<Dictionary<string, object>> SelectIncludingRowId(string? where, string? orderBy, bool asc, bool noEncrypt) =>
+        Select(where, orderBy, asc, noEncrypt);
+
+    /// <summary>
     /// Updates rows in the table.
     /// </summary>
     /// <param name="where">The where clause string.</param>
