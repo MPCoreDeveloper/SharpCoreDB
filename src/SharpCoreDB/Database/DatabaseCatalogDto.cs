@@ -187,6 +187,20 @@ public sealed class PersistedIndexDto
     /// </summary>
     public List<string>? IncludedColumns { get; set; }
 
+    /// <summary>
+    /// Gets or sets the predicate of a filtered index — the text after <c>WHERE</c> of
+    /// <c>CREATE [UNIQUE] INDEX … WHERE &lt;predicate&gt;</c> (issue #936) — or <see langword="null"/> for an index over
+    /// every row.
+    /// <para>
+    /// The engine's indexes still hold every row, so a lookup through a filtered index answers a superset and the filter
+    /// changes exactly one thing: a <c>UNIQUE</c> filtered index constrains the rows that satisfy the predicate and the
+    /// others are not in the index at all — which is what lets a <c>WHERE email IS NOT NULL</c> index sit beside two
+    /// NULL rows. A non-unique filtered index is therefore a declaration the catalogue reports
+    /// (<c>sys.indexes.has_filter</c>/<c>filter_definition</c>) that costs the write path nothing.
+    /// </para>
+    /// </summary>
+    public string? Filter { get; set; }
+
     /// <summary>Gets or sets the statement that declared it, so a rebuild is exact.</summary>
     public string? Sql { get; set; }
 }

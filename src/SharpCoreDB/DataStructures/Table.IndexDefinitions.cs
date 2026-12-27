@@ -36,6 +36,13 @@ public partial class Table
     /// </summary>
     private readonly List<List<string>> compositeUniqueDefinitionColumns = [];
 
+    /// <summary>
+    /// The filtered <c>UNIQUE</c> index definitions (issue #936) — the columns their uniqueness spans and the predicate
+    /// that decides which rows they constrain. Refreshed with <see cref="compositeUniqueDefinitionColumns"/>; the
+    /// uniqueness check reads this view, so a table with no filtered unique index pays a count test and nothing else.
+    /// </summary>
+    private readonly List<FilteredUniqueDefinition> filteredUniqueDefinitions = [];
+
     /// <inheritdoc />
     public IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions
     {
@@ -119,15 +126,38 @@ public partial class Table
     }
 
     /// <summary>
-    /// Recomputes the composite UNIQUE definition view the uniqueness check reads. The caller holds
+    /// One filtered <c>UNIQUE</c> index definition: the columns its uniqueness spans and the predicate that decides
+    /// which rows it constrains (issue #936).
+    /// </summary>
+    /// <param name="Columns">The index's key columns.</param>
+    /// <param name="Filter">The predicate, as the statement wrote it after <c>WHERE</c>.</param>
+    private sealed record FilteredUniqueDefinition(List<string> Columns, string Filter);
+
+    /// <summary>
+    /// Recomputes the composite and filtered UNIQUE definition views the uniqueness check reads. The caller holds
     /// <c>_indexDefinitionLock</c>.
     /// </summary>
     private void RebuildCompositeUniqueDefinitionColumns()
     {
         this.compositeUniqueDefinitionColumns.Clear();
+        this.filteredUniqueDefinitions.Clear();
         foreach (var definition in this.registeredIndexDefinitions)
         {
-            if (definition.IsUnique && definition.Columns is { Count: > 1 } columns)
+            if (!definition.IsUnique || definition.Columns is not { Count: > 0 } columns)
+            {
+                continue;
+            }
+
+            // Issue #936: a filtered UNIQUE index constrains the rows that satisfy its predicate and no others, so it is
+            // not a plain tuple constraint — it gets its own predicate-gated check (Table.UniqueKeys), which is why it
+            // stays out of the tuple list.
+            if (!string.IsNullOrWhiteSpace(definition.Filter))
+            {
+                this.filteredUniqueDefinitions.Add(new FilteredUniqueDefinition([.. columns], definition.Filter));
+                continue;
+            }
+
+            if (columns.Count > 1)
             {
                 this.compositeUniqueDefinitionColumns.Add([.. columns]);
             }
@@ -186,7 +216,10 @@ public partial class Table
                     // Issue #932: a covering definition registers its payload before the index is built from the rows,
                     // so the build captures it for every row.
                     this.AttachCoveringPayload(definition, column);
-                    this.CreateBTreeIndex(definition.Name!, column, definition.IsUnique);
+                    // Issue #936: a filtered index registers a non-unique engine index — the lookup stays a superset
+                    // and the uniqueness over the predicate's rows is the predicate-gated check's job, never the hash
+                    // index's (which would refuse rows the predicate excludes).
+                    this.CreateBTreeIndex(definition.Name!, column, definition.IsUnique && definition.Filter is null);
                 }
 
                 break;
@@ -204,7 +237,9 @@ public partial class Table
             default:
                 if (!this.HasIndex(definition.Name!))
                 {
-                    this.CreateHashIndex(definition.Name!, column, definition.IsUnique);
+                    // Issue #936: same as the B-tree branch — a filtered UNIQUE index is non-unique in the engine and
+                    // constrained by the predicate-gated check instead.
+                    this.CreateHashIndex(definition.Name!, column, definition.IsUnique && definition.Filter is null);
                 }
 
                 // Issue #932: a definition that lists INCLUDE columns registers its covering payload on the hash index

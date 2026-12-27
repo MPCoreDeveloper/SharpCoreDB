@@ -18,18 +18,6 @@ internal static class CreateIndexInclude
         "CREATE CLUSTERED INDEX is not supported: the declared primary key is the table's one ordered index; create the index as NONCLUSTERED.";
 
     /// <summary>
-    /// The refusal of a filtered index — <c>CREATE [UNIQUE] INDEX … WHERE &lt;pred&gt;</c> (issue #936). The engine's
-    /// indexes store every row, so a <c>WHERE</c> clause used to be dropped silently: a filtered <c>UNIQUE</c> index
-    /// enforced uniqueness on rows SQLite and SQL Server exclude, and <c>PRAGMA index_list</c> reported
-    /// <c>partial = 1</c> for an index that was not partial. Wording is shared by both layouts.
-    /// </summary>
-    /// <param name="indexName">The index the statement named.</param>
-    /// <returns>The exception the statement fails with.</returns>
-    internal static InvalidOperationException FilteredIndexNotSupported(string indexName) => new(
-        $"Filtered indexes are not supported: index '{indexName}' was declared with WHERE; " +
-        "drop the WHERE clause or create the index over all rows.");
-
-    /// <summary>
     /// The <c>WITH ( … )</c> index options SQL Server scripts and scaffolders emit (issue #934). They are performance
     /// hints: the engine stores no index option, so each is accepted as a documented no-op. An option outside this list
     /// is refused by name instead of being dropped in silence. <c>DROP_EXISTING</c> is the one option that changes what
@@ -120,29 +108,38 @@ internal static class CreateIndexInclude
     }
 
     /// <summary>
-    /// Reads the trailing clauses of a <c>CREATE INDEX</c> after the key column list: <c>USING method</c> and
-    /// <c>INCLUDE (…)</c>, each at most once, in either order. A method written after <c>INCLUDE</c> used to be skipped,
-    /// so the index silently became a hash index instead of the one declared. A <c>WHERE</c> clause is refused with a
-    /// named message instead of being dropped (issue #936).
+    /// The clauses a <c>CREATE INDEX</c> carries after its key column list (issues #931, #934, #936).
+    /// </summary>
+    /// <param name="Method">The <c>USING</c> method named after the column list, or <see langword="null"/> when there is none.</param>
+    /// <param name="IncludedColumns">The <c>INCLUDE</c> columns in declaration order; empty when the clause is absent.</param>
+    /// <param name="DropExisting">Whether <c>WITH (DROP_EXISTING = ON)</c> was read.</param>
+    /// <param name="Filter">The <c>WHERE</c> predicate as written, or <see langword="null"/> for an index over all rows.</param>
+    internal readonly record struct CreateIndexTail(
+        string? Method, List<string> IncludedColumns, bool DropExisting, string? Filter);
+
+    /// <summary>
+    /// Reads the trailing clauses of a <c>CREATE INDEX</c> after the key column list: <c>USING method</c>,
+    /// <c>INCLUDE (…)</c>, <c>WHERE &lt;predicate&gt;</c> and the <c>WITH ( … )</c> / <c>ON &lt;filegroup&gt;</c> hints,
+    /// each at most once, in either order. A method written after <c>INCLUDE</c> used to be skipped, so the index
+    /// silently became a hash index instead of the one declared. A <c>WHERE</c> clause used to be dropped in silence
+    /// (issue #936): the definition registered was an unfiltered index and a filtered <c>UNIQUE</c> index then refused
+    /// rows the predicate excludes. It is read as the index's filter now.
     /// </summary>
     /// <param name="text">The statement text.</param>
     /// <param name="afterColumns">The position just past the closing parenthesis of the key column list.</param>
     /// <param name="methodAlreadyRead">Whether a <c>USING</c> clause before the column list already named the method.</param>
-    /// <param name="indexName">The index the statement named, for the <c>WHERE</c> refusal.</param>
-    /// <param name="method">The method named after the column list, or <see langword="null"/> when there is none.</param>
-    /// <param name="includedColumns">The <c>INCLUDE</c> columns in declaration order; empty when the clause is absent.</param>
-    internal static void ReadTrailingClauses(
+    /// <param name="indexName">The index the statement named, for the message of a malformed statement.</param>
+    /// <returns>The clauses that were read; see <see cref="CreateIndexTail"/>.</returns>
+    internal static CreateIndexTail ReadTrailingClauses(
         ReadOnlySpan<char> text,
         int afterColumns,
         bool methodAlreadyRead,
-        string indexName,
-        out string? method,
-        out List<string> includedColumns,
-        out bool dropExisting)
+        string indexName)
     {
-        method = null;
-        includedColumns = [];
-        dropExisting = false;
+        string? method = null;
+        List<string> includedColumns = [];
+        bool dropExisting = false;
+        string? filter = null;
         var seenInclude = false;
         for (int cursor = afterColumns; cursor < text.Length;)
         {
@@ -166,12 +163,18 @@ internal static class CreateIndexInclude
                 continue;
             }
 
-            // Issue #936: the engine's indexes hold every row, so a filter cannot be honoured. It used to be dropped in
-            // silence - the index was created unfiltered and a filtered UNIQUE index then rejected rows the predicate
-            // excludes. Refuse the statement instead, naming the index.
-            if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "WHERE", out _))
+            // Issue #936: the WHERE clause is the index's filter. It used to be dropped in silence — the index was
+            // registered unfiltered and a filtered UNIQUE index then rejected rows the predicate excludes. The predicate
+            // is recorded on the definition and enforced over the rows it selects.
+            if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "WHERE", out int afterWhere))
             {
-                throw FilteredIndexNotSupported(indexName);
+                if (filter is not null)
+                {
+                    throw new InvalidOperationException("CREATE INDEX has more than one WHERE clause");
+                }
+
+                cursor = ReadFilterPredicate(text, afterWhere, indexName, out filter);
+                continue;
             }
 
             // Issue #934: SQL Server's index options. The allow-list is accepted as documented no-ops; any other option
@@ -192,6 +195,8 @@ internal static class CreateIndexInclude
 
             break;
         }
+
+        return new CreateIndexTail(method, includedColumns, dropExisting, filter);
     }
 
     /// <summary>
@@ -295,6 +300,131 @@ internal static class CreateIndexInclude
         }
 
         return closeParen + 1;
+    }
+
+    /// <summary>
+    /// Reads the predicate of a filtered index — the text after <c>WHERE</c>, up to the clause that follows it
+    /// (issue #936). SQL Server writes <c>WHERE</c> after <c>INCLUDE</c> and before <c>WITH ( … )</c> /
+    /// <c>ON [PRIMARY]</c>, so the predicate ends at the first top-level <c>WITH (</c>, <c>ON &lt;name&gt;</c> or
+    /// <c>;</c>, or at the end of the statement. A string literal and a quoted identifier are skipped as one token and a
+    /// parenthesised sub-expression cannot end the predicate, so <c>WHERE email IS NOT NULL AND name &lt;&gt; 'x ON y'</c>
+    /// reads whole.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="afterWhere">The position just past the <c>WHERE</c> keyword.</param>
+    /// <param name="indexName">The index the statement named, for the message of an empty predicate.</param>
+    /// <param name="filter">The predicate text, trimmed; never empty.</param>
+    /// <returns>The position of the clause that ended the predicate, or the end of the statement.</returns>
+    private static int ReadFilterPredicate(ReadOnlySpan<char> text, int afterWhere, string indexName, out string filter)
+    {
+        int start = SqlIdentifierScanner.SkipWhitespace(text, afterWhere);
+        int cursor = start;
+        int depth = 0;
+        while (cursor < text.Length)
+        {
+            char current = text[cursor];
+            if (current == '\'')
+            {
+                cursor = SkipStringLiteral(text, cursor);
+                continue;
+            }
+
+            if (current is '"' or '[' or '`'
+                && SqlIdentifierScanner.TryReadIdentifier(text, cursor, out _, out int quotedEnd))
+            {
+                cursor = quotedEnd;
+                continue;
+            }
+
+            if (current == '(')
+            {
+                depth++;
+                cursor++;
+                continue;
+            }
+
+            if (current == ')')
+            {
+                if (depth == 0)
+                {
+                    break; // the statement's own parenthesis cannot be inside the predicate
+                }
+
+                depth--;
+                cursor++;
+                continue;
+            }
+
+            if (depth == 0 && IsFilterTerminator(text, cursor, current))
+            {
+                break;
+            }
+
+            cursor++;
+        }
+
+        filter = text[start..cursor].Trim().ToString();
+        if (filter.Length == 0)
+        {
+            throw new InvalidOperationException($"CREATE INDEX WHERE on index {indexName} requires a predicate");
+        }
+
+        return cursor;
+    }
+
+    /// <summary>
+    /// Whether a top-level <c>;</c>, <c>WITH (</c> or <c>ON &lt;name&gt;</c> at <paramref name="cursor"/> ends the
+    /// predicate of a filtered index.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="cursor">The position being scanned; the clause keyword stays where it is, so the caller reads it.</param>
+    /// <param name="current">The character at <paramref name="cursor"/>.</param>
+    /// <returns><see langword="true"/> when the predicate ends here.</returns>
+    private static bool IsFilterTerminator(ReadOnlySpan<char> text, int cursor, char current)
+    {
+        if (current == ';')
+        {
+            return true;
+        }
+
+        if (SqlIdentifierScanner.TrySkipKeyword(text, cursor, "WITH", out int afterWith))
+        {
+            int open = SqlIdentifierScanner.SkipWhitespace(text, afterWith);
+            if (open < text.Length && text[open] == '(')
+            {
+                return true;
+            }
+        }
+
+        return SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out int afterOn)
+            && SqlIdentifierScanner.TryReadIdentifier(text, SqlIdentifierScanner.SkipWhitespace(text, afterOn), out _, out _);
+    }
+
+    /// <summary>Skips the <c>'…'</c> literal starting at <paramref name="start"/>; a doubled quote is one character.</summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="start">The position of the opening quote.</param>
+    /// <returns>The position just past the closing quote, or the end of the text.</returns>
+    private static int SkipStringLiteral(ReadOnlySpan<char> text, int start)
+    {
+        int cursor = start + 1;
+        while (cursor < text.Length)
+        {
+            if (text[cursor] != '\'')
+            {
+                cursor++;
+                continue;
+            }
+
+            if (cursor + 1 < text.Length && text[cursor + 1] == '\'')
+            {
+                cursor += 2;
+                continue;
+            }
+
+            return cursor + 1;
+        }
+
+        return cursor;
     }
 
     /// <summary>

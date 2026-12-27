@@ -1123,22 +1123,22 @@ public partial class SqlParser
         // with its name instead of silently falling back to the default).
         // Issue #931: USING and INCLUDE are read in either order by CreateIndexInclude, the one reader both storage
         // layouts use — a USING written after INCLUDE used to be skipped, so the index silently became a hash index.
-        CreateIndexInclude.ReadTrailingClauses(
-            text, columnEnd + 1, methodBeforeColumns is not null, indexName, out var methodAfterColumns,
-            out var includedColumns, out var dropExisting);
-        CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
+        var tail = CreateIndexInclude.ReadTrailingClauses(
+            text, columnEnd + 1, methodBeforeColumns is not null, indexName);
+        CreateIndexInclude.Validate(table, tableName, indexName, columns, tail.IncludedColumns);
 
         // Issue #978 (outside review E.5): a UNIQUE index is only honest when the rows already in the table satisfy it.
         // The single-file layout validated through SingleFileTable.VerifyUniqueIndexCanBeCreated; the directory layout
-        // registered the index over existing duplicates and reported success.
+        // registered the index over existing duplicates and reported success. Issue #936: a filtered UNIQUE index only
+        // constrains the rows its predicate selects, so only those rows are compared.
         if (isUnique && table is SharpCoreDB.DataStructures.Table directoryTable)
         {
-            directoryTable.VerifyUniqueIndexCanBeCreated(columns);
+            directoryTable.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
         }
 
         // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
         // the index instead of only replacing the record.
-        if (dropExisting)
+        if (tail.DropExisting)
         {
             table.RemoveIndexDefinition(indexName);
         }
@@ -1147,7 +1147,7 @@ public partial class SqlParser
         // Default to HASH for backward compatibility, use BTREE if specified
         var indexType = IndexType.Hash; // Default
 
-        var method = methodBeforeColumns ?? methodAfterColumns;
+        var method = methodBeforeColumns ?? tail.Method;
         if (method is not null)
         {
             indexType = CreateIndexMethod.ToKind(method) == PersistedIndexDto.BTreeKind ? IndexType.BTree : IndexType.Hash;
@@ -1164,7 +1164,8 @@ public partial class SqlParser
             Columns = columns,
             Kind = indexType == IndexType.BTree ? PersistedIndexDto.BTreeKind : PersistedIndexDto.HashKind,
             IsUnique = isUnique,
-            IncludedColumns = includedColumns.Count > 0 ? includedColumns : null,
+            IncludedColumns = tail.IncludedColumns.Count > 0 ? tail.IncludedColumns : null,
+            Filter = tail.Filter,
             Sql = sql,
         });
 

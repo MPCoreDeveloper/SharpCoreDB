@@ -127,7 +127,7 @@
 
 | Capability | Detail |
 |------------|--------|
-| Index DDL | `CREATE [UNIQUE] [NON]CLUSTERED INDEX … INCLUDE (…) WITH (…) ON [filegroup]`, `DROP INDEX … ON t`, `ALTER INDEX … REBUILD/REORGANIZE` (no-ops), filtered indexes refused by name, `CREATE CLUSTERED INDEX` refused (the primary key is the one ordered index) |
+| Index DDL | `CREATE [UNIQUE] [NON]CLUSTERED INDEX … INCLUDE (…) WHERE <predicate> WITH (…) ON [filegroup]`, `DROP INDEX … ON t`, `ALTER INDEX … REBUILD/REORGANIZE` (no-ops), filtered indexes (the predicate is recorded and a `UNIQUE` filter is enforced over the rows it selects only), `CREATE CLUSTERED INDEX` refused (the primary key is the one ordered index) |
 | Index catalogue | `sys.indexes` in SQL Server's vocabulary (`index_id` 1 clustered key, 2.. nonclustered, 0 heap), `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `OBJECT_NAME`/`COL_NAME`, `EXEC sp_helpindex 't'` |
 | Constraint DDL | `PRIMARY KEY [NON]CLUSTERED`, `UNIQUE [NON]CLUSTERED`, per-column `ASC`/`DESC`, declared `CONSTRAINT [name]`, trailing `WITH (…) ON [PRIMARY]` through the `CREATE INDEX` option allow-list |
 | Script preamble | `SET NOCOUNT`/`ANSI_NULLS`/`QUOTED_IDENTIFIER`/`ANSI_PADDING`/`ANSI_WARNINGS`/`ARITHABORT`/`CONCAT_NULL_YIELDS_NULL`/`NUMERIC_ROUNDABORT`/`XACT_ABORT`/`STATISTICS IO|TIME`/`DATEFORMAT ymd` (the `OFF` spellings that would change an answer are refused), `USE [db]`, `SET IDENTITY_INSERT t ON|OFF` honoured per session (Msg 544/8101/8107 wording), `GO` batches, `BEGIN`/`COMMIT`/`ROLLBACK TRAN` |

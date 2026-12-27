@@ -240,8 +240,10 @@ public partial class SqlParser
     /// <param name="IsUnique">Whether the index is unique.</param>
     /// <param name="IsHeap">Whether this is the heap row of a table without a primary key.</param>
     /// <param name="IsUniqueConstraint">Whether the index is the one a declared UNIQUE constraint names.</param>
+    /// <param name="Filter">The predicate of a filtered index (issue #936), or <see langword="null"/> for every row.</param>
     private readonly record struct TsqlIndexEntry(
-        string? Name, int IndexId, bool IsPrimaryKey, bool IsUnique, bool IsHeap, bool IsUniqueConstraint);
+        string? Name, int IndexId, bool IsPrimaryKey, bool IsUnique, bool IsHeap, bool IsUniqueConstraint,
+        string? Filter = null);
 
     /// <summary>
     /// Reads a table's <c>sys.indexes</c> rows: the primary key's index as <c>index_id</c> 1, every declared index
@@ -256,6 +258,17 @@ public partial class SqlParser
         List<TsqlIndexEntry> entries = [];
         bool hasPrimaryKey = false;
         int nextIndexId = 2; // 0 is the heap, 1 the clustered index: SQL Server numbers nonclustered indexes from 2
+
+        // Issue #936: the filter of a filtered index, so sys.indexes reports has_filter/filter_definition truthfully.
+        Dictionary<string, string>? filters = null;
+        foreach (var definition in table.RegisteredIndexDefinitions)
+        {
+            if (definition.Name is not null && !string.IsNullOrWhiteSpace(definition.Filter))
+            {
+                (filters ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase))[definition.Name] = definition.Filter;
+            }
+        }
+
         foreach (var (indexName, _, _, isUnique, isPrimaryKey) in IndexCatalog.DistinctDefinitions(table))
         {
             if (isPrimaryKey)
@@ -272,7 +285,8 @@ public partial class SqlParser
 
             entries.Add(new TsqlIndexEntry(
                 indexName, nextIndexId++, false, isUnique, false,
-                IsTsqlUniqueConstraint(table, indexName)));
+                IsTsqlUniqueConstraint(table, indexName),
+                filters is not null && filters.TryGetValue(indexName, out var filter) ? filter : null));
         }
 
         if (!hasPrimaryKey)
@@ -607,10 +621,14 @@ public partial class SqlParser
 
         // The heap row has no name: NULL, as SQL Server reports it.
         string name = entry.Name is null ? "NULL" : ParameterBinder.FormatParameter(entry.Name);
+
+        // Issue #936: a filtered index reports the predicate it was declared with, the way SQL Server's sys.indexes does.
+        string hasFilter = entry.Filter is null ? "0" : "1";
+        string filterDefinition = entry.Filter is null ? "NULL" : ParameterBinder.FormatParameter(entry.Filter);
         return $"SELECT {name} AS name, {objectId} AS object_id, {entry.IndexId} AS index_id, {type} AS type, " +
                $"{ParameterBinder.FormatParameter(typeDesc)} AS type_desc, {(entry.IsUnique ? 1 : 0)} AS is_unique, " +
                $"{(entry.IsPrimaryKey ? 1 : 0)} AS is_primary_key, {(entry.IsUniqueConstraint ? 1 : 0)} AS is_unique_constraint, " +
-               "0 AS has_filter, NULL AS filter_definition, 0 AS is_disabled, 0 AS fill_factor, " +
+               $"{hasFilter} AS has_filter, {filterDefinition} AS filter_definition, 0 AS is_disabled, 0 AS fill_factor, " +
                $"{ParameterBinder.FormatParameter(tableName)} AS table_name";
     }
 

@@ -144,8 +144,9 @@ public sealed class SqliteSchemaIntrospectionTests : IDisposable
         new(["CREATE TABLE t(a TEXT PRIMARY KEY, b UNIQUE, c, UNIQUE(b, c))"], "PRAGMA index_info(sqlite_autoindex_t_3)", ["0|1|b", "1|2|c"], null),
         new(["CREATE TABLE t(a INT, b TEXT)", "CREATE INDEX ix ON t(b, a)"], "PRAGMA index_info(ix)", ["0|1|b", "1|0|a"], null),
         new(["CREATE TABLE t(a INT, b TEXT)", "CREATE UNIQUE INDEX ux ON t(b)"], "PRAGMA index_list(t)", ["0|ux|1|c|0"], null),
-        // A filtered index (CREATE INDEX … WHERE) is refused since issue #936 — the index was created unfiltered while
-        // this pragma reported partial = 1 for it. The refusal is pinned by FilteredIndexRefusalTests.
+        // A filtered index (CREATE INDEX … WHERE) has no row here: since issue #936 its filter is recorded and a filtered
+        // UNIQUE index constrains only the rows its predicate selects, but the engine's index still holds every row —
+        // so partial stays 0, truthfully. Pinned by FilteredIndexTests.
 
         new(["CREATE TABLE t(a INT, b TEXT)"], "PRAGMA index_info(nope)", [], null),
         new(["CREATE TABLE t(a INT, b TEXT)"], "PRAGMA index_list(nope)", [], null),

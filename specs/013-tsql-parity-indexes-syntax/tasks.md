@@ -2,8 +2,8 @@
 
 **Feature**: `specs/013-tsql-parity-indexes-syntax` | **Created**: 2026-12-26
 
-**Status**: **complete — epic #943 closed 2026-12-26.** Every task below is ticked; T012 (#936 phase 2) is the one
-recorded decision (not taken: a filtered index stays refused by name) and T032 carries the SC-1..SC-6 numbers.
+**Status**: **complete — epic #943 closed 2026-12-26, and its last open item (#936 phase 2, T012) finished 2026-12-27.**
+Every task below is ticked; T032 carries the SC-1..SC-6 numbers.
 **Done:** Phase 1 (T001–T004); Phase 2 (#935: T005, T006, T008–T010);
 Phase 3 — T011 (#936 phase 1: filtered index refused), T013, T014 (#934), T015 (#939), T016 (#937 passes 1–3), T018;
 Phase 4 — T019, T020, T021 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSERT` statement **and** INSERT side, commits
@@ -14,8 +14,9 @@ Phase 4 — T019, T020, T021 (#940: the `SET` matrix, `USE`, `SET IDENTITY_INSER
 90 probe cases in `tests/Probes/Tsql/`, every `expected` row and `error` substring produced by SQL Server 2022,
 `pwsh scripts/run-tsql-probe.ps1` → `T-SQL probes passed: 90 case(s) against mcr.microsoft.com/mssql/server:2022-latest`,
 `TsqlDifferentialProbeTests` green on both layouts (commit `eefe9aed`).
-**Issues closed:** #934, #935, #937, #938, #939, #940, #941, #942 and the epic #943; **#936** closed as *not planned*
-for phase 2 (phase 1 — the refusal — shipped in `0ba2c53e`, decision recorded at T012). Nothing is open on this epic.
+**Issues closed:** #934, #935, #937, #938, #939, #940, #941, #942, the epic #943 and — after the owner reversed the
+decision on 2026-12-27 — **#936** with both phases (phase 1 the refusal in `0ba2c53e`, phase 2 the real filtered index,
+T012). Nothing is open on this epic.
 **Outside the plan, from the outside review of 26 December 2026 (spec 017), this session also fixed #979 (E.13) and
 #972 (E.1): directory index entries and covering payloads are rebuilt after `ROLLBACK`
 (`Table.RebuildIndexesAfterRollback`, commits `53c5eb84` and `dda67e64`).**
@@ -90,17 +91,32 @@ for phase 2 (phase 1 — the refusal — shipped in `0ba2c53e`, decision recorde
   2026-12-26): **10125 total, 2 failed, 1 skipped** — both failures were `PromiseLedgerTests` on README drift committed
   in `7bc49e42` (the DiskANN README bullet vs ledger row P-005), unrelated to this change; fixed in the same session
   (P-005 quotes the new bullet, `DiskAnnIndexTests` added as proof) and the gate re-run **2/2 green**.
-- [x] T012 [US1] #936 Phase 2 (owner decision, not before T011): `PersistedIndexDto.FilterExpression`, index maintenance,
-  planner use, `sys.indexes.has_filter`/`filter_definition`.
-  **Decided 2026-12-26: not taken — phase 1 (the refusal) is the final behaviour of this epic.** A filtered index stays
-  refused by name (`Filtered indexes are not supported: index '…' was declared with WHERE; drop the WHERE clause or
-  create the index over all rows.`) on both layouts and under `TSql`/`Sqlite`, pinned by `FilteredIndexRefusalTests`;
-  `sys.indexes` reports `has_filter = 0` / `filter_definition = NULL`. Why not now (measured in the code): the
-  single-column `UNIQUE` enforcement lives inside `HashIndex` (`_isUnique`), which has no SQL evaluator, so a predicate
-  would have to be threaded through the insert, update and reopen paths of `Table`, `SingleFileTable` and `MvccTable`,
-  the `PersistedIndexDto` JSON, the single-file `UniqueKeySet` and both catalogue builders — a persisted-format and
-  semantics change with a real risk of silently dropped uniqueness. #936 is closed as *not planned* for phase 2 and can
-  be reopened when the feature is wanted; the safe design is written down there.
+- [x] T012 [US1] #936 Phase 2: `PersistedIndexDto.Filter`, filter-aware uniqueness on both layouts,
+  `sys.indexes.has_filter`/`filter_definition`.
+  **Done 2026-12-27 — the earlier "not taken" decision was reversed by the owner, with performance as the condition
+  ("zero cost when unused").** `CreateIndexInclude.ReadTrailingClauses` now reads the `WHERE` predicate instead of
+  refusing it (`ReadFilterPredicate`: up to the next top-level `WITH (`, `ON <name>`, `;` or the end, skipping string
+  literals and parenthesised sub-expressions), and both callers store it in `PersistedIndexDto.Filter` (additive JSON).
+  A filtered **non-unique** index is metadata only: the engine index still holds every row, so a lookup answers a
+  superset and writes pay nothing. A filtered **`UNIQUE`** index registers a **non-unique** engine index — so
+  `HashIndex._isUnique` never refuses a row the predicate excludes — and enforces uniqueness over the matching rows:
+  directory layout `Table.UniqueKeys.ValidateFilteredUniqueValues` + `ValidateFilteredKeyChanges` (insert, batch, update
+  end-state), single-file `UniqueKeySet.Filter` with `Covers` at every enforcement point (insert, batch, update,
+  `INSERT OR IGNORE`/`REPLACE`, `ON CONFLICT`, `IndexRow`/`UnindexRow`), and `VerifyUniqueIndexCanBeCreated(columns,
+  filter)` on both. Candidates come from the hash-index bucket (`FindCompositeKeyHolders`), never a scan; the predicate is
+  the engine's own evaluator (`SqlWhereEvaluator` / `EvaluateCondition`, memoized per predicate text).
+  `sys.indexes` emits `has_filter` and `filter_definition` from the definition.
+  **Performance:** every new check opens with a `Count > 0` test on an empty list, so a table without a filtered index
+  runs exactly the code it ran before; `UpdateTouchesKeyColumns` returns early only when a filtered unique definition
+  exists; the hash/B-tree paths and `INCLUDE` covering payloads are untouched.
+  Tests: `FilteredIndexTests` **23/23** (three layouts × insert, update into and out of the predicate, composite, reopen,
+  the refusal over existing rows, whole-predicate parsing, the unfiltered `INCLUDE` guard; `sys.indexes` on both
+  layouts); probe cases `filtered-index-sys-indexes`, `filtered-index-allows-multiple-nulls`,
+  `filtered-index-refuses-duplicate-inside-predicate` in `tests/Probes/Tsql/01-indexes.json` (corpus 90 → 93), expected
+  rows and message from a live SQL Server 2022. `FilteredIndexRefusalTests` deleted with the refusal it pinned.
+  *Superseded note (2026-12-26): phase 2 was declined because the single-column `UNIQUE` enforcement lives inside
+  `HashIndex` (no SQL evaluator) and a predicate would have to reach every write path — the design that avoids that is
+  the one implemented above.*
 - [x] T013 [US2] #934: `DROP INDEX ix ON table` validates the table under `TSql` (both layouts); `ALTER INDEX …
   REBUILD|REORGANIZE` accepted as a no-op; `DISABLE`/`REENABLE`/`SET ( … )` refused.
   **Done 2026-12-26:** shared `Services/IndexMaintenanceSql.cs` (reader + refusals) for the parser path

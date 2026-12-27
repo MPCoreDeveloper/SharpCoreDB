@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A filtered index is real now: `CREATE [UNIQUE] INDEX … WHERE <predicate>` keeps its filter and a filtered `UNIQUE`
+  index constrains exactly the rows the predicate selects (issue #936, phase 2).** Phase 1 refused the statement — honest,
+  but it made SQL Server's and EF Core's `CREATE UNIQUE INDEX ux ON users(email) WHERE email IS NOT NULL` unusable. The
+  definition now carries the predicate (`PersistedIndexDto.Filter`, additive JSON, so old files load unchanged):
+  - a **non-unique** filtered index is metadata: the engine's index still holds every row, so a lookup answers a superset
+    and the write path pays nothing at all;
+  - a **filtered `UNIQUE`** index registers a non-unique engine index and enforces uniqueness over the rows the predicate
+    selects only — `WHERE email IS NOT NULL` now sits beside any number of NULL rows and still refuses the second
+    `a@example.com`. The predicate is evaluated with the engine's own WHERE semantics (`SqlWhereEvaluator` on directory
+    storage, `EvaluateCondition` on single-file, both memoized per predicate text) and the candidate rows come from the
+    hash index's bucket — an index lookup, never a scan;
+  - inserts (one row and a batch), `UPDATE` (a row moving into or out of the predicate), `INSERT OR IGNORE` /
+    `INSERT OR REPLACE`, `ON CONFLICT`, `CREATE UNIQUE INDEX` over rows that already violate it, and a reopen all
+    honour it on **both** storage layouts;
+  - `sys.indexes` reports `has_filter = 1` and the predicate in `filter_definition` (`0` / `NULL` for an index over every
+    row), as SQL Server does.
+  **No performance regression where the feature is unused:** a table with no filtered index runs the code it ran before —
+  every new check opens with a `Count > 0` test on an empty list, so nothing is allocated and no predicate is parsed or
+  evaluated; the hash/B-tree lookups and the `INCLUDE` covering payload are unchanged.
+  Pinned by `tests/SharpCoreDB.Tests/Schema/FilteredIndexTests.cs` (23 cases: insert, batch, update into and out of the
+  predicate, composite, reopen, the refusal over existing rows, whole-predicate parsing and a guard that an unfiltered
+  `INCLUDE` index still works — each on directory, page-based and single-file — plus `sys.indexes` on both layouts) and
+  three probe cases in `tests/Probes/Tsql/01-indexes.json` whose expected rows and message came from a live SQL Server
+  2022. `FilteredIndexRefusalTests` is gone: it pinned the refusal this replaces.
 - **T-SQL scalar functions and a 90-case differential probe verified against SQL Server 2022 (spec 013 FR-10,
   issue #942).** `TsqlSqlFunctions` now answers the SQL Server semantics, each value read from a live SQL Server 2022
   run: the **string group** (`LEN` with SQL Server's trailing-blank rule — `LEN('abc  ')` is 3 — `CHARINDEX` with its

@@ -149,5 +149,43 @@
     "expected": [
       "0"
     ]
+  },
+  {
+    "name": "filtered-index-sys-indexes",
+    "setup": [
+      "SET QUOTED_IDENTIFIER ON",
+      "CREATE TABLE t (id INT PRIMARY KEY, email NVARCHAR(50))",
+      "CREATE UNIQUE INDEX ux_email ON t (email) WHERE email IS NOT NULL"
+    ],
+    "query": "SELECT name, is_unique, has_filter FROM sys.indexes WHERE name = 'ux_email'",
+    "expected": [
+      "ux_email|1|1"
+    ]
+  },
+  {
+    "name": "filtered-index-allows-multiple-nulls",
+    "setup": [
+      "SET QUOTED_IDENTIFIER ON",
+      "CREATE TABLE t (id INT PRIMARY KEY, email NVARCHAR(50))",
+      "CREATE UNIQUE INDEX ux_email ON t (email) WHERE email IS NOT NULL",
+      "INSERT INTO t (id, email) VALUES (1, NULL), (2, NULL)"
+    ],
+    "query": "SELECT COUNT(*) FROM t",
+    "expected": [
+      "2"
+    ]
+  },
+  {
+    "name": "filtered-index-refuses-duplicate-inside-predicate",
+    "setup": [
+      "SET QUOTED_IDENTIFIER ON",
+      "CREATE TABLE t (id INT PRIMARY KEY, email NVARCHAR(50))",
+      "CREATE UNIQUE INDEX ux_email ON t (email) WHERE email IS NOT NULL",
+      "INSERT INTO t (id, email) VALUES (1, 'a@b.c')",
+      "INSERT INTO t (id, email) VALUES (2, NULL), (3, NULL)"
+    ],
+    "query": "INSERT INTO t (id, email) VALUES (4, 'a@b.c')",
+    "error": "Cannot insert duplicate key row",
+    "compareError": false
   }
 ]

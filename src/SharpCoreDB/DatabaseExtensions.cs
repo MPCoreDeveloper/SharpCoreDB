@@ -2827,11 +2827,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // The character right after the closing parenthesis of the key column list: the start of the trailing clauses.
         var afterColumns = m.Groups[4].Index + m.Groups[4].Length + 1;
-        CreateIndexInclude.ReadTrailingClauses(
-            sql.AsSpan(), afterColumns, m.Groups[3].Success, indexName, out var tailMethod,
-            out var includedColumns, out var dropExisting);
+        var tail = CreateIndexInclude.ReadTrailingClauses(
+            sql.AsSpan(), afterColumns, m.Groups[3].Success, indexName);
 
-        var methodText = m.Groups[3].Success ? UnquoteSingleFileIdentifier(m.Groups[3].Value) : tailMethod;
+        var methodText = m.Groups[3].Success ? UnquoteSingleFileIdentifier(m.Groups[3].Value) : tail.Method;
         var kind = methodText is null ? PersistedIndexDto.HashKind : CreateIndexMethod.ToKind(methodText);
         var unique = Regex.IsMatch(sql, @"CREATE\s+UNIQUE\s+(?:NONCLUSTERED\s+)?INDEX", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
@@ -2859,17 +2858,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             // Single-file storage has no index objects, so the table itself enforces a unique column list. That is only
             // honest if it holds for the rows already there — SQLite refuses the same way, and a constraint the data
-            // already violates is exactly the silent lie this storage used to tell.
-            singleFileTable.VerifyUniqueIndexCanBeCreated(columns);
+            // already violates is exactly the silent lie this storage used to tell. Issue #936: a filtered UNIQUE index
+            // only constrains the rows its predicate selects, so only those rows are compared.
+            singleFileTable.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
         }
 
-        CreateIndexInclude.Validate(table, tableName, indexName, columns, includedColumns);
+        CreateIndexInclude.Validate(table, tableName, indexName, columns, tail.IncludedColumns);
 
         // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
         // the index instead of only replacing the record.
         var previousDefinition = table.RegisteredIndexDefinitions.FirstOrDefault(
             existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
-        if (dropExisting)
+        if (tail.DropExisting)
         {
             table.RemoveIndexDefinition(indexName);
         }
@@ -2880,7 +2880,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             Columns = columns,
             Kind = kind,
             IsUnique = unique,
-            IncludedColumns = includedColumns.Count > 0 ? includedColumns : null,
+            IncludedColumns = tail.IncludedColumns.Count > 0 ? tail.IncludedColumns : null,
+            Filter = tail.Filter,
             Sql = sql,
         });
 
