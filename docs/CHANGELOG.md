@@ -32,7 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   predicate, composite, reopen, the refusal over existing rows, whole-predicate parsing and a guard that an unfiltered
   `INCLUDE` index still works — each on directory, page-based and single-file — plus `sys.indexes` on both layouts) and
   three probe cases in `tests/Probes/Tsql/01-indexes.json` whose expected rows and message came from a live SQL Server
-  2022. `FilteredIndexRefusalTests` is gone: it pinned the refusal this replaces.
+  2022. `scripts/run-tsql-probe.ps1` gained `-Instance` (the Windows `sqlcmd`, Windows authentication, a scratch database
+  that is created and dropped), so the same corpus runs without Docker: **93/93 against the local SQL Server 2025 LocalDB
+  too** — the corpus holds across the 2022 and 2025 builds, which is what makes it an oracle rather than a recording.
+  `FilteredIndexRefusalTests` is gone: it pinned the refusal this replaces.
 - **T-SQL scalar functions and a 90-case differential probe verified against SQL Server 2022 (spec 013 FR-10,
   issue #942).** `TsqlSqlFunctions` now answers the SQL Server semantics, each value read from a live SQL Server 2022
   run: the **string group** (`LEN` with SQL Server's trailing-blank rule — `LEN('abc  ')` is 3 — `CHARINDEX` with its

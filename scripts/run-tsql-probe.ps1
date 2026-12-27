@@ -14,11 +14,18 @@ SQL Server container image. Defaults to mcr.microsoft.com/mssql/server:2022-late
 
 .PARAMETER ContainerName
 Name of the disposable container. Defaults to scdb-tsql-probe.
+
+.PARAMETER Instance
+An existing SQL Server instance to run the corpus against with Windows authentication instead of starting a Docker
+container — `(localdb)\MSSQLLocalDB` on a machine with SQL Server LocalDB, say. The cases run in a scratch database
+(see ScratchDatabase) that is created and dropped by the script, so the server's own databases are untouched.
 #>
 [CmdletBinding()]
 param(
     [string]$Image = 'mcr.microsoft.com/mssql/server:2022-latest',
-    [string]$ContainerName = 'scdb-tsql-probe'
+    [string]$ContainerName = 'scdb-tsql-probe',
+    [string]$Instance,
+    [string]$ScratchDatabase = 'scdb_tsql_probe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +50,8 @@ $probeAuth = [Guid]::NewGuid().ToString() + [Guid]::NewGuid().ToString().ToUpper
     [char]33 + [char]65 + [char]97 + [char]49
 $started = $false
 $sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
+$useInstance = -not [string]::IsNullOrWhiteSpace($Instance)
+$target = if ($useInstance) { $Instance } else { $Image }
 
 function Invoke-ProbeBatch {
     param([Parameter(Mandatory)][string]$Sql, [switch]$AllowFailure)
@@ -50,8 +59,15 @@ function Invoke-ProbeBatch {
     # SET NOCOUNT ON gets its own batch: SQL Server requires CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER to be the first
     # statement in a batch, and the setup/query pair is sometimes preceded by one of those statements. Error text is
     # kept (2>&1) so an `error` case can assert SQL Server's wording.
-    $output = & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -h -1 -W -s '|' `
-        -Q "SET NOCOUNT ON`nGO`n$Sql" 2>&1
+    $output = if ($useInstance) {
+        # An existing instance: the Windows sqlcmd on PATH, Windows authentication, the script's own scratch database.
+        & sqlcmd -S $Instance -E -d $ScratchDatabase -h -1 -W -s '|' -Q "SET NOCOUNT ON`nGO`n$Sql" 2>&1
+    }
+    else {
+        & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -h -1 -W -s '|' `
+            -Q "SET NOCOUNT ON`nGO`n$Sql" 2>&1
+    }
+
     $exit = $LASTEXITCODE
     $lines = @($output | ForEach-Object { ($_ | Out-String).TrimEnd("`r").Trim() } | Where-Object { $_ -ne '' })
     if ($exit -ne 0 -and -not $AllowFailure) {
@@ -98,32 +114,44 @@ function Join-ProbeStatements {
 }
 
 try {
-    $existing = & docker ps -a --format '{{.Names}}' 2>$null | Where-Object { $_ -eq $ContainerName }
-    if ($existing) {
-        & docker rm -f $ContainerName 2>$null | Out-Null
+    if ($useInstance) {
+        # An existing instance: nothing to start — one scratch database holds the cases and is dropped afterwards, so the
+        # server's own databases are never touched.
+        $setup = "SET NOCOUNT ON; IF DB_ID('$ScratchDatabase') IS NOT NULL BEGIN ALTER DATABASE [$ScratchDatabase] " +
+            "SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$ScratchDatabase]; END; CREATE DATABASE [$ScratchDatabase];"
+        $null = & sqlcmd -S $Instance -E -d master -h -1 -W -Q $setup 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Cannot create the scratch database $ScratchDatabase on $Instance"
+        }
     }
-
-    & docker run --rm -d --name $ContainerName `
-        -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=$probeAuth -e MSSQL_PID=Developer `
-        $Image | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to start SQL Server container from $Image"
-    }
-
-    $started = $true
-    $ready = $false
-    for ($attempt = 0; $attempt -lt 90; $attempt++) {
-        & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -Q 'SELECT 1' 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            $ready = $true
-            break
+    else {
+        $existing = & docker ps -a --format '{{.Names}}' 2>$null | Where-Object { $_ -eq $ContainerName }
+        if ($existing) {
+            & docker rm -f $ContainerName 2>$null | Out-Null
         }
 
-        Start-Sleep -Seconds 1
-    }
+        & docker run --rm -d --name $ContainerName `
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=$probeAuth -e MSSQL_PID=Developer `
+            $Image | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to start SQL Server container from $Image"
+        }
 
-    if (-not $ready) {
-        throw "SQL Server container $ContainerName did not become ready"
+        $started = $true
+        $ready = $false
+        for ($attempt = 0; $attempt -lt 90; $attempt++) {
+            & docker exec $ContainerName $sqlcmd -S localhost -U sa -P $probeAuth -C -Q 'SELECT 1' 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $ready = $true
+                break
+            }
+
+            Start-Sleep -Seconds 1
+        }
+
+        if (-not $ready) {
+            throw "SQL Server container $ContainerName did not become ready"
+        }
     }
 
     $failures = [System.Collections.Generic.List[string]]::new()
@@ -178,10 +206,15 @@ try {
         throw "$($failures.Count) T-SQL probe case(s) failed"
     }
 
-    Write-Host "T-SQL probes passed: $($cases.Count) case(s) against $Image" -ForegroundColor Green
+    Write-Host "T-SQL probes passed: $($cases.Count) case(s) against $target" -ForegroundColor Green
 }
 finally {
-    if ($started) {
+    if ($useInstance) {
+        $teardown = "IF DB_ID('$ScratchDatabase') IS NOT NULL BEGIN ALTER DATABASE [$ScratchDatabase] " +
+            "SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$ScratchDatabase]; END;"
+        & sqlcmd -S $Instance -E -d master -h -1 -W -Q $teardown 2>$null | Out-Null
+    }
+    elseif ($started) {
         & docker rm -f $ContainerName 2>$null | Out-Null
     }
 }
