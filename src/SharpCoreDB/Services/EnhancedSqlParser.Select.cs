@@ -1326,6 +1326,13 @@ public partial class EnhancedSqlParser
     /// <param name="expectTableAfterFrom">Whether the missing-name error uses the wording for the first source after FROM.</param>
     private void ParseTableSource(FromNode node, bool expectTableAfterFrom)
     {
+        // Issue #956: SQLite's table-valued JSON functions are FROM sources of their own, with arguments that are
+        // expressions rather than a name: json_each(doc), json_tree(doc, '$.items'), json_each(t.tags).
+        if (TryParseJsonTableFunction(node))
+        {
+            return;
+        }
+
         if (MatchToken("("))
         {
             if (PeekKeyword()?.ToUpperInvariant() == "VALUES")
@@ -1352,6 +1359,42 @@ public partial class EnhancedSqlParser
         {
             node.TableName = tableName;
         }
+    }
+
+    /// <summary>
+    /// Parses SQLite's table-valued JSON functions <c>json_each(document[, path])</c> and
+    /// <c>json_tree(document[, path])</c> as a FROM source (issue #956). The arguments are expressions: a literal, a
+    /// parameter, or a column of another source, which the executor evaluates for each row.
+    /// </summary>
+    /// <param name="node">The source being built.</param>
+    /// <returns><see langword="true"/> when the source is one of the two functions.</returns>
+    private bool TryParseJsonTableFunction(FromNode node)
+    {
+        int saved = _position;
+        var name = ConsumeIdentifier();
+        if (!JsonTableFunctions.IsTableFunction(name) || !MatchToken("("))
+        {
+            _position = saved;
+            return false;
+        }
+
+        node.JsonTableFunction = name;
+        node.TableName = name!;
+        if (!MatchToken(")"))
+        {
+            do
+            {
+                node.JsonTableArguments.Add(ParseExpression());
+            }
+            while (MatchToken(","));
+
+            if (!MatchToken(")"))
+            {
+                RecordError("Expected ) after the arguments of the table-valued function");
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Parses the optional alias of a table reference (<c>AS name</c> or a bare word that is not a clause keyword).</summary>

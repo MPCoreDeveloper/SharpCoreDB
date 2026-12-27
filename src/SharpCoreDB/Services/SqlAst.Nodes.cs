@@ -274,6 +274,20 @@ public class FromNode : SqlNode
     /// </summary>
     public List<string> ColumnAliases { get; } = [];
 
+    /// <summary>
+    /// Gets or sets the table-valued JSON function this source reads — <c>json_each</c> or <c>json_tree</c> (issue #956)
+    /// — or <see langword="null"/> when the source is a table, a CTE or a derived table. <see cref="TableName"/> holds
+    /// the function's name too, so a reference qualified by it (<c>json_each.value</c>) resolves as SQLite's does.
+    /// </summary>
+    public string? JsonTableFunction { get; set; }
+
+    /// <summary>
+    /// Gets the arguments of <see cref="JsonTableFunction"/>: the document, and the optional path. They are expressions
+    /// evaluated for each row of the sources to the left (a literal, a parameter, or a column of another source), as
+    /// SQLite evaluates a table-valued function's arguments.
+    /// </summary>
+    public List<ExpressionNode> JsonTableArguments { get; } = [];
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFrom(this);
 }

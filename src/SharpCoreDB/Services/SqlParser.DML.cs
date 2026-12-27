@@ -1695,7 +1695,8 @@ public partial class SqlParser
         }
 
         // The dedicated handlers below own these statements and read the statement text.
-        if (templateSql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
+        if (JsonTableSourcePattern.IsMatch(templateSql) ||
+            templateSql.Contains("sqlite_master", StringComparison.OrdinalIgnoreCase)
             || templateSql.Contains("sqlite_schema", StringComparison.OrdinalIgnoreCase)
             || templateSql.Contains(InformationSchemaSchemaName, StringComparison.OrdinalIgnoreCase)
             || templateSql.Contains("GRAPH_RAG", StringComparison.OrdinalIgnoreCase)
@@ -1774,6 +1775,15 @@ public partial class SqlParser
     /// <summary>ANSI aggregate extensions read by the AST path: FILTER (WHERE …), LISTAGG/WITHIN GROUP and grouping sets.</summary>
     private static readonly Regex AnsiAggregateExtensionPattern = new(
         @"\bFILTER\s*\(\s*WHERE\b|\bWITHIN\s+GROUP\b|\bLISTAGG\s*\(|\b(?:ROLLUP|CUBE|GROUPING\s+SETS)\s*\(|\bGROUPING\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// SQLite's table-valued JSON functions in a FROM clause (issue #956): <c>json_each(…)</c> and <c>json_tree(…)</c>
+    /// after FROM, JOIN or a comma. The AST executor reads them; the legacy token paths know only tables.
+    /// </summary>
+    private static readonly Regex JsonTableSourcePattern = new(
+        @"(?:\bFROM\b|\bJOIN\b|,)\s*(?:json_each|json_tree)\s*\(",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -1890,6 +1900,10 @@ public partial class SqlParser
         hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiAggregateExtensionPattern.IsMatch(sql);
 
+        // Issue #956: a table-valued JSON function (json_each/json_tree) in FROM is a source only the AST executor
+        // reads — its arguments are expressions evaluated per row — so the statement takes the AST path, joins included.
+        bool hasJsonTableSource = hasFrom && JsonTableSourcePattern.IsMatch(sql);
+
         // ✅ Backwards-compatible routing: JOIN queries stay on the legacy path (the join executor is the reference
         // implementation for aliases, outer-join null templates and expression ON clauses).
         var hasJoin = parts.Any(p =>
@@ -1927,12 +1941,12 @@ public partial class SqlParser
         // rendered text below (the documented fallback), and a JOIN keeps the legacy path. A positional `?` also keeps
         // the binder: the evaluator resolves parameters by name, and the binder is what numbers the placeholders.
         bool typedByParameters = typedParameters is not null &&
-                                 !hasJoin && !hasSubquery && !hasAstOnlySelectItem &&
+                                 !hasJoin && !hasSubquery && !hasAstOnlySelectItem && !hasJsonTableSource &&
                                  !templateSql.Contains('?', StringComparison.Ordinal) &&
                                  !HasValuesInList(templateSql);
 
         if (hasActualParameters || hasSubquery || hasAstOnlySelectItem || typedByParameters || hasSetOperation ||
-            hasJoinAggregation)
+            hasJoinAggregation || hasJsonTableSource)
         {
             var parseText = typedByParameters ? templateSql : sql;
             SqlNode? ast = null;
@@ -6440,6 +6454,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private void CollectKnownSource(FromNode source, List<KnownSource> sources, ref bool unverifiable)
     {
         var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+        if (source.JsonTableFunction is not null)
+        {
+            // Issue #956: a table-valued JSON function exposes the eight JSON columns, and nothing else.
+            sources.Add(new KnownSource(
+                alias,
+                source.TableName,
+                new HashSet<string>(JsonTableFunctions.Columns, StringComparer.OrdinalIgnoreCase)));
+            return;
+        }
+
         if (source.ColumnAliases.Count > 0)
         {
             sources.Add(new KnownSource(
@@ -7105,6 +7129,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             return source.ColumnAliases;
         }
 
+        if (source.JsonTableFunction is not null)
+        {
+            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is.
+            return JsonTableFunctions.Columns;
+        }
+
         if (source.ValuesSubquery is { } values)
         {
             return AstExecutor.ValuesColumnNames(values, null);
@@ -7458,6 +7488,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 ? [.. from.ColumnAliases]
                 : [.. from.Subquery.Columns.Select(static c => c.Alias ?? c.Name)];
         }
+        else if (from.JsonTableFunction is not null)
+        {
+            // Issue #956: json_each/json_tree as the query's source. The rows are read from the document the arguments
+            // evaluate to, in the enclosing row's scope, so a correlated subquery reads the outer row's column.
+            var alias = JsonTableSourceAlias(from);
+            result = QualifyDerivedRows(JsonTableRows(from, outerRow), alias);
+            leftAliasForTemplate = alias;
+            leftNameForTemplate = from.TableName;
+            leftDeclaredColumns = JsonTableFunctions.Columns;
+        }
         else if (_commonTables.TryGetValue(from.TableName, out var commonTable))
         {
             // A common table expression of the statement's WITH clause, read before a table of the same name.
@@ -7528,6 +7568,16 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 continue;
             }
 
+            if (join.Table.JsonTableFunction is not null)
+            {
+                // Issue #956: a table-valued JSON function on the right of a join is evaluated for each left row, as
+                // SQLite evaluates a table-valued function's arguments per row: json_each(t.tags) reads the tags of the
+                // row it is joined to.
+                result = ExecuteJsonTableJoin(result, join, outerRow);
+                joinedSources?.Add((JsonTableSourceAlias(join.Table), JsonTableFunctions.Columns));
+                continue;
+            }
+
             var rightSource = ResolveJoinRightSource(join.Table, outerRow, needsJoinColumns, includeHidden);
             var rightRows = rightSource.Rows;
             var rightAlias = rightSource.Alias;
@@ -7585,6 +7635,79 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         Dictionary<string, object> NullTemplate,
         IReadOnlyList<string>? Columns,
         string Alias);
+
+    /// <summary>
+    /// A table-valued JSON function source's rows, for one row context (issue #956): the document the arguments
+    /// evaluate to, read by <see cref="JsonTableFunctions.Rows"/>.
+    /// </summary>
+    /// <param name="source">The source, carrying the function name and its argument expressions.</param>
+    /// <param name="context">The row the arguments are evaluated in: the enclosing row of a correlated subquery, or the
+    /// left row of a join.</param>
+    /// <returns>The rows, each with the function's eight columns.</returns>
+    private List<Dictionary<string, object>> JsonTableRows(FromNode source, Dictionary<string, object>? context)
+    {
+        var arguments = source.JsonTableArguments;
+        if (arguments.Count is 0 or > 2)
+        {
+            throw new InvalidOperationException(
+                $"wrong number of arguments to function {source.JsonTableFunction}()");
+        }
+
+        var row = context ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        object? document = EvaluateExpression(arguments[0], row);
+        object? path = arguments.Count > 1 ? EvaluateExpression(arguments[1], row) : null;
+        return JsonTableFunctions.Rows(source.JsonTableFunction!, document, path);
+    }
+
+    /// <summary>
+    /// The name a table-valued JSON function source's columns are keyed by: its alias, or the function's own name
+    /// (SQLite lets a reference be qualified by either).
+    /// </summary>
+    /// <param name="source">The source.</param>
+    /// <returns>The alias.</returns>
+    private static string JsonTableSourceAlias(FromNode source) =>
+        string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
+
+    /// <summary>
+    /// Executes a JOIN whose right source is a table-valued JSON function (issue #956): the function's rows are read for
+    /// each left row, so its argument may name a column of the left side (<c>FROM t JOIN json_each(t.tags) j</c>), then
+    /// merged, ON-filtered and (for LEFT) null-extended as any other join.
+    /// </summary>
+    /// <param name="left">The rows of the sources so far.</param>
+    /// <param name="join">The join, whose right source is the JSON function.</param>
+    /// <param name="outerRow">The enclosing row of a correlated subquery.</param>
+    /// <returns>The joined rows.</returns>
+    private List<Dictionary<string, object>> ExecuteJsonTableJoin(
+        List<Dictionary<string, object>> left, JoinNode join, Dictionary<string, object>? outerRow)
+    {
+        var alias = JsonTableSourceAlias(join.Table);
+        var output = new List<Dictionary<string, object>>();
+        foreach (var leftRow in left)
+        {
+            var context = outerRow is null ? leftRow : MergeRows(outerRow, leftRow);
+            var rows = QualifyDerivedRows(JsonTableRows(join.Table, context), alias);
+            bool matched = false;
+            foreach (var rightRow in rows)
+            {
+                var merged = MergeRows(leftRow, rightRow);
+                if (join.OnCondition is null || EvaluateJoinCondition(join.OnCondition, merged))
+                {
+                    output.Add(merged);
+                    matched = true;
+                }
+            }
+
+            if (!matched && join.Type is JoinNode.JoinType.Left)
+            {
+                var template = BuildNullTemplateFor([], alias, alias, [.. JsonTableFunctions.Columns]);
+                output.Add(MergeRows(
+                    leftRow,
+                    template.ToDictionary(static kv => kv.Key, static _ => (object)DBNull.Value)));
+            }
+        }
+
+        return output;
+    }
 
     /// <summary>
     /// Resolves one JOIN right-hand source: a table, a common table expression or a derived table
@@ -7756,6 +7879,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private (List<Dictionary<string, object>> Rows, IReadOnlyList<string> Declared) ResolveLateralRows(
         FromNode source, Dictionary<string, object> context)
     {
+        if (source.JsonTableFunction is not null)
+        {
+            // Issue #956: a LATERAL json_each/json_tree source is read for each left row, as its arguments are.
+            var alias = JsonTableSourceAlias(source);
+            return (QualifyDerivedRows(JsonTableRows(source, context), alias), JsonTableFunctions.Columns);
+        }
+
         if (source.Subquery is not null)
         {
             return (RenameDerivedColumns(ExecuteSelect(source.Subquery, context), source.ColumnAliases),
@@ -9498,6 +9628,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         if (from.ColumnAliases.Count > 0)
         {
             return from.ColumnAliases;
+        }
+
+        if (from.JsonTableFunction is not null)
+        {
+            // Issue #956: json_each and json_tree declare the same eight columns.
+            return JsonTableFunctions.Columns;
         }
 
         if (from.ValuesSubquery is { } values)

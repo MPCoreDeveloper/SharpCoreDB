@@ -68,7 +68,10 @@ table constructors; compound set operations; `concat`/`concat_ws`/`iif`/`if`/`oc
 `INSERT OR REPLACE|IGNORE` and `DEFAULT VALUES`; generated VIRTUAL/STORED columns (including SQLite's shorthand);
 `sqlite_master`/`sqlite_schema`, `PRAGMA table_info`/`index_list`/`index_info`/`foreign_key_list` and their
 table-valued forms; composite FK actions, `REFERENCES` without a column list, column/table renames and reopen;
-quoted identifiers in all quoting styles; strict `Sqlite`-profile INSERT shape and arity errors.
+quoted identifiers in all quoting styles; strict `Sqlite`-profile INSERT shape and arity errors; SQLite's JSON
+functions (`json_extract`, the writers and aggregates, the `->`/`->>` operators) and the table-valued JSON sources
+`json_each`/`json_tree` — their eight columns, `$`-paths, the JSONB-offset `id`/`parent`, the two-argument form and
+the correlated join, `EXISTS`, `WHERE`, `GROUP BY` and `LEFT JOIN` uses (issue #956).
 
 SQL/JSON functions and operators, `STRICT` tables and `WITHOUT ROWID` are outside SharpCoreDB's declared profile
 (see `CONFORMANCE.md`) and are intentionally not part of the gating corpus.
