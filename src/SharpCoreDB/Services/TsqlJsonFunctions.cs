@@ -176,6 +176,185 @@ internal static class TsqlJsonFunctions
         }
     }
 
+    /// <summary>
+    /// Rewrites the bare shape word of <c>ISJSON(expr, VALUE|SCALAR|ARRAY|OBJECT)</c> into a string literal: SQL Server
+    /// takes the word as a keyword, while the engine's expression parser would read it as a column name (issue #955).
+    /// Outside string literals only, and only as the call's second argument.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns>The statement with the shape words quoted.</returns>
+    internal static string RewriteIsJsonShapes(string sql)
+    {
+        if (sql.IndexOf("ISJSON", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return sql;
+        }
+
+        var builder = new System.Text.StringBuilder(sql.Length + 16);
+        int i = 0;
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+            if (c == '\'')
+            {
+                builder.Append(c);
+                i++;
+                while (i < sql.Length)
+                {
+                    builder.Append(sql[i]);
+                    if (sql[i] == '\'')
+                    {
+                        if (i + 1 < sql.Length && sql[i + 1] == '\'')
+                        {
+                            builder.Append(sql[i + 1]);
+                            i += 2;
+                            continue;
+                        }
+
+                        i++;
+                        break;
+                    }
+
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (IsIsJsonCallAt(sql, i, out int open, out int close))
+            {
+                builder.Append(sql, i, open + 1 - i);
+                builder.Append(QuoteShapeWord(sql.Substring(open + 1, close - open - 1)));
+                builder.Append(')');
+                i = close + 1;
+                continue;
+            }
+
+            builder.Append(c);
+            i++;
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>Whether an <c>ISJSON(</c> call starts at <paramref name="index"/>, with the parentheses it spans.</summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="index">The position to test.</param>
+    /// <param name="open">The position of the opening parenthesis.</param>
+    /// <param name="close">The position of the matching closing parenthesis.</param>
+    /// <returns><see langword="true"/> for an ISJSON call.</returns>
+    private static bool IsIsJsonCallAt(string sql, int index, out int open, out int close)
+    {
+        open = -1;
+        close = -1;
+        if (index + 6 > sql.Length ||
+            string.Compare(sql, index, "ISJSON", 0, 6, StringComparison.OrdinalIgnoreCase) != 0 ||
+            (index > 0 && (char.IsLetterOrDigit(sql[index - 1]) || sql[index - 1] == '_')))
+        {
+            return false;
+        }
+
+        int i = index + 6;
+        while (i < sql.Length && char.IsWhiteSpace(sql[i]))
+        {
+            i++;
+        }
+
+        if (i >= sql.Length || sql[i] != '(')
+        {
+            return false;
+        }
+
+        int depth = 0;
+        for (int j = i; j < sql.Length; j++)
+        {
+            if (sql[j] == '\'')
+            {
+                j++;
+                while (j < sql.Length && !(sql[j] == '\'' && !(j + 1 < sql.Length && sql[j + 1] == '\'')))
+                {
+                    j += sql[j] == '\'' ? 2 : 1;
+                }
+
+                continue;
+            }
+
+            if (sql[j] == '(')
+            {
+                depth++;
+            }
+            else if (sql[j] == ')')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    open = i;
+                    close = j;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Quotes the second argument of an ISJSON call when it is a bare shape word.</summary>
+    /// <param name="arguments">The text between the call's parentheses.</param>
+    /// <returns>The arguments with the shape word quoted, or unchanged.</returns>
+    private static string QuoteShapeWord(string arguments)
+    {
+        int depth = 0;
+        int comma = -1;
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            char c = arguments[i];
+            if (c == '\'')
+            {
+                i++;
+                while (i < arguments.Length && arguments[i] != '\'')
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                comma = i;
+                break;
+            }
+        }
+
+        if (comma < 0)
+        {
+            return arguments;
+        }
+
+        string first = arguments[..(comma + 1)];
+        string second = arguments[(comma + 1)..];
+        string trimmed = second.Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '\'')
+        {
+            return arguments;
+        }
+
+        return string.Equals(trimmed, "VALUE", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "SCALAR", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "ARRAY", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "OBJECT", StringComparison.OrdinalIgnoreCase)
+            ? $"{first} '{trimmed.ToUpperInvariant()}'"
+            : arguments;
+    }
+
     /// <summary>Refuses an argument count outside the range.</summary>
     /// <param name="function">The function name, for the message.</param>
     /// <param name="arguments">The arguments.</param>

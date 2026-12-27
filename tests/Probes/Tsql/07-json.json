@@ -72,6 +72,24 @@
     "expected": ["NULL"]
   },
   {
+    "name": "isjson-array-shape",
+    "setup": [],
+    "query": "SELECT ISJSON('[1]', ARRAY)",
+    "expected": ["1"]
+  },
+  {
+    "name": "isjson-scalar-shape-of-an-object",
+    "setup": [],
+    "query": "SELECT ISJSON('{}', SCALAR)",
+    "expected": ["0"]
+  },
+  {
+    "name": "isjson-object-shape-of-an-array",
+    "setup": [],
+    "query": "SELECT ISJSON('[1]', OBJECT)",
+    "expected": ["0"]
+  },
+  {
     "name": "json-path-exists-present",
     "setup": [],
     "query": "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a')",
