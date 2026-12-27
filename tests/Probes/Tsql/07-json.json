@@ -106,5 +106,53 @@
     "setup": [],
     "query": "SELECT JSON_PATH_EXISTS(NULL, '$.a')",
     "expected": ["NULL"]
+  },
+  {
+    "name": "json-modify-replaces-a-member",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2)",
+    "expected": ["{\"a\":2}"]
+  },
+  {
+    "name": "json-modify-adds-a-missing-member",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":1}', '$.b', 2)",
+    "expected": ["{\"a\":1,\"b\":2}"]
+  },
+  {
+    "name": "json-modify-null-value-deletes",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":1,\"b\":2}', '$.a', NULL)",
+    "expected": ["{\"b\":2}"]
+  },
+  {
+    "name": "json-modify-null-value-on-a-missing-member-keeps-the-document",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":1}', '$.b', NULL)",
+    "expected": ["{\"a\":1}"]
+  },
+  {
+    "name": "json-modify-append-to-an-array",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":[1]}', 'append $.a', 2)",
+    "expected": ["{\"a\":[1,2]}"]
+  },
+  {
+    "name": "json-modify-string-value-is-quoted",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 'x')",
+    "expected": ["{\"a\":\"x\"}"]
+  },
+  {
+    "name": "json-modify-array-index",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('[1,2]', '$[1]', 9)",
+    "expected": ["[1,9]"]
+  },
+  {
+    "name": "json-modify-null-document-is-null",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY(NULL, '$.a', 1)",
+    "expected": ["NULL"]
   }
 ]

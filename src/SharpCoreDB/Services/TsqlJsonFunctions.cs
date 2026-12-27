@@ -24,7 +24,7 @@ internal static class TsqlJsonFunctions
     /// <param name="upperName">The upper-case function name.</param>
     /// <returns><see langword="true"/> for the T-SQL JSON spellings.</returns>
     internal static bool IsTsqlJsonFunction(string upperName) => upperName is
-        "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS";
+        "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY";
 
     /// <summary>Evaluates one of the T-SQL JSON functions.</summary>
     /// <param name="upperName">The upper-case function name.</param>
@@ -36,6 +36,7 @@ internal static class TsqlJsonFunctions
         "JSON_VALUE" => JsonValue(arguments),
         "JSON_QUERY" => JsonQuery(arguments),
         "JSON_PATH_EXISTS" => JsonPathExists(arguments),
+        "JSON_MODIFY" => JsonModify(arguments),
         _ => throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a T-SQL JSON function"),
     };
 
@@ -143,6 +144,40 @@ internal static class TsqlJsonFunctions
 
         using var document = Parse(arguments[0]);
         return SelectLax(document.RootElement, JsonSqlFunctions.Text(arguments[1])) is null ? 0 : 1;
+    }
+
+    /// <summary>
+    /// <c>JSON_MODIFY(expr, path, value)</c>: sets or replaces what the path names, deletes it when the value is NULL, and
+    /// appends to an array with the <c>append $.a</c> form — SQL Server's lax rules, on the tier-1 writers.
+    /// </summary>
+    /// <param name="arguments">The document, the path and the new value.</param>
+    /// <returns>The modified document's JSON text, or NULL for a NULL document.</returns>
+    private static object? JsonModify(IReadOnlyList<object?> arguments)
+    {
+        RequireCount("JSON_MODIFY", arguments, 3);
+        if (arguments[0] is null)
+        {
+            return null;
+        }
+
+        var path = JsonSqlFunctions.Text(arguments[1]).Trim();
+        bool append = path.StartsWith("append ", StringComparison.OrdinalIgnoreCase);
+        if (append)
+        {
+            path = path[7..].Trim();
+        }
+
+        if (arguments[2] is null)
+        {
+            // SQL Server deletes the member at the path when the new value is NULL; deleting through `append` is not an
+            // operation, the document stays as it is.
+            return append
+                ? JsonSqlFunctions.Unwrap(JsonSqlFunctions.EvaluateWriter("JSON", [arguments[0]]))
+                : JsonSqlFunctions.Unwrap(JsonSqlFunctions.EvaluateWriter("JSON_REMOVE", [arguments[0], path]));
+        }
+
+        string writePath = append ? path + "[#]" : path;
+        return JsonSqlFunctions.Unwrap(JsonSqlFunctions.EvaluateWriter("JSON_SET", [arguments[0], writePath, arguments[2]]));
     }
 
     /// <summary>The one element a path selects in lax mode: the first match, or null when it selects nothing.</summary>
