@@ -102,8 +102,7 @@ public sealed class VectorProviderTests : IDisposable
         Assert.Contains("ORDER BY", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
         var ids = search.ToList();
-        Assert.Equal(2, ids.Count);
-        Assert.Contains(1, ids);
+        Assert.Equal([1, 3], ids);
 
         var manualSql = context.Docs
             .OrderBy(d => SharpCoreDB.EntityFrameworkCore.Query.SharpCoreDBDbFunctionsExtensions.VectorDistance(
