@@ -33,8 +33,11 @@ public interface IMvccStore : IDisposable
     /// <summary>
     /// Whether a transaction or a snapshot lease is open on the store (issue #1017: DDL is exclusive — design §5
     /// decision 4; <see cref="DropTable"/> refuses on the same condition).
+    /// A default implementation keeps the member an API-compatible addition to the published 2.3.20 interface
+    /// (CP0006: adding an abstract member to a public interface breaks a consumer that implements it); a store that
+    /// tracks open transactions and snapshot leases, <see cref="MvccStore"/>, overrides it.
     /// </summary>
-    bool HasOpenTransactionOrSnapshot { get; }
+    bool HasOpenTransactionOrSnapshot => false;
 
     /// <summary>Begins a transaction: its snapshot is the committed watermark now. Never waits for a writer.</summary>
     /// <returns>The transaction; disposing one that has not finished rolls it back.</returns>

@@ -466,6 +466,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **API compatibility gate (master CI, Pack NuGet Packages): `IMvccStore.HasOpenTransactionOrSnapshot` no longer
+  breaks the published 2.3.20 contract.** #1017 added the member to the public interface abstractly, so `dotnet pack`
+  (which validates the package against 2.3.20) failed with `CP0006: Cannot add interface member` on every master push
+  since that merge. The member now has a default implementation — the pattern `IDatabase.UserExists` and
+  `IStorage.HasBufferedOverwrite` already use — and `MvccStore` overrides it with the real open-transaction check.
 - **EF Core provider: a string value that reads like its column's name is no longer answered as NULL (issue #1024).**
   `SharpCoreDBDataReader.ResolveColumnValue` and `GetValue` applied a "the value is really the item text" rule from
   before the engine stopped answering an unevaluated item as its own text: a column `First` holding `"first"` (an
