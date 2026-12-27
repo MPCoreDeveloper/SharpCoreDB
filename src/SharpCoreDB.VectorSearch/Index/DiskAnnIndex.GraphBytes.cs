@@ -30,8 +30,8 @@ using SharpCoreDB.VectorSearch.Artifacts;
 /// </remarks>
 public sealed partial class DiskAnnIndex
 {
-    /// <summary>The graph component's magic bytes.</summary>
-    public static ReadOnlySpan<byte> GraphMagic => "SCDNDG01"u8;
+    /// <summary>The graph component's magic bytes — declared once in <see cref="VectorStorageFormat.DiskAnnMagic"/>.</summary>
+    public static ReadOnlySpan<byte> GraphMagic => VectorStorageFormat.DiskAnnMagic;
 
     /// <summary>The graph component format version this reader understands.</summary>
     public const int GraphVersion = 1;

@@ -32,6 +32,14 @@ public static class VectorStorageFormat
     /// <summary>HNSW index header size in bytes.</summary>
     public const int HnswHeaderSize = 52;
 
+    // ── DiskANN Graph Format ──
+
+    /// <summary>
+    /// Magic bytes for the sealed DiskANN graph component: <c>SCDNDG01</c> — the graph codec's own magic, declared here
+    /// beside <see cref="HnswMagic"/> so both stored graph formats name their magic in one place (issue #961).
+    /// </summary>
+    public static ReadOnlySpan<byte> DiskAnnMagic => "SCDNDG01"u8;
+
     // ── Quantization Format ──
 
     /// <summary>Magic bytes for scalar quantization calibration: "SQ8\0".</summary>

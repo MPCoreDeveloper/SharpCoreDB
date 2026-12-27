@@ -453,8 +453,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     continue;
                 }
 
+                var algorithm = definition.Algorithm ?? "HNSW";
                 var artifact = VectorIndexArtifact.Create(
-                    definition.Algorithm ?? "HNSW",
+                    algorithm,
+                    _vectorOptimizer.DescribeEngine(algorithm),
+                    definition.Parameters,
                     columnName,
                     rows,
                     payload);
@@ -502,7 +505,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 var artifact = VectorIndexArtifact.TryParse(bytes);
-                if (artifact is null || !artifact.Matches(table.Select(), columnName))
+                var algorithm = definition.Algorithm ?? "HNSW";
+                if (artifact is null ||
+                    !artifact.Matches(table.Select(), columnName) ||
+                    !artifact.MatchesDefinition(algorithm, definition.Parameters, _vectorOptimizer.DescribeEngine(algorithm)))
                 {
                     // Not this table's vectors any more: drop it rather than answer from a graph that is no longer true.
                     _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();

@@ -116,8 +116,11 @@ public partial class Database
                     continue;
                 }
 
+                var algorithm = definition.Algorithm ?? "HNSW";
                 var artifact = VectorIndexArtifact.Create(
-                    definition.Algorithm ?? "HNSW",
+                    algorithm,
+                    optimizer.DescribeEngine(algorithm),
+                    definition.Parameters,
                     columnName,
                     rows,
                     payload);
@@ -176,7 +179,10 @@ public partial class Database
                 }
 
                 var artifact = VectorIndexArtifact.TryParse(bytes);
-                if (artifact is null || !artifact.Matches(table.Select(), columnName))
+                var algorithm = definition.Algorithm ?? "HNSW";
+                if (artifact is null ||
+                    !artifact.Matches(table.Select(), columnName) ||
+                    !artifact.MatchesDefinition(algorithm, definition.Parameters, optimizer.DescribeEngine(algorithm)))
                 {
                     // A read-only instance leaves the stale artifact where it is: the graph is simply not loaded, and the
                     // next read-write open clears it.

@@ -391,4 +391,7 @@ internal sealed class RecordingVectorOptimizer : IVectorQueryOptimizer
 
     public void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact) =>
         _inner.LoadIndex(table, tableName, columnName, indexType, artifact);
+
+    public VectorIndexIdentity? DescribeEngine(string indexType) =>
+        _inner.DescribeEngine(indexType);
 }
