@@ -1,0 +1,92 @@
+[
+  {
+    "name": "json-value-scalar",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{\"a\":1}', '$.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-value-string",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{\"a\":\"x\"}', '$.a')",
+    "expected": ["x"]
+  },
+  {
+    "name": "json-value-missing-path-is-null",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{\"a\":1}', '$.b')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-value-object-is-null-in-lax-mode",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{\"a\":{\"b\":1}}', '$.a')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-value-lax-prefixed-path",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{\"a\":1}', 'lax $.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-query-array",
+    "setup": [],
+    "query": "SELECT JSON_QUERY('{\"a\":[1,2]}', '$.a')",
+    "expected": ["[1,2]"]
+  },
+  {
+    "name": "json-query-object",
+    "setup": [],
+    "query": "SELECT JSON_QUERY('{\"a\":{\"b\":1}}', '$.a')",
+    "expected": ["{\"b\":1}"]
+  },
+  {
+    "name": "json-query-scalar-is-null",
+    "setup": [],
+    "query": "SELECT JSON_QUERY('{\"a\":1}', '$.a')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-query-without-path-returns-the-document",
+    "setup": [],
+    "query": "SELECT JSON_QUERY('{\"b\":1}')",
+    "expected": ["{\"b\":1}"]
+  },
+  {
+    "name": "isjson-object",
+    "setup": [],
+    "query": "SELECT ISJSON('{}')",
+    "expected": ["1"]
+  },
+  {
+    "name": "isjson-not-json",
+    "setup": [],
+    "query": "SELECT ISJSON('x')",
+    "expected": ["0"]
+  },
+  {
+    "name": "isjson-null-is-null",
+    "setup": [],
+    "query": "SELECT ISJSON(NULL)",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-path-exists-present",
+    "setup": [],
+    "query": "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-path-exists-absent",
+    "setup": [],
+    "query": "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.b')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-path-exists-null-is-null",
+    "setup": [],
+    "query": "SELECT JSON_PATH_EXISTS(NULL, '$.a')",
+    "expected": ["NULL"]
+  }
+]
