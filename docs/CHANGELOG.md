@@ -354,6 +354,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Every schema statement is refused inside an open multi-writer (MVCC) transaction, not only `DROP TABLE` (issue
+  #1017, the follow-up of #974).** On the multi-writer layout DDL is exclusive by design (design §5 decision 4) and
+  `MvccStore.DropTable` enforced that for one statement; `CREATE TABLE`, `CREATE`/`DROP INDEX`, `CREATE`/`DROP VIEW`
+  and `ALTER TABLE` were accepted inside an open MVCC transaction and a `ROLLBACK` left them behind (the DDL transaction
+  log keys on the single-writer transaction). `IMvccStore.HasOpenTransactionOrSnapshot` exposes the store's state
+  (`_open.Count > 0 || _snapshots.Count > 0`, the same condition `DropTable` checks) and `SqlParser` asks it through
+  `EnsureMvccDdlExclusive` before the six statements, answering the wording `DROP TABLE` raises:
+  `CREATE INDEX on the MVCC store needs no open transaction or snapshot (DDL is exclusive).` Single-writer databases
+  are untouched (the guard is a no-op there). Pinned by `MvccDdlExclusivityTests`: one row per statement on
+  `ConcurrencyMode.MultiWriter` (red on master — the six statements were accepted, only `DROP TABLE` was refused) plus
+  the same statements accepted once the transaction is closed; canaries `MultiWriterTransactionTests`,
+  `MultiWriterProviderTests`, `DdlInTransactionTests`, `DdlIndexViewInTransactionTests` 53/53.
+
 - **A flush that returns no longer leaves a tail write behind the write-behind worker's uncommitted batch (issue #993,
   the intermittent Coverage-job failure of `SingleFileWriteQueueFlushTests`).** `FlushInternalAsync` decided "anything
   left to persist?" — and cleared the pending flag — by reading the queue length and the registry's dirty state without

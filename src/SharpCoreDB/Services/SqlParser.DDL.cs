@@ -32,12 +32,34 @@ public partial class SqlParser
     /// Default storage mode is determined by DatabaseConfig.StorageEngineType if present,
     /// otherwise COLUMNAR for backward compatibility.
     /// </summary>
+    /// <summary>
+    /// Issue #1017 (follow-up of #974): DDL is exclusive on the multi-writer (MVCC) store (design §5 decision 4) —
+    /// the rule <see cref="SharpCoreDB.Storage.Mvcc.MvccStore.DropTable"/> already enforces for DROP TABLE. The
+    /// single-writer DDL transaction log does not see MVCC transactions, so a schema statement accepted inside one was
+    /// left behind by a <c>ROLLBACK</c>; every schema statement the parser runs is refused here while a transaction or a
+    /// snapshot is open, with the same wording DROP TABLE raises.
+    /// </summary>
+    /// <param name="statement">The statement label for the message (e.g. <c>CREATE INDEX</c>).</param>
+    /// <exception cref="InvalidOperationException">A transaction or a snapshot lease is still open.</exception>
+    private void EnsureMvccDdlExclusive(string statement)
+    {
+        if (this.Database is SharpCoreDB.Interfaces.IMultiWriterDatabase
+                { ConcurrencyMode: SharpCoreDB.ConcurrencyMode.MultiWriter } multiWriter
+            && multiWriter.MvccStore.HasOpenTransactionOrSnapshot)
+        {
+            throw new InvalidOperationException(
+                $"{statement} on the MVCC store needs no open transaction or snapshot (DDL is exclusive).");
+        }
+    }
+
     private void ExecuteCreateTable(string sql, string[] parts, IWAL? wal)
     {
         if (this.isReadOnly)
         {
             throw new ReadOnlyDatabaseException("Cannot create table in readonly mode");
         }
+
+        EnsureMvccDdlExclusive("CREATE TABLE");
 
         ArgumentNullException.ThrowIfNull(_tableFactory);
 
@@ -1040,6 +1062,8 @@ public partial class SqlParser
             throw new ReadOnlyDatabaseException("Cannot create index in readonly mode");
         }
 
+        EnsureMvccDdlExclusive("CREATE INDEX");
+
         // Parse: CREATE [UNIQUE] [NON]CLUSTERED INDEX [IF NOT EXISTS] idx_name ON table_name (column_name [, ...])
         //        [USING BTREE|HASH] [INCLUDE (column_name [, ...])]
         // Every identifier is read from the statement text as one token and unquoted, so a quoted "ix" / "t" / "col"
@@ -1276,6 +1300,8 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteDropIndex(string[] parts, string sql, IWAL? wal)
     {
+        EnsureMvccDdlExclusive("DROP INDEX");
+
         // Read from the statement text, like DROP TABLE: "ix", [ix], `ix` and a quoted name with a space resolve the
         // same index the (bare) definition is keyed by (issue #778). T-SQL adds the table the index lives on
         // (DROP INDEX ix ON table), read by the same shared reader the single-file path uses (issue #934).
@@ -1371,6 +1397,8 @@ public partial class SqlParser
     /// </summary>
     private void ExecuteAlterTable(string[] parts, string sql, IWAL? wal)
     {
+        EnsureMvccDdlExclusive("ALTER TABLE");
+
         // The table's stored CREATE TABLE text follows the statement, as SQLite's sqlite_schema.sql does. It is read
         // before the statement runs: RENAME TO may register the table under its new name as another object.
         var names = SqliteSchemaText.AlteredTableNames(sql);
