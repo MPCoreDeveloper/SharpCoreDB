@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core provider: the migrations SQL generator covers the EF Core 11 operation set (issue #950, spec 014 FR-7).**
+  `SharpCoreDBMigrationsSqlGenerator` now also translates `AddPrimaryKey`/`DropPrimaryKey`,
+  `AddForeignKey`/`DropForeignKey`, `AddUniqueConstraint`/`DropUniqueConstraint`, `RenameColumn`,
+  `RenameIndex` (drop + recreate from the target model), `EnsureSchema` (a comment, no `CREATE SCHEMA`),
+  `UpdateData` (one `UPDATE` per key row, `IS NULL` for a null key part) and `SqlOperation` (passed through), and
+  `CreateTable` emits the `CONSTRAINT … UNIQUE (…)` and `CONSTRAINT … FOREIGN KEY (…) REFERENCES … [ON DELETE/UPDATE …]`
+  clauses the engine's `TableKeyAlterations` reads (referential actions limited to the four the engine parses —
+  `SET DEFAULT` is not written). Anything not overridden still goes through EF's base generator.
+  19 new tests in `SharpCoreDBMigrationsSqlGeneratorTests` (one per operation, a FK migration sequence, and the
+  `ExcludeForeignKeyFromMigrations()` / `IsConstrained(false)` relationship cases asserting the FK is absent from the
+  generated DDL while the index stays): Total 21, Failed 0.
 - **SQL/JSON tier 1b: the JSON aggregates `json_group_array(x)` and `json_group_object(name, value)`, and the
   `IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS]` predicate (issue #954, spec 015 FR-3).**
   The aggregates follow SQLite: a NULL row is JSON `null` inside the array (`json_group_object` skips a NULL name and
