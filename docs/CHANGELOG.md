@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL profile: SQL Server's JSON spellings â€” `ISJSON`, `JSON_VALUE`, `JSON_QUERY`, `JSON_PATH_EXISTS` and
+  `JSON_MODIFY` (issue #955, spec 015 FR-5).** SQL Server's lax-mode semantics over the SQL/JSON value model and path
+  evaluator of the epic (`Services/TsqlJsonFunctions.cs`): a missing path or a selected value of the wrong shape
+  answers NULL (`JSON_VALUE('{"a":{"b":1}}', '$.a')` â†’ NULL, `JSON_QUERY('{"a":1}', '$.a')` â†’ NULL), `JSON_PATH_EXISTS`
+  answers 1/0, `ISJSON(expr, VALUE|SCALAR|ARRAY|OBJECT)` 1/0 with NULL on NULL â€” the bare shape word is quoted before
+  parsing by the T-SQL rewrite (`RewriteIsJsonShapes`, beside the other T-SQL rewrites), because the expression parser
+  would read it as a column name â€” and `JSON_MODIFY` sets or replaces, deletes for a NULL value and appends with
+  `append $.a` on the tier-1 writers. Malformed input raises SQL Server's wording (`JSON text is not properly
+  formatted.`), not the SQLite one. `tests/Probes/Tsql/07-json.json` adds 26 cases whose expected rows come from SQL
+  Server LocalDB, and `05-errors-and-refusals.json` three malformed-JSON cases; both storage layouts. Not in this
+  change: `JSON_CONTAINS` (SQL Server 2025 only â€” no oracle on this machine) and `OPENJSON` (needs the table-valued
+  FROM-source mechanism of the JSON table functions, #956).
 - **SQL/JSON tier 1: `json_object`, `json_array`, `json_set`, `json_insert`, `json_replace`, `json_remove`,
   `json_patch` and SQLite's `json()` wrapper (issue #952, spec 015 FR-2, epic #959).** The writers build and edit JSON
   in SQL over the value model and path parser tier 0 established (`Services/JsonWriteFunctions.cs`, a partial of the

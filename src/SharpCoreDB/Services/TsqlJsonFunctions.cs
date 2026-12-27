@@ -160,6 +160,12 @@ internal static class TsqlJsonFunctions
             return null;
         }
 
+        // The document is checked here so a malformed one raises SQL Server's message, not the SQLite wording the
+        // tier-1 writers carry.
+        using (Parse(arguments[0]))
+        {
+        }
+
         var path = JsonSqlFunctions.Text(arguments[1]).Trim();
         bool append = path.StartsWith("append ", StringComparison.OrdinalIgnoreCase);
         if (append)
