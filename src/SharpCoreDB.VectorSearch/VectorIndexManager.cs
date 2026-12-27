@@ -128,94 +128,163 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="columnName">The VECTOR column containing float[] or byte[] data.</param>
     /// <param name="indexType">The index type to build.</param>
     /// <param name="config">Optional HNSW config (uses defaults from options if null).</param>
+    /// <param name="diskAnn">
+    /// Optional DiskANN graph parameters — the <c>USING DISKANN ( … )</c> knobs (issue #960) — used instead of the
+    /// <see cref="VectorSearchOptions"/> defaults when the index type is <see cref="VectorIndexType.DiskAnn"/>. The
+    /// dimensionality is filled in from the data whatever the caller passed.
+    /// </param>
     /// <returns>The built index.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="diskAnn"/> was given for an index type that is not DiskANN.
+    /// </exception>
     public IVectorIndex BuildIndex(
         ITable table,
         string tableName,
         string columnName,
         VectorIndexType indexType,
-        HnswConfig? config = null)
+        HnswConfig? config = null,
+        DiskAnnConfig? diskAnn = null)
     {
         ArgumentNullException.ThrowIfNull(table);
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
 
+        if (diskAnn is not null && indexType != VectorIndexType.DiskAnn)
+        {
+            throw new ArgumentException(
+                $"DiskANN parameters only apply to a DISKANN index — this build asks for {indexType}",
+                nameof(diskAnn));
+        }
+
         var key = MakeKey(tableName, columnName);
 
         lock (_buildLock)
         {
-            // Dispose old index if replacing
-            if (_indexes.TryRemove(key, out var oldIndex))
-            {
-                oldIndex.Dispose();
-            }
-
-            _manifests.TryRemove(key, out _);
-
-            // Read all rows to determine dimensions and populate index
-            var rows = table.Select();
-            int dimensions = DetectDimensions(rows, columnName);
-
-            var index = CreateIndex(indexType, dimensions, config);
-
-            // Add all existing vectors with sequential IDs
-            long id = 0;
-            foreach (var row in rows)
-            {
-                if (row.TryGetValue(columnName, out var val) && val is not null)
-                {
-                    var vec = CoerceToFloatArray(val);
-                    if (vec.Length == dimensions)
-                    {
-                        index.Add(id, vec);
-                    }
-                }
-
-                id++;
-            }
-
-            _indexes[key] = index;
-
-            if (_options.UseContentVerifiedArtifacts)
-            {
-                // The flag is not decoration: a build under it must produce a canonical manifest and
-                // verify it before the index is published. A failure is a failed build, not a warning.
-                if (index is not IVerifiableIndex verifiable)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw new NotSupportedException(
-                        $"Vector index type {indexType} does not support content-verified artifacts");
-                }
-
-                ArtifactManifest manifest = verifiable.Manifest;
-                BuildResult verification = verifiable.Verify(manifest);
-                if (verification is not BuildResult.Success)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw ArtifactException.Integrity(
-                        $"Index {key} failed content verification after build: {verification}");
-                }
-
-                // Also check the bytes a caller would store, not only the in-memory object: the open
-                // path verifies the FETCHED bytes, so that is the document this build must produce.
-                try
-                {
-                    ArtifactVerifier.VerifyManifestBytes(verifiable.SerializeManifest(), manifest.ArtifactId);
-                }
-                catch (ArtifactException)
-                {
-                    index.Dispose();
-                    _indexes.TryRemove(key, out _);
-                    throw;
-                }
-
-                _manifests[key] = manifest;
-            }
-
-            return index;
+            return BuildIndexLocked(key, table, columnName, indexType, config, diskAnn);
         }
+    }
+
+    /// <summary>
+    /// Builds the index under <see cref="_buildLock"/>: replace the old one, read the rows, populate and publish.
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="table">The table containing vector data.</param>
+    /// <param name="columnName">The VECTOR column.</param>
+    /// <param name="indexType">The index type to build.</param>
+    /// <param name="config">Optional HNSW config.</param>
+    /// <param name="diskAnn">Optional DiskANN parameters (issue #960).</param>
+    /// <returns>The built index.</returns>
+    private IVectorIndex BuildIndexLocked(
+        string key,
+        ITable table,
+        string columnName,
+        VectorIndexType indexType,
+        HnswConfig? config,
+        DiskAnnConfig? diskAnn)
+    {
+        // Dispose old index if replacing
+        if (_indexes.TryRemove(key, out var oldIndex))
+        {
+            oldIndex.Dispose();
+        }
+
+        _manifests.TryRemove(key, out _);
+
+        // Read all rows to determine dimensions and populate index
+        var rows = table.Select();
+        int dimensions = DetectDimensions(rows, columnName);
+
+        var index = CreateIndex(indexType, dimensions, config, diskAnn);
+        Populate(index, rows, columnName, dimensions);
+        _indexes[key] = index;
+        PublishVerifiedManifest(key, index, indexType);
+
+        return index;
+    }
+
+    /// <summary>
+    /// Adds every vector of <paramref name="rows"/> whose length matches the index's dimensionality, with the row's
+    /// position as its index id.
+    /// </summary>
+    /// <param name="index">The index to fill.</param>
+    /// <param name="rows">The rows, in table order.</param>
+    /// <param name="columnName">The VECTOR column.</param>
+    /// <param name="dimensions">The dimensionality the index was built for.</param>
+    private static void Populate(
+        IVectorIndex index,
+        List<Dictionary<string, object>> rows,
+        string columnName,
+        int dimensions)
+    {
+        long id = 0;
+        foreach (var row in rows)
+        {
+            if (row.TryGetValue(columnName, out var val) && val is not null)
+            {
+                var vec = CoerceToFloatArray(val);
+                if (vec.Length == dimensions)
+                {
+                    index.Add(id, vec);
+                }
+            }
+
+            id++;
+        }
+    }
+
+    /// <summary>
+    /// Verifies and retains the canonical manifest when <see cref="VectorSearchOptions.UseContentVerifiedArtifacts"/> is
+    /// on: the flag is not decoration — a build under it must produce a manifest and verify it before the index is
+    /// published, and a failure is a failed build, not a warning.
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The just-built index.</param>
+    /// <param name="indexType">The index type that was built.</param>
+    private void PublishVerifiedManifest(string key, IVectorIndex index, VectorIndexType indexType)
+    {
+        if (!_options.UseContentVerifiedArtifacts)
+        {
+            return;
+        }
+
+        if (index is not IVerifiableIndex verifiable)
+        {
+            DiscardFailedBuild(key, index);
+            throw new NotSupportedException(
+                $"Vector index type {indexType} does not support content-verified artifacts");
+        }
+
+        ArtifactManifest manifest = verifiable.Manifest;
+        BuildResult verification = verifiable.Verify(manifest);
+        if (verification is not BuildResult.Success)
+        {
+            DiscardFailedBuild(key, index);
+            throw ArtifactException.Integrity(
+                $"Index {key} failed content verification after build: {verification}");
+        }
+
+        // Also check the bytes a caller would store, not only the in-memory object: the open
+        // path verifies the FETCHED bytes, so that is the document this build must produce.
+        try
+        {
+            ArtifactVerifier.VerifyManifestBytes(verifiable.SerializeManifest(), manifest.ArtifactId);
+        }
+        catch (ArtifactException)
+        {
+            DiscardFailedBuild(key, index);
+            throw;
+        }
+
+        _manifests[key] = manifest;
+    }
+
+    /// <summary>Removes and disposes an index whose build failed verification, so nothing half-built is left behind.</summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The index to discard.</param>
+    private void DiscardFailedBuild(string key, IVectorIndex index)
+    {
+        index.Dispose();
+        _indexes.TryRemove(key, out _);
     }
 
     /// <summary>
@@ -247,7 +316,25 @@ public sealed class VectorIndexManager : IDisposable
         _manifests.Clear();
     }
 
-    private IVectorIndex CreateIndex(VectorIndexType indexType, int dimensions, HnswConfig? config)
+    /// <summary>
+    /// Gets the DiskANN parameters a build without a declared parameter list uses: the
+    /// <see cref="VectorSearchOptions"/> dials, with the dimensionality filled in by the build (issue #960).
+    /// </summary>
+    internal DiskAnnConfig DiskAnnDefaults => new()
+    {
+        MaxNeighbors = _options.DefaultDiskAnnMaxNeighbors,
+        ConstructionSearchListSize = _options.DefaultDiskAnnConstructionListSize,
+        QuerySearchListSize = _options.DefaultDiskAnnQueryListSize,
+        Alpha = _options.DefaultDiskAnnAlpha,
+        BuildPasses = _options.DefaultDiskAnnBuildPasses,
+        TargetRecall = DiskAnnConfig.DefaultTargetRecall,
+    };
+
+    private IVectorIndex CreateIndex(
+        VectorIndexType indexType,
+        int dimensions,
+        HnswConfig? config,
+        DiskAnnConfig? diskAnn)
     {
         return indexType switch
         {
@@ -258,15 +345,31 @@ public sealed class VectorIndexManager : IDisposable
                 M = _options.DefaultM,
                 EfConstruction = _options.DefaultEfConstruction,
             }),
-            VectorIndexType.DiskAnn => new DiskAnnIndex(new DiskAnnConfig
-            {
-                Dimensions = dimensions,
-                MaxNeighbors = 32,
-                ConstructionSearchListSize = 200,
-                QuerySearchListSize = 100,
-                TargetRecall = 0.95
-            }),
+            VectorIndexType.DiskAnn => new DiskAnnIndex(ResolveDiskAnnConfig(dimensions, diskAnn)),
             _ => throw new ArgumentOutOfRangeException(nameof(indexType), indexType, "Unsupported vector index type")
+        };
+    }
+
+    /// <summary>
+    /// Completes a DiskANN configuration for one build: the declared (or default) knobs with the dimensionality the
+    /// data has, so a parameter never has to name dimensions it cannot know.
+    /// </summary>
+    /// <param name="dimensions">The dimensionality detected from the table.</param>
+    /// <param name="diskAnn">The declared parameters, or <see langword="null"/> for the configured defaults.</param>
+    /// <returns>The configuration the graph is built with.</returns>
+    private DiskAnnConfig ResolveDiskAnnConfig(int dimensions, DiskAnnConfig? diskAnn)
+    {
+        var source = diskAnn ?? this.DiskAnnDefaults;
+        return new DiskAnnConfig
+        {
+            Dimensions = dimensions,
+            DistanceFunction = source.DistanceFunction,
+            MaxNeighbors = source.MaxNeighbors,
+            ConstructionSearchListSize = source.ConstructionSearchListSize,
+            QuerySearchListSize = source.QuerySearchListSize,
+            TargetRecall = source.TargetRecall,
+            Alpha = source.Alpha,
+            BuildPasses = source.BuildPasses,
         };
     }
 

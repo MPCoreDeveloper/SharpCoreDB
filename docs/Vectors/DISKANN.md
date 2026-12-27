@@ -84,8 +84,9 @@ Honesty matters more than a headline:
   path yet — so the SSD-resident, billion-scale DiskANN positioning is **not** what ships today. That gap, and the
   wording that overstated it, are tracked as issue #967, with the quantization/on-disk decision gated on a 1M-vector
   measurement in issue #966.
-- SQL index parameters (`USING DISKANN(max_neighbors = 64)`) and restart persistence for a DISKANN index are the next
-  two roadmap items (#960, #961).
+- SQL index parameters (`USING DISKANN(max_neighbors = 64, query_list_size = 200)`) are read, validated and persisted
+  with the definition since #960 (see [`DISKANN_SQL_DDL.md`](DISKANN_SQL_DDL.md)); restart persistence for a DISKANN
+  index is still open (#961) — after a reopen the definition is reported and queries scan until the index is rebuilt.
 - Filtered vector queries currently scan; a predicated beam search is #965.
 
 ## Roadmap

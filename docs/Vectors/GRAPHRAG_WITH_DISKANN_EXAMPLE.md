@@ -63,7 +63,7 @@ CREATE TABLE knowledge_graph (
 -- Create high-recall DISKANN index (munarium-inspired)
 CREATE VECTOR INDEX idx_node_embeddings 
 ON knowledge_graph(embedding) 
-USING DISKANN WITH (
+USING DISKANN (
     max_neighbors = 64,
     construction_list_size = 300,
     query_list_size = 150,

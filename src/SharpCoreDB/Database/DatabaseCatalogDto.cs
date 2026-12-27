@@ -201,6 +201,18 @@ public sealed class PersistedIndexDto
     /// </summary>
     public string? Filter { get; set; }
 
+    /// <summary>
+    /// Gets or sets the canonical parameter map a <c>VECTOR</c> index was declared with — the
+    /// <c>( max_neighbors = 64, … )</c> list after <c>USING DISKANN</c> (issue #960) — or <see langword="null"/> when
+    /// the statement named none, which is the same as the documented defaults for every knob.
+    /// <para>
+    /// The map is canonical as <see cref="SharpCoreDB.Services.DiskAnnParameters"/> defines it: lower-case keys, sorted,
+    /// values in the invariant culture. It is what a reopened database reads to rebuild the same graph, instead of
+    /// re-parsing <see cref="Sql"/> — which would make a stored definition depend on the build's parser.
+    /// </para>
+    /// </summary>
+    public SortedDictionary<string, string>? Parameters { get; set; }
+
     /// <summary>Gets or sets the statement that declared it, so a rebuild is exact.</summary>
     public string? Sql { get; set; }
 }

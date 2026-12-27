@@ -38,6 +38,39 @@ public sealed class VectorSearchOptions
     public int DefaultEfSearch { get; set; } = 50;
 
     /// <summary>
+    /// Default DiskANN graph degree (edges kept per node, <c>max_neighbors</c> in
+    /// <c>USING DISKANN ( … )</c>). A statement that names the knob overrides this.
+    /// Valid range: 4-256. Default: 32.
+    /// </summary>
+    public int DefaultDiskAnnMaxNeighbors { get; set; } = 32;
+
+    /// <summary>
+    /// Default DiskANN build-time search width (<c>construction_list_size</c> in
+    /// <c>USING DISKANN ( … )</c>). A statement that names the knob overrides this.
+    /// Valid range: 10-10 000. Default: 200.
+    /// </summary>
+    public int DefaultDiskAnnConstructionListSize { get; set; } = 200;
+
+    /// <summary>
+    /// Default DiskANN query-time search width (<c>query_list_size</c> in <c>USING DISKANN ( … )</c>).
+    /// A statement that names the knob overrides this. Valid range: 10-10 000. Default: 100.
+    /// </summary>
+    public int DefaultDiskAnnQueryListSize { get; set; } = 100;
+
+    /// <summary>
+    /// Default DiskANN Vamana robust-prune diversity factor (<c>alpha</c> in <c>USING DISKANN ( … )</c>).
+    /// A statement that names the knob overrides this. 1.0 switches the prune off; higher keeps longer-range
+    /// edges. Default: 1.2.
+    /// </summary>
+    public double DefaultDiskAnnAlpha { get; set; } = 1.2;
+
+    /// <summary>
+    /// Default number of DiskANN Vamana refinement passes (<c>build_passes</c> in <c>USING DISKANN ( … )</c>).
+    /// A statement that names the knob overrides this. Must be at least 1. Default: 2.
+    /// </summary>
+    public int DefaultDiskAnnBuildPasses { get; set; } = 2;
+
+    /// <summary>
     /// Hard memory limit in MB for all vector indexes combined.
     /// 0 = unlimited (server mode). Default: 256 MB.
     /// </summary>
