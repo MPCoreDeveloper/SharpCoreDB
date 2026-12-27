@@ -119,7 +119,7 @@ internal static class TsqlIdentityInsert
         short s => s,
         byte b => b,
         decimal d when d == decimal.Truncate(d) && d >= long.MinValue && d <= long.MaxValue => (long)d,
-        double d when d == Math.Truncate(d) && d >= long.MinValue && d <= long.MaxValue => (long)d,
+        double d when double.IsInteger(d) && d >= long.MinValue && d <= long.MaxValue => (long)d,
         string text when long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed) => parsed,
         _ => null,
     };
