@@ -762,6 +762,9 @@ public class SharpCoreDBCommand : DbCommand
                 DateTime dt => dt.ToUniversalTime().ToString("o"),
                 DateTimeOffset dto => dto.UtcDateTime.ToString("o"),
                 Guid g => g.ToString("D"),           // Canonical format for reliability
+                // Issue #946: a query vector travels as the engine's bracketed literal; the engine has no
+                // float[] parameter type, and VEC_DISTANCE_*(col, @v) answered NULL for one.
+                float[] vector => SharpCoreDB.EntityFrameworkCore.Storage.FloatArrayVectorTypeMapping.FormatVector(vector),
                 _ => value
             };
 
