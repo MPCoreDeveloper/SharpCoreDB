@@ -4,8 +4,10 @@
 // </copyright>
 namespace SharpCoreDB.VectorSearch.Tests;
 
+using SharpCoreDB.Interfaces;
 using SharpCoreDB.VectorSearch;
 using SharpCoreDB.VectorSearch.Artifacts;
+using SharpCoreDB.VectorSearch.Index;
 
 /// <summary>
 /// Tests for <see cref="VectorIndexManager"/> — manages live IVectorIndex instances.
@@ -239,6 +241,29 @@ public sealed class VectorIndexManagerTests : IDisposable
         Assert.Equal(1, manager.ManifestCount);
         Assert.Equal(15, secondManifest.Count);
         Assert.NotEqual(firstManifest.ArtifactId, secondManifest.ArtifactId, StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public void BuildIndex_KeepsThePreDiskAnnSignature_SoAConsumerCompiledAgainstItStillResolves()
+    {
+        // Issue #960 added a DiskANN parameter. An *added optional parameter* on this method would have replaced it and
+        // broken every caller compiled against the earlier package (MissingMethodException); the five-parameter
+        // signature therefore stays, and the DiskANN overload sits beside it.
+        var legacy = typeof(VectorIndexManager).GetMethod(
+            nameof(VectorIndexManager.BuildIndex),
+            [typeof(ITable), typeof(string), typeof(string), typeof(VectorIndexType), typeof(HnswConfig)]);
+
+        Assert.NotNull(legacy);
+    }
+
+    [Fact]
+    public void BuildIndex_WithDiskAnnParameters_IsTheOverloadBesideIt()
+    {
+        var withDiskAnn = typeof(VectorIndexManager).GetMethod(
+            nameof(VectorIndexManager.BuildIndex),
+            [typeof(ITable), typeof(string), typeof(string), typeof(VectorIndexType), typeof(HnswConfig), typeof(DiskAnnConfig)]);
+
+        Assert.NotNull(withDiskAnn);
     }
 
     public void Dispose() => _manager.Dispose();
