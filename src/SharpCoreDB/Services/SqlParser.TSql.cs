@@ -47,6 +47,10 @@ public partial class SqlParser
         sql = RewriteTsqlVariables(sql);
         sql = TsqlQuerySyntax.RewriteTop(sql);
         sql = TsqlQuerySyntax.RewriteUnicodeLiterals(sql);
+
+        // Issue #955: ISJSON(expr, ARRAY|SCALAR|OBJECT|VALUE) — the bare shape word is a keyword to SQL Server; quote it so
+        // the expression parser does not read it as a column name.
+        sql = TsqlJsonFunctions.RewriteIsJsonShapes(sql);
         sql = TsqlQuerySyntax.RewriteSelectInto(sql);
         sql = TsqlQuerySyntax.RewriteApply(sql);
         sql = TsqlQuerySyntax.RewriteTopOnDml(sql);

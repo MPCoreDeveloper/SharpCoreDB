@@ -83,5 +83,23 @@
     "setup": [],
     "query": "USE [other_db]",
     "error": "Database 'other_db' does not exist."
+  },
+  {
+    "name": "json-value-malformed",
+    "setup": [],
+    "query": "SELECT JSON_VALUE('{', '$.a')",
+    "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "json-query-malformed",
+    "setup": [],
+    "query": "SELECT JSON_QUERY('{', '$.a')",
+    "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "json-modify-malformed",
+    "setup": [],
+    "query": "SELECT JSON_MODIFY('{', '$.a', 1)",
+    "error": "JSON text is not properly formatted"
   }
 ]

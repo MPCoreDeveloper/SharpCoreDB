@@ -30,11 +30,19 @@ internal static class TsqlSqlFunctions
         // Issue #942: the system variables the @@ rewriter maps here.
         or "TRANCOUNT" or "TSQLERROR" or "TSQLVERSION" or "TSQLSERVERNAME" or "TSQLSPID"
         // Issue #942: the forms the CONVERT / TRY_CAST rewrites emit.
-        or "TSQLCONVERTSTYLE" or "TSQLTRYCAST";
+        or "TSQLCONVERTSTYLE" or "TSQLTRYCAST"
+        // Issue #955: the JSON spellings (spec 015 FR-5).
+        or "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY";
 
     /// <summary>Evaluates a T-SQL profile scalar function.</summary>
     internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)
     {
+        // The JSON spellings (issue #955) sit on the SQL/JSON value model and path evaluator of the epic.
+        if (TsqlJsonFunctions.IsTsqlJsonFunction(upperName))
+        {
+            return TsqlJsonFunctions.Evaluate(upperName, arguments);
+        }
+
         // The string group (issue #942) and the date group are their own methods, so the session and catalogue
         // functions below stay one readable switch.
         if (TryEvaluateTextFunction(upperName, arguments, out var textResult))
