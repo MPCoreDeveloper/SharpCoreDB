@@ -2361,7 +2361,11 @@ internal static class SqlScalarExpression
         {
             return JsonSqlFunctions.Evaluate(name, a);
         }
+
         if (UlidSqlFunctions.IsUlidFunction(name))
+        {
+            return UlidSqlFunctions.Evaluate(name, a);
+        }
 
         if (PostgresSqlFunctions.IsPostgresFunction(name))
         {
