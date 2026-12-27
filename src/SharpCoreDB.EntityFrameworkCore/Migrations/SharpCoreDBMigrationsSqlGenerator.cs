@@ -9,7 +9,8 @@ namespace SharpCoreDB.EntityFrameworkCore.Migrations;
 
 /// <summary>
 /// SQL generator for SharpCoreDB migrations.
-/// Generates CREATE TABLE, INDEX, UPSERT operations.
+/// Generates the DDL the engine reads: CREATE/DROP TABLE and INDEX, column changes and renames, key and unique
+/// constraints, foreign keys, and the data operations of a migration (issue #950).
 /// </summary>
 public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
 {
@@ -55,6 +56,39 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             case InsertDataOperation insertDataOp:
                 GenerateInsertOrReplace(insertDataOp, model, builder);
                 break;
+            case UpdateDataOperation updateDataOp:
+                GenerateUpdateData(updateDataOp, model, builder);
+                break;
+            case AddPrimaryKeyOperation addPrimaryKeyOp:
+                GenerateAddPrimaryKey(addPrimaryKeyOp, model, builder);
+                break;
+            case DropPrimaryKeyOperation dropPrimaryKeyOp:
+                GenerateDropPrimaryKey(dropPrimaryKeyOp, builder);
+                break;
+            case AddForeignKeyOperation addForeignKeyOp:
+                GenerateAddForeignKey(addForeignKeyOp, model, builder);
+                break;
+            case DropForeignKeyOperation dropForeignKeyOp:
+                GenerateDropForeignKey(dropForeignKeyOp, builder);
+                break;
+            case AddUniqueConstraintOperation addUniqueOp:
+                GenerateAddUniqueConstraint(addUniqueOp, builder);
+                break;
+            case DropUniqueConstraintOperation dropUniqueOp:
+                GenerateDropUniqueConstraint(dropUniqueOp, builder);
+                break;
+            case RenameColumnOperation renameColumnOp:
+                GenerateRenameColumn(renameColumnOp, builder);
+                break;
+            case RenameIndexOperation renameIndexOp:
+                GenerateRenameIndex(renameIndexOp, model, builder);
+                break;
+            case EnsureSchemaOperation ensureSchemaOp:
+                GenerateEnsureSchema(ensureSchemaOp, builder);
+                break;
+            case SqlOperation sqlOp:
+                GenerateSql(sqlOp, builder);
+                break;
             default:
                 base.Generate(operation, model, builder);
                 break;
@@ -89,6 +123,21 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             {
                 builder.Append(",").AppendLine();
                 PrimaryKeyConstraint(operation.PrimaryKey, model, builder);
+            }
+
+            foreach (var uniqueConstraint in operation.UniqueConstraints)
+            {
+                builder.Append(",").AppendLine();
+                AppendConstraintName(uniqueConstraint.Name, builder);
+                builder.Append("UNIQUE ");
+                AppendColumnList(uniqueConstraint.Columns, builder);
+            }
+
+            foreach (var foreignKey in operation.ForeignKeys)
+            {
+                builder.Append(",").AppendLine();
+                AppendConstraintName(foreignKey.Name, builder);
+                AppendForeignKeyDefinition(foreignKey, builder);
             }
 
             builder.AppendLine();
@@ -226,9 +275,7 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
                 }
 
                 var value = operation.Values[i, j];
-                builder.Append(value == null
-                    ? "NULL"
-                    : Dependencies.TypeMappingSource.GetMapping(value.GetType()).GenerateSqlLiteral(value));
+                builder.Append(GenerateLiteral(value));
             }
 
             builder.Append(")");
@@ -236,6 +283,408 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
 
         builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
         builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates one <c>UPDATE … SET … WHERE …</c> statement per key row of an <see cref="UpdateDataOperation"/>,
+    /// which is how a migration edits rows that already exist (issue #950).
+    /// </summary>
+    protected virtual void GenerateUpdateData(
+        UpdateDataOperation operation, IModel? model, MigrationCommandListBuilder builder)
+    {
+        // An update without a value column has nothing to set; EF never emits one and an empty statement is noise.
+        if (operation.Columns.Length == 0)
+        {
+            return;
+        }
+
+        for (var row = 0; row < operation.KeyValues.GetLength(0); row++)
+        {
+            builder
+                .Append("UPDATE ")
+                .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+                .Append(" SET ");
+
+            for (var i = 0; i < operation.Columns.Length; i++)
+            {
+                if (i > 0)
+                {
+                    builder.Append(", ");
+                }
+
+                builder
+                    .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Columns[i]))
+                    .Append(" = ")
+                    .Append(GenerateLiteral(
+                        row < operation.Values.GetLength(0) ? operation.Values[row, i] : null));
+            }
+
+            builder.Append(" WHERE ");
+
+            for (var i = 0; i < operation.KeyColumns.Length; i++)
+            {
+                if (i > 0)
+                {
+                    builder.Append(" AND ");
+                }
+
+                var key = operation.KeyValues[row, i];
+                builder.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.KeyColumns[i]));
+
+                // A NULL key part is only equal to another NULL through IS NULL, never through = NULL.
+                if (key == null)
+                {
+                    builder.Append(" IS NULL");
+                }
+                else
+                {
+                    builder.Append(" = ").Append(GenerateLiteral(key));
+                }
+            }
+
+            builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+            builder.EndCommand();
+        }
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … ADD [CONSTRAINT name] PRIMARY KEY (…)</c> (issue #950). The engine reads it as
+    /// the table key it is, the same key a <c>CREATE TABLE … PRIMARY KEY (…)</c> declares.
+    /// </summary>
+    protected virtual void GenerateAddPrimaryKey(
+        AddPrimaryKeyOperation operation, IModel? model, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("ALTER TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+            .Append(" ADD ");
+
+        AppendConstraintName(operation.Name, builder);
+        builder.Append("PRIMARY KEY ");
+        AppendColumnList(operation.Columns, builder);
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … DROP CONSTRAINT name</c> for a primary key (issue #950). Without a name the
+    /// engine's deterministic name (<c>PRIMARY_KEY:&lt;table&gt;</c>) is dropped, which is what it reports for an
+    /// unnamed key.
+    /// </summary>
+    protected virtual void GenerateDropPrimaryKey(
+        DropPrimaryKeyOperation operation, MigrationCommandListBuilder builder)
+    {
+        GenerateDropConstraint(
+            operation.Schema,
+            operation.Table,
+            operation.Name ?? $"PRIMARY_KEY:{operation.Table}",
+            builder);
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … ADD [CONSTRAINT name] FOREIGN KEY (…) REFERENCES …</c> with the referential
+    /// actions the engine models (issue #950).
+    /// </summary>
+    protected virtual void GenerateAddForeignKey(
+        AddForeignKeyOperation operation, IModel? model, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("ALTER TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+            .Append(" ADD ");
+
+        AppendConstraintName(operation.Name, builder);
+        AppendForeignKeyDefinition(operation, builder);
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … DROP CONSTRAINT name</c> for a foreign key (issue #950). The engine addresses a
+    /// constraint by its name, so an operation that carries none becomes a documented no-op command.
+    /// </summary>
+    protected virtual void GenerateDropForeignKey(
+        DropForeignKeyOperation operation, MigrationCommandListBuilder builder)
+    {
+        GenerateDropNamedConstraint(operation.Schema, operation.Table, operation.Name, "foreign key", builder);
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … ADD [CONSTRAINT name] UNIQUE (…)</c> (issue #950).
+    /// </summary>
+    protected virtual void GenerateAddUniqueConstraint(
+        AddUniqueConstraintOperation operation, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("ALTER TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+            .Append(" ADD ");
+
+        AppendConstraintName(operation.Name, builder);
+        builder.Append("UNIQUE ");
+        AppendColumnList(operation.Columns, builder);
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … DROP CONSTRAINT name</c> for a unique constraint (issue #950); see
+    /// <see cref="GenerateDropForeignKey"/> for an operation that carries no name.
+    /// </summary>
+    protected virtual void GenerateDropUniqueConstraint(
+        DropUniqueConstraintOperation operation, MigrationCommandListBuilder builder)
+    {
+        GenerateDropNamedConstraint(operation.Schema, operation.Table, operation.Name, "unique constraint", builder);
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … RENAME COLUMN old TO new</c> (issue #950). The engine carries the rename into the
+    /// table's constraints and indexes, so nothing else has to be re-stated.
+    /// </summary>
+    protected virtual void GenerateRenameColumn(RenameColumnOperation operation, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("ALTER TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+            .Append(" RENAME COLUMN ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Name))
+            .Append(" TO ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.NewName));
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Emits EnsureSchema as a comment-only command (issue #950): the provider maps no schemas into migrations, so
+    /// there is no schema for a migration to create and an empty command keeps the migration's shape intact.
+    /// </summary>
+    protected virtual void GenerateEnsureSchema(EnsureSchemaOperation operation, MigrationCommandListBuilder builder)
+    {
+        builder.Append(Dependencies.SqlGenerationHelper.GenerateComment(
+            $"EnsureSchema \"{operation.Name}\" is a no-op: SharpCoreDB migrations do not carry schemas."));
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Passes a <see cref="SqlOperation"/>'s SQL through unchanged (issue #950); it is already SharpCoreDB SQL.
+    /// </summary>
+    protected virtual void GenerateSql(SqlOperation operation, MigrationCommandListBuilder builder)
+    {
+        builder.Append(operation.Sql);
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand(operation.SuppressTransaction);
+    }
+
+    /// <summary>
+    /// Generates the DROP and CREATE of a renamed index (issue #950). SharpCoreDB has no
+    /// <c>ALTER INDEX … RENAME TO</c>, so the index is dropped and recreated under its new name from the definition
+    /// the target model holds. When the model has no such index the operation becomes a documented no-op command
+    /// instead of guessing a column list.
+    /// </summary>
+    protected virtual void GenerateRenameIndex(
+        RenameIndexOperation operation, IModel? model, MigrationCommandListBuilder builder)
+    {
+        var index = FindIndex(operation, model);
+
+        if (index is null)
+        {
+            builder.Append(Dependencies.SqlGenerationHelper.GenerateComment(
+                $"SharpCoreDB cannot rename index \"{operation.Name}\" to \"{operation.NewName}\" on " +
+                $"\"{operation.Table}\": the model holds no index definition to recreate it from."));
+            builder.EndCommand();
+            return;
+        }
+
+        builder
+            .Append("DROP INDEX IF EXISTS ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Name))
+            .AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+
+        builder.Append("CREATE ");
+
+        if (index.IsUnique)
+        {
+            builder.Append("UNIQUE ");
+        }
+
+        builder
+            .Append("INDEX ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.NewName))
+            .Append(" ON ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
+            .Append(" ");
+
+        // An index over a complex property has no column of its own; only the scalar properties are columns.
+        var columns = index.Properties
+            .OfType<IReadOnlyProperty>()
+            .Select(static property => property.GetColumnName())
+            .ToList();
+
+        AppendColumnList(columns, builder);
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … DROP CONSTRAINT name</c>, the form the engine reads for every constraint kind
+    /// it can drop.
+    /// </summary>
+    private void GenerateDropConstraint(
+        string? schema, string table, string name, MigrationCommandListBuilder builder)
+    {
+        builder
+            .Append("ALTER TABLE ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(table, schema))
+            .Append(" DROP CONSTRAINT ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(name));
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates <c>ALTER TABLE … DROP CONSTRAINT name</c> for a constraint the engine can only address by its
+    /// declared name; an operation without one is emitted as a comment-only command naming the constraint kind.
+    /// </summary>
+    private void GenerateDropNamedConstraint(
+        string? schema, string table, string? name, string kind, MigrationCommandListBuilder builder)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            builder.Append(Dependencies.SqlGenerationHelper.GenerateComment(
+                $"Cannot drop the unnamed {kind} of table \"{table}\": " +
+                "SharpCoreDB addresses a constraint by its name."));
+            builder.EndCommand();
+            return;
+        }
+
+        GenerateDropConstraint(schema, table, name, builder);
+    }
+
+    /// <summary>
+    /// Appends the <c>CONSTRAINT name </c> prefix of a constraint definition, which is omitted when the constraint has
+    /// no name.
+    /// </summary>
+    private void AppendConstraintName(string? name, MigrationCommandListBuilder builder)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        builder
+            .Append("CONSTRAINT ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(name))
+            .Append(" ");
+    }
+
+    /// <summary>
+    /// Appends a parenthesised, delimited column list.
+    /// </summary>
+    private void AppendColumnList(IReadOnlyList<string> columns, MigrationCommandListBuilder builder)
+    {
+        builder.Append("(");
+
+        for (var i = 0; i < columns.Count; i++)
+        {
+            if (i > 0)
+            {
+                builder.Append(", ");
+            }
+
+            builder.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(columns[i]));
+        }
+
+        builder.Append(")");
+    }
+
+    /// <summary>
+    /// Appends the body of a foreign key constraint — <c>FOREIGN KEY (…) REFERENCES p [(…)]</c> plus the referential
+    /// actions the engine models. <see cref="ReferentialAction.SetDefault"/> is not one of them and is left out
+    /// rather than written as a clause the engine would ignore.
+    /// </summary>
+    private void AppendForeignKeyDefinition(AddForeignKeyOperation operation, MigrationCommandListBuilder builder)
+    {
+        builder.Append("FOREIGN KEY ");
+        AppendColumnList(operation.Columns, builder);
+        builder
+            .Append(" REFERENCES ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(
+                operation.PrincipalTable, operation.PrincipalSchema));
+
+        if (operation.PrincipalColumns is { Length: > 0 } principalColumns)
+        {
+            builder.Append(" ");
+            AppendColumnList(principalColumns, builder);
+        }
+
+        if (ReferentialActionSql(operation.OnDelete) is { } onDelete)
+        {
+            builder.Append(" ON DELETE ").Append(onDelete);
+        }
+
+        if (ReferentialActionSql(operation.OnUpdate) is { } onUpdate)
+        {
+            builder.Append(" ON UPDATE ").Append(onUpdate);
+        }
+    }
+
+    /// <summary>
+    /// The SQL spelling of a referential action, or <see langword="null"/> when there is nothing to emit: no action, or
+    /// an action the engine does not model.
+    /// </summary>
+    private static string? ReferentialActionSql(ReferentialAction action) => action switch
+    {
+        ReferentialAction.Cascade => "CASCADE",
+        ReferentialAction.Restrict => "RESTRICT",
+        ReferentialAction.SetNull => "SET NULL",
+        _ => null,
+    };
+
+    /// <summary>
+    /// The index a renamed index operation recreates, read from the target model; <see langword="null"/> when the model
+    /// does not describe it.
+    /// </summary>
+    private static IIndex? FindIndex(RenameIndexOperation operation, IModel? model)
+    {
+        if (model is null || operation.Table is not { } table)
+        {
+            return null;
+        }
+
+        foreach (var entityType in model.GetEntityTypes())
+        {
+            if (!string.Equals(entityType.GetTableName(), table, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var index = entityType.GetIndexes().FirstOrDefault(candidate => string.Equals(
+                candidate.GetDatabaseName(), operation.NewName, StringComparison.OrdinalIgnoreCase));
+
+            if (index is not null)
+            {
+                return index;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The SQL literal of a data-migration value: <c>NULL</c> for a null, the mapped literal otherwise.
+    /// </summary>
+    private string GenerateLiteral(object? value)
+    {
+        return value == null
+            ? "NULL"
+            : Dependencies.TypeMappingSource.GetMapping(value.GetType()).GenerateSqlLiteral(value);
     }
 
     /// <inheritdoc />
