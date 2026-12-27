@@ -361,12 +361,16 @@ public static class DiskAnnParameters
             return true;
         }
 
-        foreach (var pair in parameters.Where(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)))
+        // The stored map is canonical (lower-case keys), but a hand-edited or older one may not be: look the key up
+        // ignoring case rather than requiring the exact spelling.
+        var match = parameters.FirstOrDefault(
+            pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (match.Key is null)
         {
-            value = pair.Value;
-            return true;
+            return false;
         }
 
-        return false;
+        value = match.Value;
+        return true;
     }
 }
