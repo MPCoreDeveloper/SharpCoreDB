@@ -3929,6 +3929,21 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary>
+    /// SQL:2016 <c>x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS]</c>: never unknown, so NULL is
+    /// simply not JSON. <paramref name="predicate"/> carries the negation and the modifiers
+    /// (<c>IS NOT JSON ARRAY WITH UNIQUE KEYS</c>) and <see cref="AstExecutor.EvaluateIsJsonPredicate"/> answers it.
+    /// </summary>
+    private sealed class JsonCondition(Node left, string predicate) : Condition
+    {
+        public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() => NodeColumns(left);
+
+        public override IEnumerable<Node> Operands() => [left];
+
+        public override bool? EvaluateRow(Dictionary<string, object> row) =>
+            AstExecutor.EvaluateIsJsonPredicate(predicate, Eval(left, row));
+    }
+
     private sealed class LikeCondition(Node value, Node pattern, Node? escape, bool negated, bool glob = false) : Condition
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
@@ -4269,6 +4284,18 @@ internal static class SqlScalarExpression
                     var distinctRight = ParseOperand(rest);
                     _needsThisEvaluator = true;
                     return distinctLeft is null || distinctRight is null ? null : new DistinctCondition(distinctLeft, distinctRight, negated);
+                }
+
+                // SQL:2016: x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS] - never unknown.
+                if (rest.StartsWith("JSON", StringComparison.OrdinalIgnoreCase) &&
+                    (rest.Length == 4 || !char.IsLetterOrDigit(rest[4])))
+                {
+                    string modifiers = rest["JSON".Length..].Trim().ToUpperInvariant();
+                    string predicate = (negated ? "IS NOT JSON" : "IS JSON") +
+                        (modifiers.Length == 0 ? string.Empty : " " + modifiers);
+                    var jsonLeft = ParseOperand(text[..isAt]);
+                    _needsThisEvaluator = true;
+                    return jsonLeft is null ? null : new JsonCondition(jsonLeft, predicate);
                 }
 
                 // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN â€” never UNKNOWN. (StartsWithKeyword

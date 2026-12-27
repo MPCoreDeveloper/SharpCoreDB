@@ -14,6 +14,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 /// <summary>
@@ -8581,7 +8582,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     /// <param name="argument">The aggregate's argument expression.</param>
     /// <param name="row">The row being read.</param>
-    /// <returns>The argument's value, a <see cref="JsonText"/> for a JSON wrapper.</returns>
+    /// <returns>The argument's value, a <see cref="JsonSqlFunctions.JsonText"/> for a JSON wrapper.</returns>
     private object? EvaluateJsonAggregateArgument(ExpressionNode argument, Dictionary<string, object> row) =>
         argument is FunctionCallNode func ? EvaluateFunctionCallInRow(func, row) : EvaluateExpression(argument, row);
 
@@ -9227,6 +9228,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateBinaryValueExpression(BinaryExpressionNode binary, Dictionary<string, object> row)
     {
+        // SQL:2016: x IS [NOT] JSON [...] as a value is 1 / 0, never unknown.
+        if (IsJsonPredicateOperator(binary.Operator))
+        {
+            var jsonValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
+            return EvaluateIsJsonPredicate(binary.Operator, jsonValue) ? 1L : 0L;
+        }
+
         if (binary.Operator is IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
         {
             var truthValue = binary.Left is null ? null : EvaluateExpression(binary.Left, row);
@@ -9622,7 +9630,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // The IS-predicates are never unknown: they are the way a statement tests for NULL.
                 if (op is "IS NULL" or "IS NOT NULL" or "IS SOME" or "IS NOT SOME" or "IS NONE" or "IS NOT NONE"
                     or IsDistinctFrom or IsNotDistinctFrom
-                    or IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword)
+                    or IsTrueKeyword or IsNotTrueKeyword or IsFalseKeyword or IsNotFalseKeyword or IsUnknownKeyword or IsNotUnknownKeyword
+                    || IsJsonPredicateOperator(op))
                 {
                     return EvaluateBinaryExpression(binary, row);
                 }
@@ -9774,8 +9783,109 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             IsNotFalseKeyword => IsTruthPredicate(IsNotFalseKeyword, leftValue),
             IsUnknownKeyword => IsTruthPredicate(IsUnknownKeyword, leftValue),
             IsNotUnknownKeyword => IsTruthPredicate(IsNotUnknownKeyword, leftValue),
+            _ when IsJsonPredicateOperator(binary.Operator) => EvaluateIsJsonPredicate(binary.Operator, leftValue),
             _ => throw new NotSupportedException($"Operator '{binary.Operator}' is not supported in AST WHERE evaluation.")
         };
+    }
+
+    /// <summary>True when <paramref name="op"/> is a parsed <c>IS [NOT] JSON ...</c> predicate.</summary>
+    /// <param name="op">The operator text the parser produced.</param>
+    /// <returns>Whether the operator is a JSON predicate.</returns>
+    private static bool IsJsonPredicateOperator(string op) =>
+        op.StartsWith("IS JSON", StringComparison.Ordinal) || op.StartsWith("IS NOT JSON", StringComparison.Ordinal);
+
+    /// <summary>
+    /// SQL:2016 <c>x IS [NOT] JSON [VALUE|SCALAR|ARRAY|OBJECT] [WITH|WITHOUT UNIQUE KEYS]</c>. The predicate is never
+    /// unknown: NULL and an empty string are simply not JSON, and a malformed document is not JSON either.
+    /// </summary>
+    /// <param name="op">The parsed predicate text (negation and modifiers included).</param>
+    /// <param name="value">The value being tested.</param>
+    /// <returns>True or false.</returns>
+    internal static bool EvaluateIsJsonPredicate(string op, object? value)
+    {
+        bool isJson = IsJsonDocument(value, op);
+        return op.StartsWith("IS NOT JSON", StringComparison.Ordinal) ? !isJson : isJson;
+    }
+
+    /// <summary>Whether <paramref name="value"/> is JSON of the shape and key rule <paramref name="op"/> names.</summary>
+    /// <param name="value">The value being tested.</param>
+    /// <param name="op">The parsed predicate text.</param>
+    /// <returns>True when the value is JSON of that shape.</returns>
+    private static bool IsJsonDocument(object? value, string op)
+    {
+        if (value is null or DBNull)
+        {
+            return false;
+        }
+
+        string text = value is JsonSqlFunctions.JsonText json ? json.Text : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+        if (text.Trim().Length == 0)
+        {
+            return false;
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            bool shape = true;
+            if (op.Contains(" SCALAR", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null;
+            }
+            else if (op.Contains(" ARRAY", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind == JsonValueKind.Array;
+            }
+            else if (op.Contains(" OBJECT", StringComparison.Ordinal))
+            {
+                shape = root.ValueKind == JsonValueKind.Object;
+            }
+
+            return shape && (!op.Contains(" WITH UNIQUE KEYS", StringComparison.Ordinal) || HasUniqueJsonKeys(root));
+        }
+    }
+
+    /// <summary>Whether every object in <paramref name="element"/> has unique key names (the standard's UNIQUE KEYS).</summary>
+    /// <param name="element">The JSON element to walk.</param>
+    /// <returns>True when no object repeats a name.</returns>
+    private static bool HasUniqueJsonKeys(System.Text.Json.JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!names.Add(property.Name) || !HasUniqueJsonKeys(property.Value))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (!HasUniqueJsonKeys(item))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            default:
+                return true;
+        }
     }
 
     /// <summary>
