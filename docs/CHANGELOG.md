@@ -402,6 +402,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TransactionCrashAtomicityTests.ReplayCommitLog_FinishesTheCommitTheKillInterrupted`) and say what is not pinned yet
   (`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction — the #974 follow-ups — and the multi-writer MVCC
   layout). `CONFORMANCE.md` row E lists those open follow-ups and the pinning classes. `PromiseLedgerTests` 2/2 green.
+- **A comparison written without spaces (`WHERE n<20`) is evaluated on the directory layout (issue #1003).** The
+  whitespace splitter kept `n<20` as one token, so the operator was invisible and the truth test read the whole token
+  as a column name: `WHERE n<20` matched no row without an error (`n<20`, `t.n<20`, `n<20 AND id>0`, `n<20 OR id=3` all
+  gave 0 while `n < 20` gave 1), `WHERE NOT n<20` matched every row, `UPDATE … WHERE n<20` changed nothing and
+  `DELETE … WHERE n<@p` deleted nothing. `SqlWhereEvaluator.Matches` now routes a single-token comparison — and `NOT`
+  before one — to the compiled predicate (`SqlScalarExpression.TryEvaluateAnyCondition`; there is no whitespace to key
+  the gate on), keeps SQL three-valued logic for `NOT`, and refuses a token that cannot be compiled
+  (`WHERE predicate is not supported: …`) instead of matching nothing or everything — the rule of #977. Pinned by
+  `WhereWithoutSpacesTests` (28 predicate rows across both layouts: `< > >= <= <> != =`, `t.n`, `"n"`, `AND`, `OR`,
+  parentheses, `NOT`; SELECT/UPDATE/DELETE; parameter in DELETE; unknown text refused), and the #977/#973/#976 canaries
+  (86/86 green). Red on master `a7c21ea7`, directory: `n<20` → 0, `NOT n<20` → 3, `UPDATE` → 0,
+  `DELETE n<@p` → 0; after the fix all match single file and SQLite.
 - **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
   behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
   directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,
