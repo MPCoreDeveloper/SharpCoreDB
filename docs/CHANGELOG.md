@@ -389,6 +389,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (red on master: returned the rows in insertion order), `Aggregate_UndecodableRow_FailsStatement` (red on master:
   `SELECT SUM(n)` answered over the shortened row set). Canaries: `AggregateQueryTests` 84/84, FixedWidth / legacy
   migration / StructRowQuery 97/97.
+- **The manual, the durability page, the promise ledger and the conformance table now say what the engine does for a
+  transaction (issue #982, outside review §4).** `docs/manual/database.md` claimed "Full ACID" and named
+  `RecoveryManager` as the crash-recovery suite; no code path of the engine constructs `RecoveryManager` (the class and
+  its tests remain, off the recovery path). The section now states what holds on both layouts — one write transaction at
+  a time (serializable by construction), the `batch.commit` log as the directory layout's single commit point (#930) and
+  the block registry for single-file, `ROLLBACK` restoring the rows **and the indexes** (#972) — and that an interrupted
+  transaction is undone by the storage layer's own undo log (directory) and the WAL of block writes (single-file).
+  `docs/server/DURABILITY.md` now says explicitly that an uncommitted transaction is not replayed on either layout.
+  `docs/quality/PROMISE_LEDGER.md` P-003 and P-009 move from `Proven` to `Partial`, name the newly pinning tests
+  (`DdlInTransactionTests`, `SavepointFollowupTests`, `TransactionReadYourWritesTests`,
+  `TransactionCrashAtomicityTests.ReplayCommitLog_FinishesTheCommitTheKillInterrupted`) and say what is not pinned yet
+  (`CREATE`/`DROP INDEX` and `CREATE`/`DROP VIEW` inside a transaction — the #974 follow-ups — and the multi-writer MVCC
+  layout). `CONFORMANCE.md` row E lists those open follow-ups and the pinning classes. `PromiseLedgerTests` 2/2 green.
 - **DDL joins the transaction on both storage layouts (issue #974, outside review E.3 — owner decision D1, SQLite
   behaviour).** A `CREATE TABLE`, `DROP TABLE` or `ALTER TABLE … ADD COLUMN` inside `BEGIN` used to half-apply: the
   directory layout rolled the rows back and left the DDL in place (`BEGIN; DROP TABLE t; ROLLBACK` lost the table,
