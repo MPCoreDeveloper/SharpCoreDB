@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQL/JSON tier 0: `json_valid`, `json_type`, `json_extract`, `json_array_length`, `json_quote`, `json_error_position`
+  and the `->` / `->>` operators (issue #953, spec 015 FR-1, epic #959).** The engine answered
+  `no such function: json_extract`; the six scalar functions and both operators now work on `TEXT` — no new
+  `DataType`, no format change — with SQLite's behaviour under `Native`/`Sqlite`. One JSON value model and one
+  JSONPath evaluator (`$`, `.key`, `."quoted"`, `[n]`, `[#-n]`, `[*]`, `.*`) back every function, so
+  `json_extract`/`json_type`/`json_array_length` cannot disagree about what a path selects. Objects and arrays come
+  back as compact JSON text (no whitespace, the source's number lexemes kept, SQLite's escapes);
+  `json_extract` answers NULL unless a path selects exactly one element (a wildcard or a `[#]` count included);
+  `json_valid(X, P)` reads SQLite's flag mask (1 JSON, 2 JSON5 — JSON5's own relaxations are outside this tier —
+  4 JSONB is never text, an unknown bit such as 8 answers 0); malformed input raises SQLite's `malformed JSON`;
+  and `->` / `->>` sit at the precedence of `||`, taking a JSON path, an integer index or a bare field name as the
+  right operand. `tests/Probes/Sqlite/09-json.json` adds 35 oracle cases (the `08-` number was taken by the outside
+  review's file), verified against live SQLite on directory and single-file; before the change they fail with
+  `no such function: json_extract` (70 case failures across the two layouts).
 - **A vector query reads k rows, not the table (issue #962, spec 016 E3, epic #968).** `VectorQueryOptimizer.ExecuteOptimized`
   materialised the whole table (`table.Select(...)`) and indexed into it with the id the index reported — a top-5 query
   over a million rows copied a million rows. The build now records each id's **row key** — the primary key value, or

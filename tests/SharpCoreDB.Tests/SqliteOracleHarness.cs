@@ -81,7 +81,28 @@ internal sealed class SqliteOracleHarness : IDisposable
         var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         string json = File.ReadAllText(file);
         List<OracleCase>? parsed = System.Text.Json.JsonSerializer.Deserialize<List<OracleCase>>(json, options);
-        return parsed ?? [];
+        return parsed is null ? [] : [.. parsed.Select(testCase => NormalizeCase(testCase, file))];
+    }
+
+    /// <summary>
+    /// A corpus case with its two required fields settled: `setup` may be left out (it is then the empty list) and a case
+    /// without a `query` is refused. Both used to be a silent pass: an absent `setup` deserialized to <c>null</c>, the
+    /// setup loop threw a <c>NullReferenceException</c> on both engines, and <see cref="Compare"/> read "both failed with
+    /// the same message" as agreement — a case that never ran counted as green (issue #953).
+    /// </summary>
+    /// <param name="testCase">The case as read.</param>
+    /// <param name="file">The corpus file, for the error message.</param>
+    /// <returns>The case with its setup list present.</returns>
+    /// <exception cref="InvalidOperationException">The case has no query.</exception>
+    internal static OracleCase NormalizeCase(OracleCase testCase, string file)
+    {
+        if (string.IsNullOrWhiteSpace(testCase.Query))
+        {
+            throw new InvalidOperationException(
+                $"{Path.GetFileName(file)}: oracle case '{testCase.Name}' has no query");
+        }
+
+        return testCase.Setup is null ? testCase with { Setup = [] } : testCase;
     }
 
     internal static Outcome RunSqlite(OracleCase testCase)

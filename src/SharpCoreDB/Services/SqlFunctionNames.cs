@@ -45,6 +45,9 @@ internal static class SqlFunctionNames
 
         // full-text and graph search
         "MATCH", "GRAPH_RAG", "GRAPH_TRAVERSE",
+
+        // SQL/JSON tier 0 (issue #953)
+        "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>

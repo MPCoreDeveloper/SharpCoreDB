@@ -1,0 +1,177 @@
+[
+  {
+    "name": "json_extract_nested_array_element",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":{\"b\":[1,2]}}', '$.a.b[1]')"
+  },
+  {
+    "name": "json_extract_text_element",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":[\"x\",\"y\"]}', '$.a[0]')"
+  },
+  {
+    "name": "json_extract_whole_document_is_compacted",
+    "setup": [],
+    "query": "SELECT json_extract('{ \"a\" : 1, \"b\" : [ 2, 3 ] }', '$')"
+  },
+  {
+    "name": "json_extract_object_member_is_json_text",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":{\"b\":1}}', '$.a')"
+  },
+  {
+    "name": "json_extract_missing_path_is_null",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":1}', '$.b') IS NULL"
+  },
+  {
+    "name": "json_extract_json_null_is_sql_null",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":null}', '$.a') IS NULL"
+  },
+  {
+    "name": "json_extract_booleans_are_one_and_zero",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":true,\"b\":false}', '$.a'), json_extract('{\"a\":true,\"b\":false}', '$.b')"
+  },
+  {
+    "name": "json_extract_several_paths_give_a_json_array",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":1,\"b\":\"x\"}', '$.a', '$.b')"
+  },
+  {
+    "name": "json_extract_array_count_and_from_end",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a\":[1,2,3]}', '$.a[#]'), json_extract('{\"a\":[1,2,3]}', '$.a[#-1]')"
+  },
+  {
+    "name": "json_valid_valid_and_invalid",
+    "setup": [],
+    "query": "SELECT json_valid('{\"a\":1}'), json_valid('{a:1}'), json_valid('[1,2')"
+  },
+  {
+    "name": "json_valid_with_flags",
+    "setup": [],
+    "query": "SELECT json_valid('{\"a\":1}', 1), json_valid('{a:1}', 1), json_valid('{\"a\":1}', 8)"
+  },
+  {
+    "name": "json_valid_null_is_null",
+    "setup": [],
+    "query": "SELECT json_valid(NULL) IS NULL"
+  },
+  {
+    "name": "json_type_of_every_kind",
+    "setup": [],
+    "query": "SELECT json_type('{\"a\":1}'), json_type('[1]'), json_type('\"s\"'), json_type('1'), json_type('1.5'), json_type('true'), json_type('false'), json_type('null')"
+  },
+  {
+    "name": "json_type_with_path_and_missing_path",
+    "setup": [],
+    "query": "SELECT json_type('{\"a\":{\"b\":[1]}}', '$.a'), json_type('{\"a\":{\"b\":[1]}}', '$.zz') IS NULL"
+  },
+  {
+    "name": "json_array_length_plain_and_nested",
+    "setup": [],
+    "query": "SELECT json_array_length('[1,2,3]'), json_array_length('{\"a\":[1,2]}', '$.a'), json_array_length('{\"a\":1}')"
+  },
+  {
+    "name": "json_array_length_missing_path_is_null",
+    "setup": [],
+    "query": "SELECT json_array_length('{\"a\":[1]}', '$.b') IS NULL"
+  },
+  {
+    "name": "json_quote_text_number_and_null",
+    "setup": [],
+    "query": "SELECT json_quote('hello'), json_quote(123), json_quote(NULL)"
+  },
+  {
+    "name": "json_quote_escapes_quotes_and_backslashes",
+    "setup": [],
+    "query": "SELECT json_quote('a\"b\\c')"
+  },
+  {
+    "name": "json_error_position_of_valid_document_is_zero",
+    "setup": [],
+    "query": "SELECT json_error_position('{\"a\":[1,2]}')"
+  },
+  {
+    "name": "json_extract_malformed_json_is_an_error",
+    "setup": [],
+    "query": "SELECT json_extract('{', '$.a')"
+  },
+  {
+    "name": "json_type_malformed_json_is_an_error",
+    "setup": [],
+    "query": "SELECT json_type('{')"
+  },
+  {
+    "name": "json_extract_quoted_label",
+    "setup": [],
+    "query": "SELECT json_extract('{\"a b\":7}', '$.\"a b\"')"
+  },
+  {
+    "name": "json_extract_empty_array_length",
+    "setup": [],
+    "query": "SELECT json_array_length('[]'), json_extract('[]', '$[#]')"
+  },
+  {
+    "name": "json_type_real_vs_integer_from_lexeme",
+    "setup": [],
+    "query": "SELECT json_type('1.0'), json_type('1e2'), json_type('-3')"
+  },
+  {
+    "name": "json_arrow_operator_returns_json_text",
+    "setup": [],
+    "query": "SELECT '{\"a\":1}' -> '$.a'"
+  },
+  {
+    "name": "json_arrow_arrow_operator_returns_sql_text",
+    "setup": [],
+    "query": "SELECT '{\"a\":\"x\"}' ->> '$.a'"
+  },
+  {
+    "name": "json_arrow_nested_object_is_json_text",
+    "setup": [],
+    "query": "SELECT '{\"a\":{\"b\":1}}' -> '$.a'"
+  },
+  {
+    "name": "json_arrow_arrow_of_an_array_element",
+    "setup": [],
+    "query": "SELECT '[1,2]' ->> '$[1]'"
+  },
+  {
+    "name": "json_arrow_integer_index_operand",
+    "setup": [],
+    "query": "SELECT '{\"a\":[10,20]}' -> '$.a' -> 1"
+  },
+  {
+    "name": "json_arrow_field_name_operand",
+    "setup": [],
+    "query": "SELECT '{\"b\":5}' ->> 'b'"
+  },
+  {
+    "name": "json_arrow_missing_path_is_null",
+    "setup": [],
+    "query": "SELECT '{\"a\":1}' ->> '$.zz' IS NULL"
+  },
+  {
+    "name": "json_arrow_in_a_comparison",
+    "setup": [],
+    "query": "SELECT '{\"a\":1}' ->> '$.a' = 1"
+  },
+  {
+    "name": "json_arrow_null_operand_is_null",
+    "setup": [],
+    "query": "SELECT NULL -> '$.a' IS NULL"
+  },
+  {
+    "name": "json_arrow_arrow_of_a_json_null_is_sql_null",
+    "setup": [],
+    "query": "SELECT '{\"a\":null}' ->> '$.a' IS NULL"
+  },
+  {
+    "name": "json_arrow_of_a_json_null_is_json_null_text",
+    "setup": [],
+    "query": "SELECT '{\"a\":null}' -> '$.a'"
+  }
+]
