@@ -239,7 +239,7 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         var tableName = entityType.GetTableName();
         var columns = new List<string>();
 
-        foreach (var property in entityType.GetProperties())
+        foreach (var property in entityType.EnumerateFlattenedProperties().Cast<IProperty>())
         {
             var columnName = property.GetColumnName();
             var columnType = GetColumnType(property);
@@ -258,11 +258,11 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
         var tableName = entityType.GetTableName();
         var columns = new List<string>();
 
-        foreach (var property in entityType.GetProperties())
+        foreach (var property in entityType.EnumerateFlattenedProperties().Cast<IProperty>())
         {
             var columnName = property.GetColumnName();
             var columnType = GetColumnType(property);
-            var nullable = property.IsNullable ? "" : " NOT NULL";
+            var nullable = property.IsColumnNullable() ? "" : " NOT NULL";
             var primaryKey = property.IsPrimaryKey() ? " PRIMARY KEY" : "";
             var collation = GetPropertyCollation(entityType, property);
             var collationClause = string.IsNullOrWhiteSpace(collation) ? "" : $" COLLATE {collation}";

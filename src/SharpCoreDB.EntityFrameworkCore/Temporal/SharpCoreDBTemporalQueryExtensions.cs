@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using SharpCoreDB.EntityFrameworkCore;
 using System.Linq.Expressions;
 
 namespace Microsoft.EntityFrameworkCore;
@@ -91,7 +92,7 @@ public static class SharpCoreDBTemporalQueryExtensions
     }
 
     private static string? FindPeriodProperty(IEntityType entityType, string period) =>
-        entityType.GetProperties()
+        entityType.EnumerateFlattenedProperties().Cast<IProperty>()
             .FirstOrDefault(property => string.Equals(
                 property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value as string,
                 period,
