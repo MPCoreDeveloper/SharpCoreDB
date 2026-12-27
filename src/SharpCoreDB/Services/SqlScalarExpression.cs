@@ -72,6 +72,8 @@ internal static class SqlScalarExpression
         "ULID", "ULID_NEW", "NEWULID", "ULID_EPOCH", "ULID_TIMESTAMP",
         "NOW", "GEN_RANDOM_UUID", "LASTVAL", "TO_CHAR", "NEXTVAL", "CURRVAL", "SETVAL",
         "SYNC_TIMESTAMP",
+        // SQL/JSON tier 0 (issue #953): the json1 scalar functions the expression parser may call.
+        "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -1205,6 +1207,18 @@ internal static class SqlScalarExpression
             // = == != <>. A comparison is an expression (1, 0 or NULL), so iif(id = 1, 'y', 'n') and SELECT id = 1
             // parse; the bitwise operators bind tighter than comparisons and looser than + -.
             var rest = text.AsSpan(_pos);
+
+            // SQLite's JSON operators sit at the precedence of || (issue #953) and are read before the single '-'.
+            if (rest.StartsWith("->>", StringComparison.Ordinal))
+            {
+                return ("->>", 7);
+            }
+
+            if (rest.StartsWith("->", StringComparison.Ordinal))
+            {
+                return ("->", 7);
+            }
+
             foreach (var (symbol, precedence) in TwoCharacterOperators)
             {
                 if (rest.StartsWith(symbol, StringComparison.Ordinal))
@@ -2343,6 +2357,11 @@ internal static class SqlScalarExpression
 
     private static object? InvokeScalarFunction(string name, object?[] a)
     {
+        if (JsonSqlFunctions.IsJsonFunction(name))
+        {
+            return JsonSqlFunctions.Evaluate(name, a);
+        }
+
         if (UlidSqlFunctions.IsUlidFunction(name))
         {
             return UlidSqlFunctions.Evaluate(name, a);
@@ -3019,6 +3038,12 @@ internal static class SqlScalarExpression
         if (left is null || right is null)
         {
             return null;
+        }
+
+        // SQLite's JSON operators (issue #953): -> answers the JSON text of the selected element, ->> its SQL value.
+        if (op is "->" or "->>")
+        {
+            return JsonSqlFunctions.EvaluateOperator(op, left, right);
         }
 
         if (op == "||")

@@ -202,6 +202,32 @@ public sealed class SqliteSyntaxOracleTests : IDisposable
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    /// <summary>
+    /// A corpus case that leaves <c>setup</c> out loads with the empty list, and one without a <c>query</c> is refused
+    /// (issue #953). An absent <c>setup</c> used to deserialize to <c>null</c>: the setup loop threw on both engines,
+    /// and the two identical messages compared equal — a case that never ran counted as a pass.
+    /// </summary>
+    [Fact]
+    public void CorpusCaseWithoutSetup_LoadsWithAnEmptyList_AndOneWithoutQueryIsRefused()
+    {
+        string file = Path.Combine(Path.GetTempPath(), $"scdb_oracle_shape_{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(file, "[{\"name\":\"no_setup\",\"query\":\"SELECT 1\"}]");
+            SqliteOracleHarness.OracleCase loaded = Assert.Single(SqliteOracleHarness.LoadCasesFromFile(file));
+            Assert.Empty(loaded.Setup);
+
+            File.WriteAllText(file, "[{\"name\":\"no_query\",\"setup\":[]}]");
+            InvalidOperationException refused = Assert.Throws<InvalidOperationException>(
+                () => SqliteOracleHarness.LoadCasesFromFile(file));
+            Assert.Contains("no_query", refused.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     private static string FindRepoRoot()
     {
         DirectoryInfo? current = new(AppContext.BaseDirectory);

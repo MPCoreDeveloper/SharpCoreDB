@@ -17,15 +17,23 @@ GitHub issue and **not started** by this delivery.
 ## Phase 2 — Tier 0: JSON value, JSONPath, core accessors, operators (issue #953, foundation)
 
 - [ ] T004 `Services/JsonValue.cs`: parse (strict JSON, error position), serialize (SQLite compact form), the ordered
-  object with last-wins lookup, literal-preserving numbers.
+  object with last-wins lookup, literal-preserving numbers. *(Done inside `Services/JsonSqlFunctions.cs` — parse/serialize
+  on `JsonDocument`/`JsonElement`, error position from `JsonException`; no separate file.)*
 - [ ] T005 `Services/JsonPath.cs`: compiled path (`$`, `.key`, `"quoted"`, `[n]`, `[#]`, `[#-n]`, `[*]`, `.*`, `**`),
-  evaluation returning `Value`/`Missing`/`Error`, bounded per-statement compile cache.
-- [ ] T006 `Services/JsonSqlFunctions.cs` on the `SqlFunctions.EvaluateFunction` dispatch: `json_valid`, `json_type`,
-  `json_extract`, `json_array_length`, `json_quote`, `json_error_position`.
-- [ ] T007 `->` / `->>` in the expression parser/lexer with SQLite precedence, quote/comment-safe scanning, usable in
-  `SELECT`/`WHERE`/`ORDER BY`/`UPDATE SET`/`INSERT VALUES`.
-- [ ] T008 `tests/Probes/Sqlite/08-json.json` (>= 20 cases for tier 0), oracle-verified on both layouts incl. error texts;
-  red proof (cases fail with `no such function` before); `docs/CHANGELOG.md`.
+  evaluation returning `Value`/`Missing`/`Error`, bounded per-statement compile cache. *(Path parser + evaluator live in
+  `JsonSqlFunctions.cs` with `$`, `.key`, `."quoted"`, `[n]`, `[#-n]`, `[*]`, `.*`; `[#]` parses and selects nothing as
+  SQLite's `json_extract` answers NULL for it; `**` and the compile cache are not in tier 0.)*
+- [x] T006 `Services/JsonSqlFunctions.cs` on the `SqlFunctions.EvaluateFunction` dispatch: `json_valid`, `json_type`,
+  `json_extract`, `json_array_length`, `json_quote`, `json_error_position`. *(Also wired into
+  `SqlScalarExpression.InvokeScalarFunction`, `ScalarFunctions` and `SqlFunctionNames` — the three gates a call in a
+  FROM-less `SELECT` has to pass.)*
+- [x] T007 `->` / `->>` in the expression parser/lexer with SQLite precedence, quote/comment-safe scanning, usable in
+  `SELECT`/`WHERE`/`ORDER BY`/`UPDATE SET`/`INSERT VALUES`. *(Precedence 7, the one of `||`; read before the single
+  `-` in `PeekBinaryOperator`; evaluated in `EvalBinary`, the path `SqlScalarExpression.EvaluateBinary` shares with
+  the AST executor.)*
+- [x] T008 `tests/Probes/Sqlite/08-json.json` (>= 20 cases for tier 0), oracle-verified on both layouts incl. error texts;
+  red proof (cases fail with `no such function` before); `docs/CHANGELOG.md`. *(Shipped as `09-json.json` — `08-` is
+  the outside review's corpus: 35 cases, 24 functions + 11 operators; red run: 70 case failures.)*
 
 ## Phase 3 — Tier 1: constructors and mutators (issue #952)
 
