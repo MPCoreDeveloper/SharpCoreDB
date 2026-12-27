@@ -48,6 +48,7 @@ internal static class SqlFunctionNames
 
         // SQL/JSON tier 0 (issue #953)
         "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
+        "JSON", "JSON_OBJECT", "JSON_ARRAY", "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_PATCH",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>

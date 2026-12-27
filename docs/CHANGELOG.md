@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQL/JSON tier 1: `json_object`, `json_array`, `json_set`, `json_insert`, `json_replace`, `json_remove`,
+  `json_patch` and SQLite's `json()` wrapper (issue #952, spec 015 FR-2, epic #959).** The writers build and edit JSON
+  in SQL over the value model and path parser tier 0 established (`Services/JsonWriteFunctions.cs`, a partial of the
+  same `JsonSqlFunctions`): `json_object`/`json_array` take SQL values (NULL is JSON `null`, numbers keep their
+  literal), the `json_set` family follows SQLite on creating versus replacing (missing parent, index past the end,
+  `[#]` appends, `[#-n]`), `json_remove` deletes and leaves the document alone for a path that selects nothing,
+  `json_patch` is RFC 7396 (objects merge, `null` removes, anything else replaces; a `null` patch is the text `null`).
+  `json(x)` validates, minifies and **marks** its result as JSON text, so a nested writer emits it verbatim instead of
+  quoting it â€” the mark travels as `JsonText` through the expression and is unwrapped at the statement's edge
+  (`SqlScalarExpression.Evaluate`, `SqlParser.DML.EvaluateExpression`), with the legacy argument loop keeping it for a
+  writer's arguments only. Malformed input raises SQLite's `malformed JSON`, a path a writer cannot read raises
+  `bad JSON path: '<path>'`, an odd `json_object` pair count raises SQLite's message.
+  `tests/Probes/Sqlite/10-json-write.json` adds 33 oracle cases; the JSON corpus is **68 cases** (35 tier 0 + 33 tier 1)
+  green against live SQLite on directory and single-file.
 - **EF Core 11: the provider projects aliased select items correctly, so `Queryable.FullJoin` works (issue #944, spec
   014 FR-1, epic #951).** `SharpCoreDBCommand.ExtractRequestedColumns` read a select item as its raw text — the alias
   of `"a"."Name" AS "Author"` included — and the projection then found no column by that name, so every row came back
