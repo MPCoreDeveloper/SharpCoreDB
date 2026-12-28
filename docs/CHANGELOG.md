@@ -115,6 +115,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The four new method translators are registered in `SharpCoreDBMethodCallTranslatorPlugin`; the matrix rows for
     these items are annotated with the pinned tests (`specs/014-efcore-11-features/contracts/efcore-11-matrix.md`).
 
+- **T-SQL profile: `JSON_CONTAINS` (issue #1051, spec 015 FR-5) — SQL Server 2025's search predicate, with the
+  semantics taken from the docs and from a live SQL Server 2025 (RTM-CU3, `17.0.4025.3`).** `JSON_CONTAINS(target,
+  search [, path] [, mode])` (`Services/TsqlJsonFunctions.cs`, registered in `TsqlSqlFunctions.IsTsqlFunction` /
+  `Evaluate` beside `ISJSON`/`JSON_VALUE`/`JSON_QUERY`/`JSON_PATH_EXISTS`/`JSON_MODIFY`) answers **1** when the search
+  value is one of the nodes the path selects, **0** when it is not, and **NULL** when the target is NULL, when no path
+  is given (the two-argument form answers NULL on SQL Server 2025 — the path is still required) or when the path
+  selects nothing. The **search value's SQL type decides the match**: a character value matches JSON strings only
+  (equality, or SQL Server's LIKE — `%`, `_`, `[a-z]`, `[^a-z]`, anchored, no default escape — with `mode` 1, where
+  every other mode is equality); a numeric value matches JSON numbers by value (`1` equals `1.0`, `1.5` equals
+  `DECIMAL 1.5`); a bit matches `true`/`false`; so a string never matches a number and a number never matches `true`
+  (both 0 live). A **selected array or object is not searched** — SQL Server 2025 does not unwrap a selected array, so
+  a wildcard has to name the elements (`$.arr[*]`, `$[*].a`) and `$` on a root array answers 0 — and a JSON `null`
+  matches nothing. A malformed document answers SQL Server's `JSON text is not properly formatted.` and a malformed
+  path its `JSON path is not properly formatted.` (`SelectLaxAll` shares the path wording with the rest of the
+  profile).
+  - **`CAST(x AS json)`** (`SqlScalarExpression.CastToDeclaredType`): the engine has no `json` data type, so the cast
+    checks that the text is well-formed and passes it through — `JSON_CONTAINS(CAST('{"a":1}' AS json), 1, '$.a')`,
+    the only form SQL Server 2025 accepts (a varchar argument is Msg 8116 there), works, and so does the plain text
+    document.
+  - **Documented differences from SQL Server 2025**: the document may be given as text (SQL Server 2025 rejects
+    varchar/nvarchar for argument 1 with `Argument data type varchar is invalid for argument 1 of json_contains
+    function.`); strings are compared ordinally, the engine's collation, instead of SQL Server's default
+    case-insensitive collation; and this engine's `CAST(x AS BIT)` is still a number, so a `bit` search value is
+    written as a boolean (`CAST(x AS BOOLEAN)`) — SQL Server's `CAST(0 AS BIT)` matching JSON `false` is not
+    reproduced.
+  - **Corpus**: `tests/Probes/Tsql/07-json.json` gains 27 `json-contains-*` cases and
+    `05-errors-and-refusals.json` three (Msg 13609 malformed document, Msg 13607 malformed path, Msg 189 argument
+    count); every `expected` row and every `error` substring comes from a live
+    `sqlcmd -S '(localdb)\MSSQLLocalDB'` run on SQL Server 2025. `TsqlJsonProfileScopeTests` pins that
+    `JSON_CONTAINS` stays `no such function` under `Native` and `Postgres`.
+  - **The Docker oracle needs SQL Server 2025**: `scripts/run-tsql-probe.ps1` now defaults to
+    `mcr.microsoft.com/mssql/server:2025-latest`, because the 2022 image does not have `JSON_CONTAINS`; the local
+    oracle is the 2025 LocalDB (`(localdb)\MSSQLLocalDB`, 17.0.4025.3). `tests/Probes/Tsql/README.md` records the new
+    case counts (172) and the 2025 requirement.
 - **GraphRAG and the hybrid optimizer use the vector index the table declares, instead of a full cosine scan (issue
   #964, spec 016 G8/US6, epic DiskANN E6).** GraphRAG's semantic leg was an O(N) `CosineDistance` loop over a
   process-wide `EmbeddingCache` or over every row of the embedding table; the table it created declared a plain

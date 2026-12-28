@@ -15,9 +15,9 @@ using Xunit;
 /// Issue #1029, the two scopes of the T-SQL JSON surface that do not need the table-valued FROM machinery:
 /// <c>FOR JSON PATH</c> / <c>FOR JSON AUTO</c> is refused <b>by name</b> under <c>SqlDialectKind.TSql</c> (naming the
 /// clause and the profile, instead of the parse noise the clause used to produce), and the T-SQL JSON spellings
-/// (<c>ISJSON</c>, <c>JSON_VALUE</c>, <c>JSON_QUERY</c>, <c>JSON_PATH_EXISTS</c>, <c>JSON_MODIFY</c>, <c>OPENJSON</c>,
-/// <c>FOR JSON</c>) stay invalid — an error, never a value — under <c>Native</c> and <c>Postgres</c>, because only
-/// the T-SQL profile routes <c>TsqlSqlFunctions.IsTsqlFunction</c>.
+/// (<c>ISJSON</c>, <c>JSON_VALUE</c>, <c>JSON_QUERY</c>, <c>JSON_PATH_EXISTS</c>, <c>JSON_MODIFY</c>, <c>JSON_CONTAINS</c>,
+/// <c>OPENJSON</c>, <c>FOR JSON</c>) stay invalid — an error, never a value — under <c>Native</c> and <c>Postgres</c>,
+/// because only the T-SQL profile routes <c>TsqlSqlFunctions.IsTsqlFunction</c>.
 /// <para>
 /// Issue #958 gave <c>JSON_VALUE</c>, <c>JSON_QUERY</c> and <c>JSON_EXISTS</c> an ANSI SQL:2023 meaning in every
 /// profile, so those three are no longer unknown spellings outside T-SQL: <c>SqlJsonAnsiTests</c> pins them, and the
@@ -79,6 +79,28 @@ public sealed class TsqlJsonProfileScopeTests
             Assert.Equal(["{\"a\":1}"], Text(db.ExecuteQuery("SELECT JSON_QUERY('{\"a\":1}', '$') AS v"), "v"));
             Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v"), "v"));
             Assert.Equal(["{\"a\":2}"], Text(db.ExecuteQuery("SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v"), "v"));
+
+            // Issue #1051: JSON_CONTAINS (SQL Server 2025) — the document as text and as CAST(… AS json), the
+            // search value's SQL type deciding the match, and the LIKE mode.
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT JSON_CONTAINS('{\"a\":1}', 1, '$.a') AS v"), "v"));
+            Assert.Equal(["1"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, '$.a') AS v"), "v"));
+            Assert.Equal(["0"], Text(db.ExecuteQuery("SELECT JSON_CONTAINS('{\"a\":1}', '1', '$.a') AS v"), "v"));
+            Assert.Equal(["1"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"s\":\"dd\"}', 'dd', '$.s', 0) AS v"), "v"));
+            Assert.Equal(["0"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"s\":\"dd\"}', 'd%', '$.s', 0) AS v"), "v"));
+            Assert.Equal(["1"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"s\":\"dd\"}', 'd%', '$.s', 1) AS v"), "v"));
+
+            // A boolean search value is the engine's stand-in for SQL Server's bit: it matches JSON true/false and
+            // never a number (SQL Server 2025 answers 0 for `1` against true and 1 for `CAST(1 AS BIT)` against true).
+            Assert.Equal(["1"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"f\":true}', CAST(1 AS BOOLEAN), '$.f') AS v"), "v"));
+            Assert.Equal(["0"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"f\":false}', CAST(1 AS BOOLEAN), '$.f') AS v"), "v"));
+            Assert.Equal(["0"], Text(db.ExecuteQuery(
+                "SELECT JSON_CONTAINS('{\"a\":1}', CAST(1 AS BOOLEAN), '$.a') AS v"), "v"));
         }
         finally
         {
@@ -90,10 +112,12 @@ public sealed class TsqlJsonProfileScopeTests
     [InlineData(SqlDialectKind.Native, "ISJSON", "SELECT ISJSON('{}') AS v")]
     [InlineData(SqlDialectKind.Native, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
     [InlineData(SqlDialectKind.Native, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
+    [InlineData(SqlDialectKind.Native, "JSON_CONTAINS", "SELECT JSON_CONTAINS('{\"a\":1}', 1, '$.a') AS v")]
     [InlineData(SqlDialectKind.Native, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]
     [InlineData(SqlDialectKind.Postgres, "ISJSON", "SELECT ISJSON('{}') AS v")]
     [InlineData(SqlDialectKind.Postgres, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
     [InlineData(SqlDialectKind.Postgres, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
+    [InlineData(SqlDialectKind.Postgres, "JSON_CONTAINS", "SELECT JSON_CONTAINS('{\"a\":1}', 1, '$.a') AS v")]
     [InlineData(SqlDialectKind.Postgres, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]
     public void TsqlJsonSpellings_OutsideTsqlProfile_AreUnknownFunctions(
         SqlDialectKind dialect, string function, string sql)

@@ -11,6 +11,7 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 /// <summary>
@@ -3365,6 +3366,13 @@ internal static class SqlScalarExpression
 
     private static object? CastToDeclaredType(object value, string type, string typeName)
     {
+        if (type == "JSON")
+        {
+            // Issue #1051: SQL Server's CAST(x AS json). This engine has no json data type, so the document passes
+            // through as text once it is known to be well-formed — the form the T-SQL JSON functions read.
+            return CastToJsonDocument(value);
+        }
+
         if (type.Contains("BOOL", StringComparison.Ordinal))
         {
             return CastToBoolean(value);
@@ -3397,6 +3405,30 @@ internal static class SqlScalarExpression
             double d when double.IsInteger(d) && Math.Abs(d) < 9.2e18 => (long)d,
             var n => n,
         };
+    }
+
+    /// <summary>
+    /// <c>CAST(x AS json)</c> (issue #1051): the document's text, once it is known to be well-formed JSON. SQL Server's
+    /// json type holds an object or array at the root; this engine has no such type, so the text passes through after
+    /// the format check and the T-SQL JSON functions read it the way they read any other document argument.
+    /// </summary>
+    /// <param name="value">The value being cast.</param>
+    /// <returns>The document's text.</returns>
+    /// <exception cref="InvalidOperationException">The text is not well-formed JSON.</exception>
+    private static string CastToJsonDocument(object value)
+    {
+        var text = ToText(value);
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            return text;
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException(IsTSqlProfileActive
+                ? TsqlJsonFunctions.MalformedJsonText
+                : JsonSqlFunctions.MalformedJson);
+        }
     }
 
     /// <summary>ANSI <c>CAST(x AS BOOLEAN)</c>: TRUE/FALSE text, numbers (nonzero is true) and booleans.</summary>

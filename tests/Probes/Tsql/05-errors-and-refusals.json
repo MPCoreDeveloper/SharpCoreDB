@@ -113,5 +113,24 @@
     "setup": [],
     "query": "SELECT * FROM OPENJSON('5')",
     "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "json-contains-malformed",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{' AS json), 1, '$')",
+    "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "json-contains-path-malformed",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, 'b')",
+    "error": "JSON path is not properly formatted"
+  },
+  {
+    "name": "json-contains-argument-count",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, '$.a', 0, 0)",
+    "error": "The json_contains function requires 2 to 4 arguments.",
+    "compareError": false
   }
 ]
