@@ -186,14 +186,14 @@ public sealed class ComplexTypeTests : IDisposable
     }
 
     /// <summary>
-    /// Issue #1079 (spec 014 T012): a complex type mapped to a JSON column
-    /// (<c>ComplexProperty(..., b =&gt; b.ToJson())</c>) fails while the model is built, with the message the matrix
-    /// quotes for the row: the provider's flattened-column naming (issue #945) writes a column name onto a JSON-mapped
-    /// complex type. That is the recorded state of the *Complex types and JSON columns* row — the provider still needs a
-    /// <c>StructuralJsonTypeMapping</c> and a <c>QuerySqlGenerator.VisitJsonScalar</c> (issue #1078).
+    /// Issue #1079 (spec 014 T012) pinned that a complex type mapped to a JSON column
+    /// (<c>ComplexProperty(..., b =&gt; b.ToJson())</c>) failed while the model was built — the provider's
+    /// flattened-column naming (#945) wrote a column name onto a JSON-mapped complex type. Issue #1082 closed that:
+    /// the model now builds, the flattened naming skips the JSON-mapped complex type, and its members carry their
+    /// JSON property names under one container column (the round trip and the SQL pins live in <c>JsonColumnTests</c>).
     /// </summary>
     [Fact]
-    public void ComplexTypeMappedToJson_FailsWithTheNamedColumnNameMessage()
+    public void ComplexTypeMappedToJson_NowBuildsAsOneJsonColumn()
     {
         using var context = new JsonComplexContext(
             new DbContextOptionsBuilder<JsonComplexContext>()
@@ -201,11 +201,22 @@ public sealed class ComplexTypeTests : IDisposable
                 .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
                 .Options);
 
-        var error = Assert.Throws<InvalidOperationException>(
-            () => context.Model.FindEntityType(typeof(JsonCustomer)));
+        var entityType = context.Model.FindEntityType(typeof(JsonCustomer));
+        Assert.NotNull(entityType);
 
-        Assert.Contains("cannot have both a column name ('Address_PostalCode')", error.Message, StringComparison.Ordinal);
-        Assert.Contains("and a JSON property name ('PostalCode') configured", error.Message, StringComparison.Ordinal);
+        var complexType = entityType!.FindComplexProperty(nameof(JsonCustomer.Address))!.ComplexType;
+        Assert.Equal("Address", complexType.GetContainerColumnName());
+        foreach (var property in complexType.GetProperties())
+        {
+            Assert.Equal(property.Name, property.GetJsonPropertyName());
+            Assert.Equal(property.Name, property.GetColumnName());
+        }
+
+        // No flattened column was named after the JSON-mapped complex type.
+        var flattened = entityType.EnumerateFlattenedProperties().Cast<IProperty>()
+            .Select(property => property.GetColumnName())
+            .ToList();
+        Assert.DoesNotContain(flattened, name => name.StartsWith("Address_", StringComparison.Ordinal));
     }
 
     /// <summary>

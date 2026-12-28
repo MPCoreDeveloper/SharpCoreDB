@@ -293,69 +293,38 @@ public class SharpCoreDBQuerySqlGenerator : QuerySqlGenerator
             return sqlFunctionExpression;
         }
 
-        // Handle DATEADD
-        if (sqlFunctionExpression.Name.Equals("DATEADD", StringComparison.OrdinalIgnoreCase))
+        // Handle DATEADD, STRFTIME, GROUP_CONCAT and GRAPH_TRAVERSE: the same call spelling, arguments comma-separated.
+        if (sqlFunctionExpression.Name.Equals("DATEADD", StringComparison.OrdinalIgnoreCase) ||
+            sqlFunctionExpression.Name.Equals("STRFTIME", StringComparison.OrdinalIgnoreCase) ||
+            sqlFunctionExpression.Name.Equals("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase) ||
+            sqlFunctionExpression.Name.Equals("GRAPH_TRAVERSE", StringComparison.OrdinalIgnoreCase))
         {
-            Sql.Append("DATEADD(");
-            for (var i = 0; i < sqlFunctionExpression.Arguments.Count; i++)
-            {
-                if (i > 0)
-                {
-                    Sql.Append(", ");
-                }
-                Visit(sqlFunctionExpression.Arguments[i]);
-            }
-            Sql.Append(")");
-            return sqlFunctionExpression;
-        }
-
-        // Handle STRFTIME
-        if (sqlFunctionExpression.Name.Equals("STRFTIME", StringComparison.OrdinalIgnoreCase))
-        {
-            Sql.Append("STRFTIME(");
-            for (var i = 0; i < sqlFunctionExpression.Arguments.Count; i++)
-            {
-                if (i > 0)
-                {
-                    Sql.Append(", ");
-                }
-                Visit(sqlFunctionExpression.Arguments[i]);
-            }
-            Sql.Append(")");
-            return sqlFunctionExpression;
-        }
-
-        // Handle GROUP_CONCAT
-        if (sqlFunctionExpression.Name.Equals("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase))
-        {
-            Sql.Append("GROUP_CONCAT(");
-            for (var i = 0; i < sqlFunctionExpression.Arguments.Count; i++)
-            {
-                if (i > 0)
-                {
-                    Sql.Append(", ");
-                }
-                Visit(sqlFunctionExpression.Arguments[i]);
-            }
-            Sql.Append(")");
-            return sqlFunctionExpression;
-        }
-
-        // Handle GRAPH_TRAVERSE
-        if (sqlFunctionExpression.Name.Equals("GRAPH_TRAVERSE", StringComparison.OrdinalIgnoreCase))
-        {
-            Sql.Append("GRAPH_TRAVERSE(");
-            for (var i = 0; i < sqlFunctionExpression.Arguments.Count; i++)
-            {
-                if (i > 0)
-                    Sql.Append(", ");
-                Visit(sqlFunctionExpression.Arguments[i]);
-            }
-            Sql.Append(")");
+            AppendFunctionCall(sqlFunctionExpression.Name.ToUpperInvariant(), sqlFunctionExpression.Arguments);
             return sqlFunctionExpression;
         }
 
         return base.VisitSqlFunction(sqlFunctionExpression);
+    }
+
+    /// <summary>
+    /// Issue #1082: writes <c>NAME(arg0, arg1, …)</c> — the shape the four rewritten functions in
+    /// <see cref="VisitSqlFunction"/> emit. The four arms each carried their own copy of this loop, which the Sonar
+    /// gate measured as duplicated new lines once the file was touched.
+    /// </summary>
+    /// <param name="name">The SQL function name to write.</param>
+    /// <param name="arguments">The arguments, visited in order.</param>
+    private void AppendFunctionCall(string name, IReadOnlyList<SqlExpression> arguments)
+    {
+        Sql.Append(name).Append("(");
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            if (i > 0)
+            {
+                Sql.Append(", ");
+            }
+            Visit(arguments[i]);
+        }
+        Sql.Append(")");
     }
 
     /// <inheritdoc />
