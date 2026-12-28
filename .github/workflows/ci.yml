@@ -59,7 +59,7 @@ jobs:
       run: dotnet --info
 
     - name: Restore dependencies
-      run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+      run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseSharpCoreDBPackage=false
 
     - name: Fail on deprecated NuGet packages
       shell: pwsh
@@ -120,7 +120,7 @@ jobs:
       run: ./scripts/validate-docker-workflow.ps1
 
     - name: Build
-      run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+      run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseSharpCoreDBPackage=false
 
     # MTP (xunit.v3) test hosts on .NET 11 do not support `dotnet test`'s VSTest flags
     # (e.g. --collect "XPlat Code Coverage", --logger trx, --blame-hang). CI runs the MTP
@@ -404,10 +404,10 @@ jobs:
         dotnet-version: ${{ env.DOTNET_VERSION }}
 
     - name: Restore dependencies
-      run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+      run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseSharpCoreDBPackage=false
 
     - name: Build
-      run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+      run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseSharpCoreDBPackage=false
 
     - name: Generate the locale
       run: |
@@ -567,7 +567,7 @@ jobs:
             --configuration Release \
             --output ./artifacts \
             /p:ContinuousIntegrationBuild=true \
-            /p:UseLocalProjectReferences=true \
+            /p:UseSharpCoreDBPackage=false \
             --configfile NuGet.Config
         done <<< "${{ steps.discover-packable.outputs.packable_projects }}"
 

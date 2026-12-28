@@ -26,18 +26,16 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <Deterministic>true</Deterministic>
-    <UseLocalProjectReferences Condition="'$(UseSharpCoreDBPackage)' == 'true'">false</UseLocalProjectReferences>
-    <UseLocalProjectReferences Condition="'$(UseLocalProjectReferences)' == ''">true</UseLocalProjectReferences>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(UseLocalProjectReferences)' == 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' != 'true'">
     <!-- IDE and local builds: use local project references -->
     <ProjectReference Include="..\SharpCoreDB\SharpCoreDB.csproj" />
     <ProjectReference Include="..\SharpCoreDB.Graph\SharpCoreDB.Graph.csproj" />
     <ProjectReference Include="..\SharpCoreDB.VectorSearch\SharpCoreDB.VectorSearch.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(UseLocalProjectReferences)' != 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' == 'true'">
     <!-- Package-based builds: use published NuGet packages -->
     <PackageReference Include="SharpCoreDB" />
     <PackageReference Include="SharpCoreDB.Graph" />

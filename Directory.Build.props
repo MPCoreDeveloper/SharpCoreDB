@@ -35,4 +35,11 @@
   <PropertyGroup>
     <LangVersion>15.0</LangVersion>
   </PropertyGroup>
+
+  <!-- One reference switch for the whole repository (issue #988). Unset means project references while the
+       sources sit next to this file (always, inside the clone) and the NuGet packages everywhere else.
+       UseSharpCoreDBPackage=true forces the packages; false forces the project references. -->
+  <PropertyGroup>
+    <UseSharpCoreDBPackage Condition="'$(UseSharpCoreDBPackage)' == '' and !Exists('$(MSBuildThisFileDirectory)src\SharpCoreDB\SharpCoreDB.csproj')">true</UseSharpCoreDBPackage>
+  </PropertyGroup>
 </Project>

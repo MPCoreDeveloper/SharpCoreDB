@@ -53,10 +53,10 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Restore dependencies
-        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseSharpCoreDBPackage=false
 
       - name: Build
-        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseSharpCoreDBPackage=false
 
       - name: Seed window
         id: window
@@ -93,10 +93,10 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Restore dependencies
-        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseLocalProjectReferences=true
+        run: dotnet restore SharpCoreDB.CI.slnf --configfile NuGet.Config /p:UseSharpCoreDBPackage=false
 
       - name: Build
-        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseLocalProjectReferences=true
+        run: dotnet build SharpCoreDB.CI.slnf --configuration Release --no-restore /p:ContinuousIntegrationBuild=true /p:UseSharpCoreDBPackage=false
 
       - name: Seed window
         id: window

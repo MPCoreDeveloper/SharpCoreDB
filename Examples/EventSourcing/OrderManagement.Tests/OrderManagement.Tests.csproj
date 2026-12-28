@@ -7,8 +7,6 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == '' and Exists('..\..\..\src\SharpCoreDB.EventSourcing\SharpCoreDB.EventSourcing.csproj')">true</UseLocalSharpCoreDbSources>
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == ''">false</UseLocalSharpCoreDbSources>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,11 +18,11 @@
     </PackageReference>
   </ItemGroup>
 
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' == 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' != 'true'">
     <ProjectReference Include="..\..\..\src\SharpCoreDB.EventSourcing\SharpCoreDB.EventSourcing.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' != 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' == 'true'">
     <PackageReference Include="SharpCoreDB.EventSourcing" />
   </ItemGroup>
 
