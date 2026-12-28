@@ -283,3 +283,12 @@ Feel free to add more examples! Use the same structure:
 4. Test the example
 
 **Examples belong in `examples/`, not in `src/`!**
+
+---
+
+## Web Examples
+
+| Example | Where |
+|---|---|
+| OrchardCore CMS integration (`SharpCoreDb.Orchardcore`) | Its own repository: [MPCoreDeveloper/SharpCoreDB.OrchardCoreExample](https://github.com/MPCoreDeveloper/SharpCoreDB.OrchardCoreExample). It was 2,502 of this repository's 5,426 tracked files, so it moved out in issue #990. |
+| CRUD web app | `Web/SharpCoreDB.CrudApp/` |

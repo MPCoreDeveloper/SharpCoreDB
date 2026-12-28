@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The OrchardCore example moved to its own repository (issue #990).** `Examples/Web/Orchardcore` was 2,502 of the repository's 5,426 tracked files (46 %); it now lives at [MPCoreDeveloper/SharpCoreDB.OrchardCoreExample](https://github.com/MPCoreDeveloper/SharpCoreDB.OrchardCoreExample) with its package pins (`OrchardCore.Application.Cms.Targets` 3.0.1, the `SixLabors.ImageSharp` / `MySqlConnector` / `Microsoft.Identity.Web` transient pins) and its preview feeds in its own `Directory.Packages.props` and `NuGet.Config`. The folder left the tracked tree, the `.slnx`, and `Directory.Packages.props` lost the 13 package pins only the example used; `Examples/README.md` links to the new home.
+
 ### Added
 
 - **ANSI SQL:2023 SQL/JSON spellings in the `Native` surface (issue #958, tier 3b of the SQL/JSON epic).** The standard

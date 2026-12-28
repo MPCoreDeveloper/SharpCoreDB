@@ -95,7 +95,7 @@ sizes the convergence epic in weeks).
 
 - [ ] T040 **#988** *(S per step, M total)* Nullability and hiding codes out of the root `NoWarn`, project by project;
       one version property; one solution file; one reference switch. Mechanical commits only.
-- [ ] T041 **#990** *(S)* Move `Examples/Web/Orchardcore` out; no build/CI/solution reference left; the examples
+- [x] T041 **#990** *(S)* Move `Examples/Web/Orchardcore` out; no build/CI/solution reference left; the examples
       readme links to the new home.
 
 ## Phase 5 — Convergence (epic #989), gated on Phase 2

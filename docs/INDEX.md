@@ -70,7 +70,7 @@ and password change, single-file parity, the dependency policy and the projectio
 
 - `../README.md`
 - `../ROADMAP.md` — shipped vs planned (current line 2.3.18)
-- `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, OrchardCore/CRUD web, GraphRAG AI assistant)
+- `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, CRUD web, GraphRAG AI assistant; the OrchardCore example lives in its own repository)
 - `README.md`
 - `FEATURE_MATRIX.md`
 - `DATABASE_FILES.md` — database files for tool authors: the two layouts, the `.scdb` header table,
