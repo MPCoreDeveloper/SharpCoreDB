@@ -15,9 +15,21 @@ Entity Framework Core 10 provider for `SharpCoreDB`.
 ## Test coverage
 
 `tests/SharpCoreDB.EntityFrameworkCore.Tests` runs in the CI gate. The shared SQLite oracle corpus
-(`tests/Probes/Sqlite/*.json`) does **not** run through this provider yet: `SqliteSyntaxOracleTests` covers the engine
-and the ADO.NET provider (`SharpCoreDBConnection`), so a statement that differs only on the EF Core translation path is
-caught by this provider's own suite and not by the corpus (issue #985, outside review §7 recommendation 5).
+(`tests/Probes/Sqlite/*.json`) runs through this provider as well (issue #985, outside review §7 recommendation 5):
+
+- `SqliteSyntaxOracleTests.SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCore` runs every case of
+  `08-outside-review-2026-12.json` through a `DbContext` — the setup statements through `Database.ExecuteSqlRaw`, the
+  query through this provider's own connection, command and data reader — on both storage layouts, compared against
+  live SQLite with the same comparison as the engine and ADO.NET arms.
+- `SqliteSyntaxOracleTests.SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCoreLinq` runs the LINQ translation where the
+  corpus applies to the model: the 71 cases that ask for `SELECT id, a, n FROM t ORDER BY id` over the corpus table
+  `t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)` answer with a LINQ query (`OrderBy` + projection) instead of the SQL
+  text.
+- `SqliteSyntaxOracleTests.FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement
+  leaves through the `DbContext` too.
+
+The corpus does not cover this provider's migrations, `SaveChanges` or vector/temporal extensions — those are exercised
+by `tests/SharpCoreDB.EntityFrameworkCore.Tests` only.
 
 ## What this package covers
 

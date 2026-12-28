@@ -133,10 +133,134 @@ public sealed class SqliteSyntaxOracleTests : IDisposable
     }
 
     /// <summary>
+    /// The same corpus through the EF Core provider's <see cref="Microsoft.EntityFrameworkCore.DbContext"/>
+    /// (issue #985, outside review §7 recommendation 5: one corpus, every path). The setup statements go through
+    /// <c>Database.ExecuteSqlRaw</c> and the query through the EF Core provider's own command, connection and data
+    /// reader — a second implementation of the ADO.NET surface, distinct from <c>SharpCoreDB.Data.Provider</c> — on
+    /// both layouts, compared against live SQLite with the same comparison as the engine and ADO.NET arms.
+    /// </summary>
+    [Fact]
+    public void SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCore()
+    {
+        var failures = new List<string>();
+        string? filter = Environment.GetEnvironmentVariable("SQLITE_ORACLE_FILTER");
+        // The EF Core arm runs the outside review's shared file of 72 cases, like the ADO.NET arm (issue #985): one
+        // corpus file through this path keeps the gate inside its budget; widening it to every file is this one line.
+        string corpusDirectory = Path.Combine(FindRepoRoot(), "tests", "Probes", "Sqlite");
+        string providerCorpus = Path.Combine(corpusDirectory, "08-outside-review-2026-12.json");
+        foreach (SqliteOracleHarness.OracleCase testCase in SqliteOracleHarness.LoadCasesFromFile(providerCorpus))
+        {
+            if (!string.IsNullOrEmpty(filter) &&
+                !testCase.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string[] profiles = testCase.Profiles is { Length: > 0 } ? testCase.Profiles : ["Native"];
+            SqliteOracleHarness.Outcome oracle = SqliteOracleHarness.RunSqlite(testCase);
+            foreach (string profileName in profiles)
+            {
+                if (!Enum.TryParse<SqlDialectKind>(profileName, ignoreCase: true, out var profile))
+                {
+                    failures.Add($"{testCase.Name}: unknown profile '{profileName}'");
+                    continue;
+                }
+
+                foreach (bool singleFile in new[] { false, true })
+                {
+                    SqliteOracleHarness.Outcome actual =
+                        _harness.RunSharpCoreDbViaEfCore(testCase, profile, singleFile);
+                    string? difference = SqliteOracleHarness.Compare(oracle, actual, testCase.CompareError);
+                    if (difference is not null)
+                    {
+                        string layout = singleFile ? "single-file" : "directory";
+                        failures.Add($"{testCase.Name} [ef-core, {profileName}, {layout}]: {difference}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    /// <summary>
+    /// The corpus through the EF Core provider's LINQ translation, where the corpus applies to the EF model
+    /// (issue #985: "EF Core (DbContext) where it applies"). A case applies when it asks for exactly
+    /// <c>SELECT id, a, n FROM t ORDER BY id</c>, the corpus table's own query: its setup then runs through the
+    /// <c>DbContext</c> and the rows come from a LINQ query over the model instead of the SQL text, compared with
+    /// SQLite's answer to the case's own statement on both layouts. The number of cases that apply is asserted, so a
+    /// corpus edit that silently drops them fails rather than shortening the green run.
+    /// </summary>
+    [Fact]
+    public void SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCoreLinq()
+    {
+        const string modelQuery = "SELECT id, a, n FROM t ORDER BY id";
+        var failures = new List<string>();
+        int applied = 0;
+        string? filter = Environment.GetEnvironmentVariable("SQLITE_ORACLE_FILTER");
+        string corpusDirectory = Path.Combine(FindRepoRoot(), "tests", "Probes", "Sqlite");
+        string providerCorpus = Path.Combine(corpusDirectory, "08-outside-review-2026-12.json");
+        foreach (SqliteOracleHarness.OracleCase testCase in SqliteOracleHarness.LoadCasesFromFile(providerCorpus))
+        {
+            if (!string.Equals(testCase.Query, modelQuery, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(filter) &&
+                !testCase.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            applied++;
+            SqliteOracleHarness.Outcome oracle = SqliteOracleHarness.RunSqlite(testCase);
+            foreach (bool singleFile in new[] { false, true })
+            {
+                SqliteOracleHarness.Outcome actual = _harness.RunSharpCoreDbViaEfCoreLinq(
+                    testCase, SqlDialectKind.Native, singleFile, ReadCorpusRowsThroughLinq);
+                string? difference = SqliteOracleHarness.Compare(oracle, actual, testCase.CompareError);
+                if (difference is not null)
+                {
+                    string layout = singleFile ? "single-file" : "directory";
+                    failures.Add($"{testCase.Name} [ef-core-linq, Native, {layout}]: {difference}");
+                }
+            }
+        }
+
+        // The count is asserted only on a full run: with SQLITE_ORACLE_FILTER set, the cases the arm applies to are the
+        // filtered ones by design.
+        if (string.IsNullOrEmpty(filter))
+        {
+            Assert.True(
+                applied >= 71,
+                $"the EF Core LINQ arm applies to {applied} case(s) of the shared corpus, expected 71 or more");
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    /// <summary>
+    /// The LINQ query the EF Core arm answers the corpus's <c>SELECT id, a, n FROM t ORDER BY id</c> with (issue #985):
+    /// the same three columns in the same order, through the provider's translation of <c>OrderBy</c> and a projection.
+    /// </summary>
+    /// <param name="context">The context the corpus setup seeded.</param>
+    /// <returns>One array of raw values per result row.</returns>
+    private static List<object?[]> ReadCorpusRowsThroughLinq(OracleCorpusContext context) =>
+    [
+        .. context.Rows
+            .OrderBy(row => row.Id)
+            .Select(row => new { row.Id, row.A, row.N })
+            .ToList()
+            .Select(row => new object?[] { row.Id, row.A, row.N }),
+    ];
+
+    /// <summary>
     /// A statement that fails must leave the same state on both engines (issue #985, outside review §7
     /// recommendation 5: compare the state after a failed statement, not only the happy path). Each case runs its setup
     /// and the failing statement — the refusal is swallowed on both engines, the state query is what is compared —
-    /// through the ADO.NET provider on both layouts, against live SQLite.
+    /// through the ADO.NET provider **and** through the EF Core provider's <c>DbContext</c> on both layouts, against
+    /// live SQLite.
     /// </summary>
     [Fact]
     public void FailedStatement_LeavesTheSameStateOnBothEngines()
@@ -189,12 +313,23 @@ public sealed class SqliteSyntaxOracleTests : IDisposable
             SqliteOracleHarness.Outcome oracle = SqliteOracleHarness.RunSqliteAfterFailure(script, state, foreignKeys);
             foreach (bool singleFile in new[] { false, true })
             {
+                string layout = singleFile ? "single-file" : "directory";
                 SqliteOracleHarness.Outcome actual = _harness.RunSharpCoreDbViaProviderAfterFailure(
                     script, state, SqlDialectKind.Native, singleFile);
                 string? difference = SqliteOracleHarness.Compare(oracle, actual, compareError: false);
                 if (difference is not null)
                 {
-                    failures.Add($"{name} [{(singleFile ? "single-file" : "directory")}]: {difference}");
+                    failures.Add($"{name} [ado, {layout}]: {difference}");
+                }
+
+                // Issue #985: the same failed statement through the EF Core provider's DbContext — a refused
+                // statement must leave no partial application on that path either.
+                SqliteOracleHarness.Outcome efCore = _harness.RunSharpCoreDbViaEfCoreAfterFailure(
+                    script, state, SqlDialectKind.Native, singleFile);
+                string? efCoreDifference = SqliteOracleHarness.Compare(oracle, efCore, compareError: false);
+                if (efCoreDifference is not null)
+                {
+                    failures.Add($"{name} [ef-core, {layout}]: {efCoreDifference}");
                 }
             }
         }

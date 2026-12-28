@@ -878,8 +878,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExecuteNonQuery`. `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves
   (duplicate key, `NOT NULL`, `CHECK`, unique, foreign key, a multi-row insert with one bad row) instead of only the
   happy path. The provider pass runs the review's file, which keeps the gate inside its budget; widening it to every
-  file is one line. The ADO.NET provider readme and the EF Core readme state the coverage (EF Core is not part of the
-  shared corpus yet).
+  file is one line. The ADO.NET provider readme states the coverage. **EF Core is part of it now** (same issue,
+  follow-up): `SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCore` runs every case of the same file through a
+  `DbContext` of the EF Core provider — the setup statements through `Database.ExecuteSqlRaw`, the query through the
+  provider's own connection, command and data reader, a second implementation of the ADO.NET surface distinct from
+  `SharpCoreDB.Data.Provider` — on both layouts against live SQLite, and
+  `FailedStatement_LeavesTheSameStateOnBothEngines` runs its refused statement through that `DbContext` as well.
+  `SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCoreLinq` adds the LINQ translation where the corpus applies to the EF
+  model: the 71 cases that ask for `SELECT id, a, n FROM t ORDER BY id` over the corpus table
+  `t(id INTEGER PRIMARY KEY, a TEXT, n INTEGER)` run their setup through the `DbContext` and answer with a LINQ query
+  (`OrderBy` + projection) instead of the SQL text, compared with SQLite's answer to the case's own statement. Not in
+  the shared corpus: the wire (`SharpCoreDB.Server`) and linq2db (their own suites).
 - **CI runs every test project that ships a package, and the two correctness classes behind the `Performance` trait
   run in the gate (issue #984, outside review §3.1).** The gate ran 6 of the 17 test projects; the other 11 —
   Analytics, CQRS, EventSourcing, Functional, Functional.Dapper, Functional.EntityFrameworkCore, Graph.Advanced,
