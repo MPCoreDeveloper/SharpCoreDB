@@ -896,6 +896,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test-other-locale` job now runs `SharpCoreDB.Tests` and `SharpCoreDB.EntityFrameworkCore.Tests` under
   `TZ=Pacific/Auckland` and `LANG`/`LC_ALL=nl_NL.UTF-8`.
 
+- **The workflow asks for the reference before the fix, and for a session that did not write the change before "done"
+  (issue #986, outside review §5.2–§5.3 and §7 recommendations 6 and 7).** The review's appendix-G texts are now the
+  repository's own. Both issue templates (`.github/ISSUE_TEMPLATE/bug_report.md`, `feature_request.md`) and the spec
+  template (`.specify/templates/spec-template.md`) carry the **acceptance block** — invariants ("what must never
+  happen") and reference rows (`# | statement, with the state it runs in | reference result | test name`, the
+  reference being live SQLite 3.x, PostgreSQL 18 or SQL Server) — and the **state checklist** that any feature keeping
+  state outside the rows (an index, a cache, a counter) answers on both layouts: after `COMMIT` / `ROLLBACK` /
+  `ROLLBACK TO` a savepoint, a second transaction after a `ROLLBACK`, a read inside the transaction that wrote it,
+  after `CREATE`/`ALTER`/`DROP TABLE` in the same transaction, after close and reopen, and closed or killed inside a
+  transaction. A row without a test name is not done, and a test that contradicts a row is a defect in the test. The
+  fix rule (`.clinerules/00-bug-fix-duty.md`) carries the **sibling checklist** — the other storage layout, statement
+  kinds, providers, protocols, sync and async, other readers of the same state and neighbouring types — answered in the
+  commit message with `checked, test X` or `n/a, because …`. The definition of done
+  (`.clinerules/40-definition-of-done.md`) puts the **reference comparison beside the Sonar gate** and adds the loop:
+  the invariant in the issue before the code, the sequence oracle (`SqliteSequenceOracleTests`, #983) for a minute with
+  the feature's statements, and a **fresh session** — given the issue and the public API, not the code — that tries to
+  break the invariant before the verdict. The promise ledger's rule (`docs/quality/PROMISE_LEDGER.md`) now asks a proof
+  to name the test **method** (`Class.Method`), the method name being the case it would fail on;
+  `PromiseLedgerTests` checks the method exists under `tests/`, and P-003 and P-009 — "ACID transactions" — stopped
+  reading `Proven` while #969/#970 were open: both are `Partial`, with the covering rollback and reopen cases named.
+
 ### Fixed
 
 - **Single-file surface inconsistencies (issue #1061).** Two things a `.scdb` application hit only at runtime.

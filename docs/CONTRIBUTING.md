@@ -16,6 +16,9 @@ If you find a bug, please create an issue on GitHub with:
 - Expected vs actual behavior
 - Your environment (OS, .NET version, etc.)
 - Any relevant code snippets or error messages
+- For SQL or transaction behaviour, the **Acceptance** section of the issue template: the invariant (what must never
+  happen) and the reference row (the statement with the state it runs in, and the result from live SQLite 3.x,
+  PostgreSQL 18 or SQL Server). A row with a reference result is what makes the fix one pass.
 
 ### Suggesting Features
 
@@ -23,6 +26,8 @@ Feature suggestions are welcome! Please create an issue with:
 - A clear description of the feature
 - Use cases and benefits
 - Any implementation ideas you have
+- For a feature that keeps state outside the rows (an index, a cache, a counter), the template's **Acceptance** and
+  **State checklist**: the invariants, the reference rows, and the six transaction states to answer on both layouts
 
 ### Pull Requests
 

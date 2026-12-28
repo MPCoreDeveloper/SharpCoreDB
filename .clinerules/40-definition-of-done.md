@@ -87,9 +87,18 @@ matters most is the comparison with the reference, and it carries the same weigh
   the code — and tries to make an invariant fail, before the work is called done (the review's recommendation 7: a lost
   update in the multi-writer mode was found that way, by a session that began with no knowledge of the engine).
 
+## The loop (report §5.3) — in this order, not in a different one
+
+- [ ] the invariant and the state checklist are written in the issue **before** the code;
+- [ ] the sequence generator (`SqliteSequenceOracleTests`, #983) runs for a minute with the new feature's statements
+      added to its alphabet — the seed and the shortened failing sequence are the reproducer if it fails;
+- [ ] the fresh session above has tried to break the invariant, and what it found — or that it found nothing — is in
+      the issue before the verdict is written.
+
 The block, the state checklist and the sibling checklist are the review's own appendix G, adopted verbatim; the issue
-template carries the first two (`.github/ISSUE_TEMPLATE/bug_report.md`) and the spec template the last two
-(`.specify/templates/spec-template.md`).
+templates carry the first two (`.github/ISSUE_TEMPLATE/bug_report.md`, `feature_request.md`), the spec template carries
+the same two for a planned feature (`.specify/templates/spec-template.md`), and the sibling checklist lives in the fix
+rule (`.clinerules/00-bug-fix-duty.md`).
 
 ## Evidence
 

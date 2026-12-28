@@ -52,7 +52,7 @@ sizes the convergence epic in weeks).
 - [ ] T012 **#985** *(M)* Run the shared corpus through the engine **and** the ADO.NET provider (and EF Core where it
       applies), compare the state after a failed statement, and add `audit-oracle-cases-matching.json` as a new
       `tests/Probes/Sqlite/` file (the 72 cases that already match). The 7 differing cases wait for Phase 3.
-- [ ] T013 **#986** *(S)* Put the three appendix-G texts into the workflow: the acceptance block into the issue
+- [x] T013 **#986** *(S)* Put the three appendix-G texts into the workflow: the acceptance block into the issue
       template, the sibling checklist into the fix rule (`.clinerules/00-bug-fix-duty.md`) with "answered in the commit
       message", the state checklist into the spec template; add the independent-session check to `AGENTS.md`; make
       the promise ledger name the test method and its failing case.
