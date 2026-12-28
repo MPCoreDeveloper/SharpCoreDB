@@ -45,14 +45,27 @@ Remove the variable to run the whole corpus. Keep the corpus growing when a new 
 CastleSoft-style regression is found; if SQLite returns a different row than SharpCoreDB on either storage layout,
 the test fails with the case name, profile, storage and both values.
 
-## The same corpus through the ADO.NET provider
+## The same corpus through the ADO.NET provider and EF Core
 
 `SqliteSyntaxOracleTests` runs every case through the engine's `IDatabase` surface **and** through the ADO.NET provider
 (`SharpCoreDBConnection`, `Dialect=<profile>` in the connection string), on both storage layouts — the provider's error
 is compared by its innermost message, which is the engine's, so the wording comparison stays the same.
-`FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused statement leaves (duplicate key,
-`NOT NULL`, `CHECK`, unique and foreign-key violations, a multi-row insert with one bad row). EF Core is not part of the
-shared corpus yet — that is stated in `src/SharpCoreDB.EntityFrameworkCore/README.md`.
+
+The same cases also run through the EF Core provider (issue #985):
+
+- `SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCore` — every case of `08-outside-review-2026-12.json` through a
+  `DbContext`: the setup statements through `Database.ExecuteSqlRaw`, the query through the provider's own connection,
+  command and data reader (a second implementation of the ADO.NET surface, distinct from `SharpCoreDB.Data.Provider`),
+  on both layouts.
+- `SqliteSyntaxCorpus_MatchesLiveSqliteThroughEfCoreLinq` — the LINQ translation where the corpus applies to the EF
+  model: the 71 cases that ask for `SELECT id, a, n FROM t ORDER BY id` over `t(id INTEGER PRIMARY KEY, a TEXT,
+  n INTEGER)` run their setup through the `DbContext` and answer with a LINQ query (`OrderBy` + projection) instead of
+  the SQL text.
+- `FailedStatement_LeavesTheSameStateOnBothEngines` — the state a refused statement leaves (duplicate key, `NOT NULL`,
+  `CHECK`, unique and foreign-key violations, a multi-row insert with one bad row), through the ADO.NET provider **and**
+  through the `DbContext`.
+
+Not in the shared corpus: the wire (`SharpCoreDB.Server`) and linq2db — their own suites cover those paths.
 
 `08-outside-review-2026-12.json` holds the 72 cases of the outside review of 26 December 2026 that already matched
 SQLite on both layouts (issue #985); the review's 7 differing cases stay out until their issues (#973–#978) are fixed.
