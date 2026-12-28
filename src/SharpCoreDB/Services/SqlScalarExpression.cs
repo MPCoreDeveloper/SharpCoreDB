@@ -15,14 +15,14 @@ using System.Text.RegularExpressions;
 
 /// <summary>
 /// Parses and evaluates a scalar SQL expression against a row: literals, column references, SQLite's scalar
-/// functions (string, numeric and date/time), <c>CAST</c>, <c>||</c> and arithmetic â€” and the WHERE conditions
+/// functions (string, numeric and date/time), <c>CAST</c>, <c>||</c> and arithmetic Ã¢â‚¬â€ and the WHERE conditions
 /// built from them. It is the one evaluator every row path shares: the SELECT list of the single-table path, the
 /// directory-mode and single-file WHERE evaluators, the UPDATE/DELETE scan evaluator, the AST executor's function
 /// fallback, and a SELECT without FROM.
 /// <para>
 /// Up to 2.1.4 a function applied to a column was not evaluated on any of those paths: the SELECT list returned the
 /// row unchanged, and every WHERE evaluator read the left operand as a column name, so
-/// <c>strftime('%Y', at) = '2026'</c> matched no row â€” the shape linq2db's SQLite dialect emits for every
+/// <c>strftime('%Y', at) = '2026'</c> matched no row Ã¢â‚¬â€ the shape linq2db's SQLite dialect emits for every
 /// <see cref="DateTime"/> comparison. A condition is only taken here when one of its operands is a computed
 /// expression; plain <c>column op literal</c> conditions keep their existing evaluators, collations and fast paths.
 /// </para>
@@ -45,8 +45,8 @@ internal static class SqlScalarExpression
     /// <summary>
     /// Approximate entry counts of the three caches above for the O(1) capacity gate in
     /// <see cref="ConcurrentCacheGate"/> (audit #9 follow-up, 2026-12-16). The old gate read
-    /// <c>cache.Count</c> on every miss â€” <see cref="ConcurrentDictionary{TKey, TValue}.Count"/> takes every
-    /// bucket lock and counts the entries â€” and the probe measured <c>TryParse</c> at 24â€“38 Âµs per unique
+    /// <c>cache.Count</c> on every miss Ã¢â‚¬â€ <see cref="ConcurrentDictionary{TKey, TValue}.Count"/> takes every
+    /// bucket lock and counts the entries Ã¢â‚¬â€ and the probe measured <c>TryParse</c> at 24Ã¢â‚¬â€œ38 Ã‚Âµs per unique
     /// expression once the expression cache was warm.
     /// </summary>
     private static int ExpressionCacheCount;
@@ -75,6 +75,10 @@ internal static class SqlScalarExpression
         // SQL/JSON tier 0 (issue #953): the json1 scalar functions the expression parser may call.
         "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
         "JSON", "JSON_OBJECT", "JSON_ARRAY", "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_PATCH",
+        // SQL/JSON tier 3b (issue #958): the ANSI SQL:2023 query spellings, with their RETURNING/WRAPPER/ON EMPTY/
+        // ON ERROR clauses. JSON_ARRAYAGG and JSON_OBJECTAGG are aggregates, answered by the AST executor, so they are
+        // deliberately not scalar functions here.
+        "JSON_VALUE", "JSON_QUERY", "JSON_EXISTS",
         // Vector distance (issue #1034): the scalar form of the three functions the vector index orders by, so a
         // SELECT list, a WHERE or an ORDER BY may compute one over a VECTOR column and a bracketed vector literal.
         // Without them the SELECT item `VEC_DISTANCE_COSINE(Embedding, [1, 0, 0]) AS d` did not parse as an
@@ -91,7 +95,7 @@ internal static class SqlScalarExpression
     /// </summary>
     private static readonly AsyncLocal<SqlParser?> Connection = new();
 
-    // â”€â”€ Public surface â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Public surface Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     /// <summary>
     /// Lets <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c> in <paramref name="sql"/> answer
@@ -245,11 +249,11 @@ internal static class SqlScalarExpression
     internal static bool IsScalarFunction(ReadOnlySpan<char> name) =>
         ScalarFunctions.GetAlternateLookup<ReadOnlySpan<char>>().Contains(name);
 
-    /// <summary>Returns <c>true</c> when the node is computed â€” a function, CAST, operator â€” not a literal or column.</summary>
+    /// <summary>Returns <c>true</c> when the node is computed Ã¢â‚¬â€ a function, CAST, operator Ã¢â‚¬â€ not a literal or column.</summary>
     internal static bool IsComputed(Node node) => node is not (Literal or Column);
 
     /// <summary>
-    /// Advances <paramref name="index"/> past a whole <c>CASE … END</c> expression that starts there, so a scanner
+    /// Advances <paramref name="index"/> past a whole <c>CASE â€¦ END</c> expression that starts there, so a scanner
     /// looking for a condition's operator or a top-level AND/OR does not read what is inside the CASE (issue #973,
     /// outside review E.2). See <c>ConditionCompiler.SkipCaseExpression</c>.
     /// </summary>
@@ -272,10 +276,10 @@ internal static class SqlScalarExpression
     internal static bool IsQualified(Node node) => node is Column { Qualifier: not null };
 
     /// <summary>
-    /// Reads an ANSI SQL typed literal that is the whole of <paramref name="text"/>: <c>DATE 'â€¦'</c>, <c>TIME 'â€¦'</c>,
-    /// <c>TIMESTAMP 'â€¦'</c>, <c>N'â€¦'</c> (national character string) or <c>X'â€¦'</c> (binary string). The temporal
+    /// Reads an ANSI SQL typed literal that is the whole of <paramref name="text"/>: <c>DATE 'Ã¢â‚¬Â¦'</c>, <c>TIME 'Ã¢â‚¬Â¦'</c>,
+    /// <c>TIMESTAMP 'Ã¢â‚¬Â¦'</c>, <c>N'Ã¢â‚¬Â¦'</c> (national character string) or <c>X'Ã¢â‚¬Â¦'</c> (binary string). The temporal
     /// kinds answer the canonical ISO-8601 text the engine's <c>date()</c>/<c>time()</c>/<c>datetime()</c> functions
-    /// return, and <c>X'â€¦'</c> answers the decoded bytes.
+    /// return, and <c>X'Ã¢â‚¬Â¦'</c> answers the decoded bytes.
     /// </summary>
     /// <param name="text">The expression text.</param>
     /// <param name="value">The literal's value when it matched.</param>
@@ -350,7 +354,7 @@ internal static class SqlScalarExpression
         }
     }
 
-    /// <summary>Decodes the payload of an <c>X'â€¦'</c> binary string literal into a <see cref="byte"/> array.</summary>
+    /// <summary>Decodes the payload of an <c>X'Ã¢â‚¬Â¦'</c> binary string literal into a <see cref="byte"/> array.</summary>
     /// <param name="hex">The hex digits (whitespace allowed, as the standard permits between pairs).</param>
     /// <param name="value">The decoded bytes.</param>
     /// <returns><see langword="true"/> when the payload holds only hex digit pairs.</returns>
@@ -390,7 +394,7 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
-    /// Validates a <c>DATE 'â€¦'</c>, <c>TIME 'â€¦'</c> or <c>TIMESTAMP 'â€¦'</c> payload and answers its ISO-8601 text:
+    /// Validates a <c>DATE 'Ã¢â‚¬Â¦'</c>, <c>TIME 'Ã¢â‚¬Â¦'</c> or <c>TIMESTAMP 'Ã¢â‚¬Â¦'</c> payload and answers its ISO-8601 text:
     /// <c>yyyy-MM-dd</c>, <c>HH:mm:ss</c> and <c>yyyy-MM-dd HH:mm:ss</c>.
     /// </summary>
     /// <param name="kind">DATE, TIME or TIMESTAMP.</param>
@@ -439,7 +443,7 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// Whether <paramref name="literal"/> is a plain SQL literal token: <c>NULL</c>, <c>TRUE</c>/<c>FALSE</c>, a single-
-    /// or double-quoted string, or a number (including <c>0xâ€¦</c>). The literal SELECT path uses this so an
+    /// or double-quoted string, or a number (including <c>0xÃ¢â‚¬Â¦</c>). The literal SELECT path uses this so an
     /// expression the parser does not understand is refused instead of being answered as its own text.
     /// </summary>
     /// <param name="literal">The trimmed select-list expression text.</param>
@@ -516,8 +520,8 @@ internal static class SqlScalarExpression
     internal static object? Evaluate(Node node, Dictionary<string, object>? row) => JsonSqlFunctions.Unwrap(Eval(node, row ?? EmptyRow));
 
     /// <summary>
-    /// Evaluates a WHERE condition against a row when it involves a computed expression. Returns <c>false</c> â€”
-    /// "not mine" â€” when the condition has no computed operand or uses syntax this evaluator does not cover, so the
+    /// Evaluates a WHERE condition against a row when it involves a computed expression. Returns <c>false</c> Ã¢â‚¬â€
+    /// "not mine" Ã¢â‚¬â€ when the condition has no computed operand or uses syntax this evaluator does not cover, so the
     /// caller's own evaluator stays in charge of it.
     /// </summary>
     /// <param name="row">The row.</param>
@@ -548,7 +552,7 @@ internal static class SqlScalarExpression
     /// <summary>
     /// Whether a condition <see cref="TryEvaluateCondition"/> answers is UNKNOWN (SQL NULL) for the row, so a caller's
     /// <c>NOT</c> keeps the row out: <c>NOT id = NULL</c> negated a plain "no match" and kept every row. Returns
-    /// <c>false</c> â€” "not mine" â€” for a condition left to the caller.
+    /// <c>false</c> Ã¢â‚¬â€ "not mine" Ã¢â‚¬â€ for a condition left to the caller.
     /// </summary>
     internal static bool TryIsUnknown(Dictionary<string, object> row, string condition, out bool unknown)
     {
@@ -611,7 +615,7 @@ internal static class SqlScalarExpression
             }
 
             // A term that starts with a literal (2 = a, 'x' <> s, 1 = 1) or holds a blob literal (b = X'01') is the
-            // compiled form's: the callers' readers take the left operand for a column and compare X'â€¦' as text.
+            // compiled form's: the callers' readers take the left operand for a column and compare X'Ã¢â‚¬Â¦' as text.
             if ((termStart && StartsWithLiteral(condition, i)) || IsBlobLiteralAt(condition, i))
             {
                 return true;
@@ -649,8 +653,8 @@ internal static class SqlScalarExpression
                 IsWordAt(condition, i, "DISTINCT") || IsWordAt(condition, i, "SYMMETRIC") ||
                 IsWordAt(condition, i, "COLLATE") || IsWordAt(condition, i, "TRUE") ||
                 IsWordAt(condition, i, FalseKeyword) || IsWordAt(condition, i, "UNKNOWN") ||
-                // Issue #973 (E.2): a CASE expression as the left operand — `CASE WHEN n > 15 THEN 1 ELSE 0
-                // END = 1` — is a computed condition. Without this word the gate said "not mine", the callers'
+                // Issue #973 (E.2): a CASE expression as the left operand â€” `CASE WHEN n > 15 THEN 1 ELSE 0
+                // END = 1` â€” is a computed condition. Without this word the gate said "not mine", the callers'
                 // token readers took "CASE" for a column name and the DML matched no row while SELECT answered.
                 IsWordAt(condition, i, "CASE"))
             {
@@ -678,9 +682,9 @@ internal static class SqlScalarExpression
         (at + word.Length == text.Length || !(char.IsLetterOrDigit(text[at + word.Length]) || text[at + word.Length] == '_'));
 
     /// <summary>
-    /// Evaluates a CHECK constraint as SQLite does: the row passes unless the expression is <em>false</em> â€” a NULL
-    /// (unknown) result passes, so <c>CHECK (price &gt; 0)</c> accepts a row without a price. Returns <c>false</c> â€”
-    /// "not mine" â€” when the expression uses syntax this evaluator does not cover (IN, BETWEEN, a subquery), so the
+    /// Evaluates a CHECK constraint as SQLite does: the row passes unless the expression is <em>false</em> Ã¢â‚¬â€ a NULL
+    /// (unknown) result passes, so <c>CHECK (price &gt; 0)</c> accepts a row without a price. Returns <c>false</c> Ã¢â‚¬â€
+    /// "not mine" Ã¢â‚¬â€ when the expression uses syntax this evaluator does not cover (IN, BETWEEN, a subquery), so the
     /// caller's own evaluator stays in charge of it.
     /// </summary>
     internal static bool TryEvaluateCheck(string expression, Dictionary<string, object> row, out bool passes)
@@ -697,8 +701,8 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// Evaluates any WHERE condition this evaluator covers, computed operand or not: comparisons, LIKE, IS, IN with a
-    /// list, BETWEEN, AND, OR and NOT, over columns written bare or as <c>alias.column</c>. Returns <c>false</c> â€”
-    /// "not mine" â€” for syntax it does not cover (a subquery, GLOB, REGEXP, MATCH, a tuple IN).
+    /// list, BETWEEN, AND, OR and NOT, over columns written bare or as <c>alias.column</c>. Returns <c>false</c> Ã¢â‚¬â€
+    /// "not mine" Ã¢â‚¬â€ for syntax it does not cover (a subquery, GLOB, REGEXP, MATCH, a tuple IN).
     /// </summary>
     /// <param name="row">The row.</param>
     /// <param name="condition">The condition text.</param>
@@ -830,7 +834,7 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// Returns <c>true</c> when the expression reads a column for which <paramref name="isColumn"/> holds, or calls a
-    /// function or CAST â€” that is, when its value can differ from row to row. Constant arithmetic such as
+    /// function or CAST Ã¢â‚¬â€ that is, when its value can differ from row to row. Constant arithmetic such as
     /// <c>2024-01-15</c> returns <c>false</c>.
     /// </summary>
     internal static bool ReferencesColumnOrFunction(Node node, Func<string, bool> isColumn) => node switch
@@ -847,7 +851,7 @@ internal static class SqlScalarExpression
     /// (vacuously <c>true</c> when there are none). Used by the UPDATE SET / INSERT VALUES paths of issue #525 to
     /// decide whether an expression can be evaluated: a constant expression such as <c>2 * 3</c> has no column
     /// references and is always evaluable, an expression that reads a column is evaluable when that column is a
-    /// column of the table, and an identifier the evaluator cannot resolve keeps the lenient literal reading â€” which
+    /// column of the table, and an identifier the evaluator cannot resolve keeps the lenient literal reading Ã¢â‚¬â€ which
     /// is where SQLite itself would raise "no such column".
     /// </summary>
     /// <summary>
@@ -978,7 +982,7 @@ internal static class SqlScalarExpression
         _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
     };
 
-    // â”€â”€ Expression nodes â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Expression nodes Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     /// <summary>A parsed scalar expression.</summary>
     internal abstract class Node
@@ -1038,7 +1042,7 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
-    /// <c>CASE [operand] WHEN â€¦ THEN â€¦ [ELSE â€¦] END</c>. Without an operand the first WHEN that is true is taken; with one,
+    /// <c>CASE [operand] WHEN Ã¢â‚¬Â¦ THEN Ã¢â‚¬Â¦ [ELSE Ã¢â‚¬Â¦] END</c>. Without an operand the first WHEN that is true is taken; with one,
     /// the first WHEN equal to it (a NULL equals nothing). No match and no ELSE is NULL.
     /// </summary>
     private sealed class CaseExpression(Node? operand, (Node When, Node Then)[] arms, Node? otherwise) : Node
@@ -1067,7 +1071,7 @@ internal static class SqlScalarExpression
         }
     }
 
-    // â”€â”€ Parser â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Parser Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     /// <summary>
     /// A condition used as a value (<c>SELECT name IS NULL</c>, <c>iif(v LIKE 'p%', 1, 2)</c>): 1 when it holds, 0 when it
@@ -1355,7 +1359,7 @@ internal static class SqlScalarExpression
                 SkipWhitespace();
                 if (word.Equals("NEXT", StringComparison.OrdinalIgnoreCase))
                 {
-                    // `NEXT VALUE FOR sequence` — the standard sequence generator expression. The sequence object lives
+                    // `NEXT VALUE FOR sequence` â€” the standard sequence generator expression. The sequence object lives
                     // on the parser the statement runs on (the connection scope) and is read at evaluation time.
                     int keywordStart = _pos;
                     if (ReadKeyword("VALUE") && ReadKeyword("FOR"))
@@ -1461,6 +1465,21 @@ internal static class SqlScalarExpression
                 return standardCall;
             }
 
+            // Issue #958: the ANSI SQL:2023 query spellings carry keyword clauses (RETURNING, WITH/WITHOUT WRAPPER,
+            // ON EMPTY, ON ERROR) rather than a comma list, so they are read before the ordinary argument loop.
+            if (JsonAnsiFunctions.IsAnsiFunction(name) && TryReadJsonAnsiCall(name, out var ansiCall))
+            {
+                return ansiCall;
+            }
+
+            // Issue #958: the ANSI JSON_OBJECT/JSON_ARRAY constructors write their pairs as `k VALUE v` (or `k: v`)
+            // and may end in a `NULL|ABSENT ON NULL` clause; the comma pairs SQLite writes keep the ordinary argument
+            // list below.
+            if (name is "JSON_OBJECT" or "JSON_ARRAY" && TryReadJsonAnsiConstructor(name, out var constructorCall))
+            {
+                return constructorCall;
+            }
+
             if (!ScalarFunctions.Contains(name) &&
                 !(IsTSqlProfileActive && TsqlSqlFunctions.IsTsqlFunction(name)))
             {
@@ -1509,6 +1528,355 @@ internal static class SqlScalarExpression
 
             // One-argument MIN/MAX is the aggregate, not the scalar.
             return name is "MIN" or "MAX" && args.Count < 2 ? throw new ParseFailure() : new Call(name, [.. args]);
+        }
+
+        /// <summary>
+        /// Reads an ANSI SQL:2023 SQL/JSON query call (issue #958): <c>JSON_VALUE</c>, <c>JSON_QUERY</c> and
+        /// <c>JSON_EXISTS</c> with their keyword clauses. The clauses travel to the evaluator as literal arguments
+        /// after the document and the path, in the layout <see cref="JsonAnsiFunctions"/> documents, and a
+        /// <c>DEFAULT &lt;expr&gt;</c> clause travels as the expression itself. A call with no clause keeps the plain
+        /// two-argument shape the T-SQL profile answers with its own spellings.
+        /// </summary>
+        /// <param name="name">The upper-case function name.</param>
+        /// <param name="call">The call node.</param>
+        /// <returns><see langword="true"/> when the call was read; <see langword="false"/> leaves the text unread.</returns>
+        private bool TryReadJsonAnsiCall(string name, out Node call)
+        {
+            call = null!;
+            int start = _pos;
+            try
+            {
+                var document = ParseExpression(0);
+                SkipWhitespace();
+                Expect(',');
+                var path = ParseExpression(0);
+
+                string returning = string.Empty;
+                bool claused = false;
+                if (ReadKeyword("RETURNING"))
+                {
+                    returning = ReadJsonReturningType();
+                    claused = true;
+                }
+
+                string wrapper = JsonAnsiFunctions.WithoutWrapper;
+                if (name == JsonAnsiFunctions.QueryFunction)
+                {
+                    claused |= ReadJsonWrapper(out wrapper);
+                }
+
+                bool exists = name == JsonAnsiFunctions.ExistsFunction;
+                string onEmpty = JsonAnsiFunctions.ClauseNull;
+                Node? onEmptyDefault = null;
+                string onError = exists ? JsonAnsiFunctions.ClauseFalse : JsonAnsiFunctions.ClauseNull;
+                Node? onErrorDefault = null;
+                for (int clause = 0; clause < 2; clause++)
+                {
+                    int clauseStart = _pos;
+                    Node? clauseDefault = null;
+                    string? kind = exists ? ReadExistsClause() : ReadOnClause(out clauseDefault);
+                    if (kind is null || !ReadKeyword("ON"))
+                    {
+                        _pos = clauseStart;
+                        break;
+                    }
+
+                    bool onErrorTarget;
+                    if (exists)
+                    {
+                        onErrorTarget = ReadKeyword("ERROR");
+                    }
+                    else if (ReadKeyword("EMPTY"))
+                    {
+                        onErrorTarget = false;
+                    }
+                    else
+                    {
+                        onErrorTarget = ReadKeyword("ERROR");
+                        if (!onErrorTarget)
+                        {
+                            _pos = clauseStart;
+                            break;
+                        }
+                    }
+
+                    if (exists && !onErrorTarget)
+                    {
+                        _pos = clauseStart;
+                        break;
+                    }
+
+                    claused = true;
+                    if (onErrorTarget)
+                    {
+                        onError = kind;
+                        onErrorDefault = clauseDefault;
+                    }
+                    else
+                    {
+                        onEmpty = kind;
+                        onEmptyDefault = clauseDefault;
+                    }
+                }
+
+                Expect(')');
+                if (!claused)
+                {
+                    call = new Call(name, [document, path]);
+                    return true;
+                }
+
+                var none = new Literal(null);
+                call = exists
+                    ? new Call(name, [document, path, new Literal(onError)])
+                    : name == JsonAnsiFunctions.QueryFunction
+                        ? new Call(
+                            name,
+                            [
+                                document, path, new Literal(returning), new Literal(wrapper),
+                                new Literal(onEmpty), onEmptyDefault ?? none,
+                                new Literal(onError), onErrorDefault ?? none,
+                            ])
+                        : new Call(
+                            name,
+                            [
+                                document, path, new Literal(returning),
+                                new Literal(onEmpty), onEmptyDefault ?? none,
+                                new Literal(onError), onErrorDefault ?? none,
+                            ]);
+                return true;
+            }
+            catch (ParseFailure)
+            {
+                _pos = start;
+                call = null!;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Reads an ANSI <c>JSON_OBJECT([KEY] k VALUE v, … [NULL|ABSENT ON NULL])</c> or
+        /// <c>JSON_ARRAY(v, … [NULL|ABSENT ON NULL])</c> constructor (issue #958). The <c>ABSENT ON NULL</c> clause
+        /// travels as the marker argument <see cref="JsonAnsiFunctions.AbsentOnNullClause.Marker"/>; SQLite's comma
+        /// pairs with no clause rewind so the ordinary argument list reads them.
+        /// </summary>
+        /// <param name="name">The upper-case function name.</param>
+        /// <param name="call">The call node.</param>
+        /// <returns><see langword="true"/> when the call was read here.</returns>
+        private bool TryReadJsonAnsiConstructor(string name, out Node call)
+        {
+            call = null!;
+            int start = _pos;
+            try
+            {
+                var args = new List<Node>();
+                bool ansiSyntax = false;
+                SkipWhitespace();
+                while (_pos < text.Length && text[_pos] != ')')
+                {
+                    if (name == "JSON_OBJECT")
+                    {
+                        ReadKeyword("KEY");
+                        var key = ParseExpression(0);
+                        SkipWhitespace();
+                        bool value = ReadKeyword("VALUE");
+                        if (!value && _pos < text.Length && text[_pos] == ':')
+                        {
+                            _pos++;
+                            value = true;
+                        }
+
+                        if (!value)
+                        {
+                            _pos = start;
+                            return false;
+                        }
+
+                        ansiSyntax = true;
+                        args.Add(key);
+                    }
+
+                    args.Add(ParseExpression(0));
+                    SkipWhitespace();
+                    if (_pos < text.Length && text[_pos] == ',')
+                    {
+                        _pos++;
+                        continue;
+                    }
+
+                    break;
+                }
+
+                bool clause = ReadJsonNullClause(out bool absent);
+                Expect(')');
+                if (!ansiSyntax && !clause)
+                {
+                    _pos = start;
+                    return false;
+                }
+
+                if (absent)
+                {
+                    args.Add(new Literal(JsonAnsiFunctions.AbsentOnNullClause.Marker));
+                }
+
+                call = new Call(name, [.. args]);
+                return true;
+            }
+            catch (ParseFailure)
+            {
+                _pos = start;
+                call = null!;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Reads a <c>NULL ON NULL</c> or <c>ABSENT ON NULL</c> clause of a JSON constructor or aggregate (issue #958).
+        /// </summary>
+        /// <param name="absent">Whether the clause was <c>ABSENT ON NULL</c>.</param>
+        /// <returns><see langword="true"/> when a clause was read.</returns>
+        private bool ReadJsonNullClause(out bool absent)
+        {
+            absent = false;
+            int start = _pos;
+            if (ReadKeyword("NULL") && ReadKeyword("ON") && ReadKeyword("NULL"))
+            {
+                return true;
+            }
+
+            _pos = start;
+            if (ReadKeyword("ABSENT") && ReadKeyword("ON") && ReadKeyword("NULL"))
+            {
+                absent = true;
+                return true;
+            }
+
+            _pos = start;
+            return false;
+        }
+
+        /// <summary>
+        /// Reads the clause word of a <c>JSON_EXISTS</c> <c>ON ERROR</c> clause (issue #958): <c>TRUE</c>,
+        /// <c>FALSE</c>, <c>UNKNOWN</c> or <c>ERROR</c>.
+        /// </summary>
+        /// <returns>The clause word, or <see langword="null"/> when none starts here.</returns>
+        private string? ReadExistsClause()
+        {
+            if (ReadKeyword("TRUE"))
+            {
+                return JsonAnsiFunctions.ClauseTrue;
+            }
+
+            if (ReadKeyword("FALSE"))
+            {
+                return JsonAnsiFunctions.ClauseFalse;
+            }
+
+            if (ReadKeyword("UNKNOWN"))
+            {
+                return JsonAnsiFunctions.ClauseUnknown;
+            }
+
+            return ReadKeyword("ERROR") ? JsonAnsiFunctions.ClauseError : null;
+        }
+
+        /// <summary>
+        /// Reads the clause word of a <c>JSON_VALUE</c>/<c>JSON_QUERY</c> <c>ON EMPTY</c> or <c>ON ERROR</c> clause
+        /// (issue #958): <c>ERROR</c>, <c>NULL</c> or <c>DEFAULT &lt;expr&gt;</c>.
+        /// </summary>
+        /// <param name="defaultValue">The <c>DEFAULT</c> expression, or <see langword="null"/> for the other clauses.</param>
+        /// <returns>The clause word, or <see langword="null"/> when none starts here.</returns>
+        private string? ReadOnClause(out Node? defaultValue)
+        {
+            defaultValue = null;
+            if (ReadKeyword("ERROR"))
+            {
+                return JsonAnsiFunctions.ClauseError;
+            }
+
+            if (ReadKeyword("NULL"))
+            {
+                return JsonAnsiFunctions.ClauseNull;
+            }
+
+            if (!ReadKeyword("DEFAULT"))
+            {
+                return null;
+            }
+
+            defaultValue = ParseExpression(0);
+            return JsonAnsiFunctions.ClauseDefault;
+        }
+
+        /// <summary>
+        /// Reads a <c>JSON_QUERY</c> wrapper clause (issue #958): <c>WITH [CONDITIONAL] [ARRAY] WRAPPER</c> or
+        /// <c>WITHOUT [ARRAY] WRAPPER</c>.
+        /// </summary>
+        /// <param name="wrapper">The wrapper word the evaluator reads.</param>
+        /// <returns><see langword="true"/> when a wrapper clause was read.</returns>
+        private bool ReadJsonWrapper(out string wrapper)
+        {
+            wrapper = JsonAnsiFunctions.WithoutWrapper;
+            if (ReadKeyword("WITHOUT"))
+            {
+                ReadKeyword("ARRAY");
+                ReadKeyword("WRAPPER");
+                return true;
+            }
+
+            if (!ReadKeyword("WITH"))
+            {
+                return false;
+            }
+
+            bool conditional = ReadKeyword("CONDITIONAL");
+            ReadKeyword("ARRAY");
+            ReadKeyword("WRAPPER");
+            wrapper = conditional ? JsonAnsiFunctions.ConditionalWrapper : JsonAnsiFunctions.WithWrapper;
+            return true;
+        }
+
+        /// <summary>
+        /// Reads the data type of a <c>RETURNING</c> clause (issue #958): one or two words (<c>INT</c>,
+        /// <c>DOUBLE PRECISION</c>, <c>CHARACTER VARYING</c>) with an optional parenthesised length or precision
+        /// (<c>VARCHAR(20)</c>, <c>DECIMAL(10, 2)</c>), up to the next clause keyword or the closing parenthesis.
+        /// </summary>
+        /// <returns>The data type as written, trimmed.</returns>
+        private string ReadJsonReturningType()
+        {
+            SkipWhitespace();
+            int typeStart = _pos;
+            int i = _pos;
+            int depth = 0;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '(')
+                {
+                    depth++;
+                }
+                else if (c == ')')
+                {
+                    if (depth == 0)
+                    {
+                        break;
+                    }
+
+                    depth--;
+                }
+                else if (depth == 0 && (c == ',' || JsonAnsiFunctions.StartsClauseKeyword(text, i)))
+                {
+                    break;
+                }
+
+                i++;
+            }
+
+            string type = text[typeStart..i].Trim();
+            _pos = i;
+            SkipWhitespace();
+            return type;
         }
 
         /// <summary>
@@ -1646,7 +2014,7 @@ internal static class SqlScalarExpression
 
         /// <summary>
         /// Reads the sequence name after <c>NEXT VALUE FOR</c>: <c>seq</c> or schema-qualified <c>sales.seq</c>, each part
-        /// bare or quoted, joined with a dot — the flat name <c>CREATE SEQUENCE sales.seq</c> registers (issue #874).
+        /// bare or quoted, joined with a dot â€” the flat name <c>CREATE SEQUENCE sales.seq</c> registers (issue #874).
         /// </summary>
         private string ReadSequenceName()
         {
@@ -1666,7 +2034,7 @@ internal static class SqlScalarExpression
         }
 
         /// <summary>
-        /// Issue #1034: reads a bracketed vector literal — <c>[1, 0, 0]</c>, the text form of a VECTOR value — and
+        /// Issue #1034: reads a bracketed vector literal â€” <c>[1, 0, 0]</c>, the text form of a VECTOR value â€” and
         /// advances past it. Returns <see langword="false"/> (position untouched) for anything else, so
         /// <c>[name]</c> is still the bracketed identifier it was: only a comma-separated list of numbers is a vector.
         /// </summary>
@@ -1782,7 +2150,7 @@ internal static class SqlScalarExpression
         /// <summary>
         /// Reads a CASE expression after its CASE keyword, to and past its END. Each part (the operand, each WHEN and
         /// THEN, the ELSE) is the text up to the next keyword of this CASE, read as an expression or a condition. CASE was
-        /// not read, so an item holding one was left to callers that do not evaluate it: `CASE â€¦ END AS s â€¦ GROUP BY s`
+        /// not read, so an item holding one was left to callers that do not evaluate it: `CASE Ã¢â‚¬Â¦ END AS s Ã¢â‚¬Â¦ GROUP BY s`
         /// grouped every row together.
         /// </summary>
         private CaseExpression ReadCase()
@@ -1820,7 +2188,7 @@ internal static class SqlScalarExpression
 
         /// <summary>
         /// Reads the text from here to the first of <paramref name="stops"/> (keywords separated by <c>|</c>) that belongs
-        /// to this CASE: outside quotes, parentheses and any nested CASE â€¦ END. Stops there, without consuming it.
+        /// to this CASE: outside quotes, parentheses and any nested CASE Ã¢â‚¬Â¦ END. Stops there, without consuming it.
         /// </summary>
         private Node ReadCasePart(string stops, out string stop)
         {
@@ -2064,7 +2432,7 @@ internal static class SqlScalarExpression
         }
     }
 
-    // â”€â”€ Evaluation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Evaluation Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     private static object? Eval(Node node, Dictionary<string, object> row) => node switch
     {
@@ -2136,7 +2504,7 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// The comparison affinity of an operand node: a column takes the affinity of its value, a COLLATE wrapper its
-    /// operand's, and any other expression â€” a literal, a computed value, a CAST, a function call â€” none.
+    /// operand's, and any other expression Ã¢â‚¬â€ a literal, a computed value, a CAST, a function call Ã¢â‚¬â€ none.
     /// </summary>
     private static CompareAffinity AffinityForNode(Node? node, object? value) => node switch
     {
@@ -2225,7 +2593,7 @@ internal static class SqlScalarExpression
             args[i] = Eval(call.Args[i], row);
         }
 
-        // NULLIF and the scalar MIN/MAX compare their evaluated arguments by storage class without affinity â€”
+        // NULLIF and the scalar MIN/MAX compare their evaluated arguments by storage class without affinity Ã¢â‚¬â€
         // NULLIF('1', 1) is the text '1', NULLIF(id, '1') on an INTEGER column is the integer 1, and max(id, '1') picks
         // the text '1' because text sorts after numbers.
         var name = call.Name.ToUpperInvariant();
@@ -2252,9 +2620,9 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
-    /// Scalar <c>min(a, b, â€¦)</c> / <c>max(a, b, â€¦)</c>: NULL when any argument is NULL, otherwise the smallest or
+    /// Scalar <c>min(a, b, Ã¢â‚¬Â¦)</c> / <c>max(a, b, Ã¢â‚¬Â¦)</c>: NULL when any argument is NULL, otherwise the smallest or
     /// largest argument by SQLite's storage-class comparison (arguments have no column affinity), returned as the
-    /// value it picked â€” so <c>max('1', 1)</c> is the text '1' and <c>min('1', 1)</c> the integer 1.
+    /// value it picked Ã¢â‚¬â€ so <c>max('1', 1)</c> is the text '1' and <c>min('1', 1)</c> the integer 1.
     /// </summary>
     private static object? MinMaxScalar(string name, object?[] args)
     {
@@ -2486,6 +2854,19 @@ internal static class SqlScalarExpression
         if (JsonSqlFunctions.IsJsonFunction(name))
         {
             return JsonSqlFunctions.Evaluate(name, a);
+        }
+
+        // Issue #958: the ANSI SQL:2023 query spellings (JSON_VALUE, JSON_QUERY, JSON_EXISTS) belong to the shared
+        // surface, the same way SQLite's json1 functions do. The T-SQL profile keeps its own two-argument
+        // JSON_VALUE/JSON_QUERY (lax mode, issue #1029), which claim exactly the plain (doc, path) call.
+        if (IsTSqlProfileActive && a.Length == 2 && TsqlJsonFunctions.IsTsqlJsonFunction(name))
+        {
+            return TsqlJsonFunctions.Evaluate(name, a);
+        }
+
+        if (JsonAnsiFunctions.IsAnsiFunction(name))
+        {
+            return JsonAnsiFunctions.Evaluate(name, a);
         }
 
         if (UlidSqlFunctions.IsUlidFunction(name))
@@ -3076,8 +3457,8 @@ internal static class SqlScalarExpression
             return (string?)normalized;
         }
 
-        // A timestamp casts to its date or time part. issue #922: the UTC instant it denotes ('…Z' and offsets
-        // included) — DateTimeStyles.None read the text as local time and could even roll a date over.
+        // A timestamp casts to its date or time part. issue #922: the UTC instant it denotes ('â€¦Z' and offsets
+        // included) â€” DateTimeStyles.None read the text as local time and could even roll a date over.
         if (kind is "DATE" or "TIME" &&
             SqlLiteralFormatter.TryParseUtc(text, out var parsed))
         {
@@ -3183,7 +3564,7 @@ internal static class SqlScalarExpression
             return ToText(left) + ToText(right);
         }
 
-        // ANSI temporal arithmetic: date/timestamp Â± interval, date âˆ’ date and timestamp âˆ’ timestamp (intervals).
+        // ANSI temporal arithmetic: date/timestamp Ã‚Â± interval, date Ã¢Ë†â€™ date and timestamp Ã¢Ë†â€™ timestamp (intervals).
         if (SqlTemporalArithmetic.TryEvaluate(op, left, right, out var temporal))
         {
             return temporal;
@@ -3315,7 +3696,7 @@ internal static class SqlScalarExpression
         return value >> (int)count;
     }
 
-    // â”€â”€ Values: numbers, truth, comparison â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Values: numbers, truth, comparison Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     /// <summary>The numeric value SQLite gives a value: a <see cref="long"/> or a <see cref="double"/>; NULL stays null.</summary>
     private static object? ToNumber(object? value)
@@ -3429,16 +3810,16 @@ internal static class SqlScalarExpression
     }
 
     /// <summary>
-    /// SQLite's <c>upper(X)</c>: the value as text with ASCII letters aâ€“z upper-cased; other characters are unchanged,
-    /// as SQLite maps ASCII only (<c>upper('hÃ©llo')</c> is <c>HÃ©LLO</c>).
+    /// SQLite's <c>upper(X)</c>: the value as text with ASCII letters aÃ¢â‚¬â€œz upper-cased; other characters are unchanged,
+    /// as SQLite maps ASCII only (<c>upper('hÃƒÂ©llo')</c> is <c>HÃƒÂ©LLO</c>).
     /// </summary>
     /// <param name="value">The argument.</param>
     /// <returns>The upper-cased text, or <see langword="null"/> for NULL.</returns>
     internal static object? UpperValue(object? value) => value is null ? null : UpperAscii(ToText(value));
 
     /// <summary>
-    /// SQLite's <c>lower(X)</c>: the value as text with ASCII letters Aâ€“Z lower-cased; other characters are unchanged
-    /// (<c>lower('HÃ‰LLO')</c> is <c>hÃ‰llo</c>).
+    /// SQLite's <c>lower(X)</c>: the value as text with ASCII letters AÃ¢â‚¬â€œZ lower-cased; other characters are unchanged
+    /// (<c>lower('HÃƒâ€°LLO')</c> is <c>hÃƒâ€°llo</c>).
     /// </summary>
     /// <param name="value">The argument.</param>
     /// <returns>The lower-cased text, or <see langword="null"/> for NULL.</returns>
@@ -3511,7 +3892,7 @@ internal static class SqlScalarExpression
     /// Compares two non-NULL values as SQLite compares two operands with the given affinities. SQLite applies the
     /// affinity of one operand to the other first: a numeric operand converts numeric-looking text to a number, a text
     /// operand converts a number to text, and two operands without affinity (two literals, or computed expressions)
-    /// keep their storage classes â€” a number is always less than text, so <c>'1' = 1</c> is 0 and <c>10 &lt; '2'</c> is
+    /// keep their storage classes Ã¢â‚¬â€ a number is always less than text, so <c>'1' = 1</c> is 0 and <c>10 &lt; '2'</c> is
     /// 1. Two text values compare by their bytes (BINARY collation, or case-insensitively with <paramref name="noCase"/>).
     /// Returns <c>false</c> when either side is NULL.
     /// </summary>
@@ -3557,7 +3938,7 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// Compares two non-NULL values by SQLite storage class without applying any affinity: numbers numerically, two
-    /// text values by their bytes (BINARY collation) â€” '01' is not '1' â€” and across classes numbers before text before
+    /// text values by their bytes (BINARY collation) Ã¢â‚¬â€ '01' is not '1' Ã¢â‚¬â€ and across classes numbers before text before
     /// blobs. Returns <c>false</c> when either side is NULL.
     /// </summary>
     /// <param name="left">The left value.</param>
@@ -3577,7 +3958,7 @@ internal static class SqlScalarExpression
             return false;
         }
 
-        // issue #922: a temporal value compared with date/time text compares the instants, not the two spellings —
+        // issue #922: a temporal value compared with date/time text compares the instants, not the two spellings â€”
         // '2026-06-01 12:00:00.25', '2026-06-01T12:00:00.2500000Z' and the DateTime 12:00:00.25 UTC are one instant.
         if (TryCompareTemporal(left, right, out comparison))
         {
@@ -3627,8 +4008,8 @@ internal static class SqlScalarExpression
     /// <summary>
     /// Compares two operands as instants when at least one of them is a temporal value and the other is date/time text
     /// (issue #922). A <c>DATETIME</c> column holds a <see cref="DateTime"/>, while a parameter or a literal arrives as
-    /// text — EF Core's value converter sends <c>'2026-06-01T12:00:00.2500000Z'</c>, the engine's own result text is
-    /// <c>'2026-06-01 12:00:00.25'</c> — and comparing those two as strings said "not equal" for the same instant, so
+    /// text â€” EF Core's value converter sends <c>'2026-06-01T12:00:00.2500000Z'</c>, the engine's own result text is
+    /// <c>'2026-06-01 12:00:00.25'</c> â€” and comparing those two as strings said "not equal" for the same instant, so
     /// <c>WHERE At = @p</c> matched nothing. Returns <see langword="false"/> when either side is not temporal.
     /// </summary>
     /// <param name="left">The left value (normalized).</param>
@@ -3655,7 +4036,7 @@ internal static class SqlScalarExpression
     /// <summary>
     /// Reads an operand as the UTC instant it denotes: a <see cref="DateTime"/> or <see cref="DateTimeOffset"/> carries
     /// one, and date/time text (a parameter or a literal) is read through <see cref="SqlLiteralFormatter.TryParseUtc"/>
-    /// — text without an offset is UTC, as a <c>DATETIME</c> column stores.
+    /// â€” text without an offset is UTC, as a <c>DATETIME</c> column stores.
     /// </summary>
     /// <param name="value">The operand.</param>
     /// <param name="instant">The UTC instant.</param>
@@ -3682,7 +4063,7 @@ internal static class SqlScalarExpression
 
     /// <summary>
     /// SQLite's NUMERIC affinity on a comparison operand: text that is a well-formed number in full becomes that
-    /// number ('1.0' â†’ 1.0, so an INTEGER column matches it), while text with other content ('12abc', '0x10', 'abc')
+    /// number ('1.0' Ã¢â€ â€™ 1.0, so an INTEGER column matches it), while text with other content ('12abc', '0x10', 'abc')
     /// stays text and therefore sorts after numbers; numbers are normalized to <see cref="long"/> or
     /// <see cref="double"/>; a blob is unchanged.
     /// </summary>
@@ -3864,7 +4245,7 @@ internal static class SqlScalarExpression
         return double.IsFinite(value) && !text.Contains('.') && !text.Contains('E') ? text + ".0" : text;
     }
 
-    // â”€â”€ Conditions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Ã¢â€â‚¬Ã¢â€â‚¬ Conditions Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     private abstract class Condition
     {
@@ -4100,7 +4481,7 @@ internal static class SqlScalarExpression
         }
     }
 
-    /// <summary><c>x [NOT] IN (a, b, â€¦)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
+    /// <summary><c>x [NOT] IN (a, b, Ã¢â‚¬Â¦)</c>: true on an equal item; else NULL when x or an item is NULL; else false.</summary>
     private sealed class InCondition(Node value, Node[] items, bool negated) : Condition
     {
         public override IEnumerable<(string? Qualifier, string Name)> ReferencedColumns() =>
@@ -4395,7 +4776,7 @@ internal static class SqlScalarExpression
                     rest = rest[3..].TrimStart();
                 }
 
-                // ANSI SQL: x IS [NOT] DISTINCT FROM y â€” true/false, never UNKNOWN (NULL = NULL here).
+                // ANSI SQL: x IS [NOT] DISTINCT FROM y Ã¢â‚¬â€ true/false, never UNKNOWN (NULL = NULL here).
                 if (StartsWithKeyword(rest, "DISTINCT"))
                 {
                     rest = rest["DISTINCT".Length..].TrimStart();
@@ -4423,7 +4804,7 @@ internal static class SqlScalarExpression
                     return jsonLeft is null ? null : new JsonCondition(jsonLeft, predicate);
                 }
 
-                // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN â€” never UNKNOWN. (StartsWithKeyword
+                // SQL standard / SQLite: x IS [NOT] TRUE | FALSE | UNKNOWN Ã¢â‚¬â€ never UNKNOWN. (StartsWithKeyword
                 // requires a trailing character, so a bare keyword needs the exact-length form.)
                 if (IsTruthKeyword(rest, "TRUE") || IsTruthKeyword(rest, FalseKeyword) || IsTruthKeyword(rest, "UNKNOWN"))
                 {
@@ -4500,7 +4881,7 @@ internal static class SqlScalarExpression
         private static bool IsNullLiteral(Node? node) => node is Literal { Value: null };
 
         /// <summary>
-        /// <c>x [NOT] IN (a, b, â€¦)</c> with a list of values. A subquery, <c>VALUES</c> or a tuple on the left stays with
+        /// <c>x [NOT] IN (a, b, Ã¢â‚¬Â¦)</c> with a list of values. A subquery, <c>VALUES</c> or a tuple on the left stays with
         /// the caller.
         /// </summary>
         private InCondition? CompileIn(string text, int inAt)
@@ -4549,7 +4930,7 @@ internal static class SqlScalarExpression
                 return null;
             }
 
-            // A blob literal is claimed too: the callers' readers compared the column with the text X'â€¦'. A parenthesized
+            // A blob literal is claimed too: the callers' readers compared the column with the text X'Ã¢â‚¬Â¦'. A parenthesized
             // operand such as `(id)` is claimed as well: its node is the bare column, but the callers' simple readers take
             // "(id)" for a column name and matched no row.
             _needsThisEvaluator |= IsComputed(node) || node is Literal { Value: byte[] } ||
@@ -4652,11 +5033,11 @@ internal static class SqlScalarExpression
         internal static bool SkipQuoted(string text, ref int i) => TrySkipQuoted(text, ref i);
 
         /// <summary>
-        /// Advances <paramref name="index"/> past a whole <c>CASE … END</c> expression that starts there. A CASE is one
+        /// Advances <paramref name="index"/> past a whole <c>CASE â€¦ END</c> expression that starts there. A CASE is one
         /// operand with no parentheses of its own, so a scanner looking for the condition's operator or a top-level
         /// AND/OR read what is inside it: <c>CASE WHEN n &gt; 15 THEN 1 ELSE 0 END = 1</c> was split at the <c>&gt;</c>
-        /// (issue #973, outside review E.2). Quotes are skipped, nested CASEs are counted. Returns false — index
-        /// untouched — when the text there is not a CASE or has no matching END.
+        /// (issue #973, outside review E.2). Quotes are skipped, nested CASEs are counted. Returns false â€” index
+        /// untouched â€” when the text there is not a CASE or has no matching END.
         /// </summary>
         /// <param name="text">The condition text.</param>
         /// <param name="index">The position to inspect; on success the position of the matching <c>END</c>'s last character.</param>
@@ -4739,7 +5120,7 @@ internal static class SqlScalarExpression
             text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
             !IsWordChar(text[keyword.Length]);
 
-        /// <summary>A keyword that starts the text and ends a word â€” the exact-length form of StartsWithKeyword.</summary>
+        /// <summary>A keyword that starts the text and ends a word Ã¢â‚¬â€ the exact-length form of StartsWithKeyword.</summary>
         private static bool IsTruthKeyword(string text, string keyword) =>
             text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
             (text.Length == keyword.Length || !IsWordChar(text[keyword.Length]));

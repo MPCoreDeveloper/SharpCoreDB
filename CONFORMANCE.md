@@ -40,7 +40,7 @@ Only the packages listed here are declared; every other optional package is outs
 | T611 OLAP | Basic OLAP operations — window functions, named WINDOW, ROWS/RANGE/GROUPS frames | Supported | WindowFunctionTests, WindowFunctionErrorTests |
 | Grouped operations | ROLLUP, CUBE, GROUPING SETS, GROUPING(), aggregate FILTER, LISTAGG … WITHIN GROUP, an ORDER BY inside an aggregate's parentheses (`group_concat(x, sep ORDER BY k DESC)`, SQLite 3.44) | Supported | AnsiPhase3Tests, AnsiPhase3bTests, SqliteSyntaxOracleTests |
 | SQL/PSM procedures | CREATE PROCEDURE / EXEC stored procedures | Partial | DdlProcedureViewTriggerTests |
-| SQL/JSON | JSON query functions (JSON_VALUE, JSON_QUERY, JSON_TABLE, IS JSON) | Not supported | — |
+| SQL/JSON | SQL:2023 JSON query and constructor functions in the default (`Native`) surface: `JSON_VALUE`, `JSON_QUERY` (`RETURNING`, `WITH\|WITHOUT [ARRAY] WRAPPER`, `ON EMPTY`, `ON ERROR`), `JSON_EXISTS` (`[TRUE\|FALSE\|UNKNOWN\|ERROR] ON ERROR`), `JSON_OBJECT` / `JSON_ARRAY` (`[KEY] k VALUE v`, `NULL\|ABSENT ON NULL`), `JSON_ARRAYAGG` / `JSON_OBJECTAGG` (inner `ORDER BY`, `DISTINCT`, `NULL\|ABSENT ON NULL`), `JSON_TABLE … COLUMNS ( … )` (`PATH`, `FOR ORDINALITY`, `EXISTS`, one level of `NESTED PATH`, `EMPTY\|ERROR ON ERROR`) and the `IS JSON` predicate — alongside SQLite's `json_*` spellings. Outside the subset: the SQL/JSON path language beyond the engine's `$`-paths (filters, lax array unwrapping, strict-mode errors — a leading `lax`/`strict` word is accepted and ignored), column-level `ON EMPTY`/`ON ERROR` clauses, `NESTED PATH` more than one level deep (refused by name), `FILTER (WHERE …)` on the JSON aggregates, and `JSON_SERIALIZE` | Partial | SqlJsonAnsiTests |
 | SQL/XML | XML functions and XML type | Not supported | — |
 | System-versioned temporal tables | SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; the EF Core provider supports temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, the `<table>_History` table, the write path that versions UPDATE/DELETE, and the `TemporalAll`/`TemporalAsOf` query operators. Period columns map to regular CLR properties through the EF Core 11 temporal table builder (`IsTemporal(t => t.HasPeriodStart(e => e.PeriodStart))`), and `TemporalPeriodPropertyBuilder.IsHidden(false)` makes them join the entity `SELECT` (hidden by default; the SQL Server `HIDDEN` DDL keyword itself has no engine flag) | Partial | TemporalPeriodMappingTests, TemporalPeriodClrPropertyTests |
 | MATCH_RECOGNIZE | Row pattern recognition | Not supported | — |
@@ -48,8 +48,12 @@ Only the packages listed here are declared; every other optional package is outs
 ## Open Core gaps
 
 None — every Core area above is `Supported` on both storage layouts. The optional packages marked `Not supported`
-(SQL/JSON, SQL/XML, `MATCH_RECOGNIZE`) are declared out of scope, not Core gaps; system-versioned temporal tables
-are `Partial` (SQL `SYSTEM_TIME` clauses unsupported, EF Core period mappings supported).
+(SQL/XML, `MATCH_RECOGNIZE`) are declared out of scope, not Core gaps; SQL/JSON is `Partial` (the ANSI SQL:2023
+`JSON_VALUE`/`JSON_QUERY`/`JSON_EXISTS`, the `JSON_OBJECT`/`JSON_ARRAY` constructors, the `JSON_ARRAYAGG`/
+`JSON_OBJECTAGG` aggregates, `JSON_TABLE` with one level of `NESTED PATH` and the `IS JSON` predicate are implemented
+and pinned by `SqlJsonAnsiTests`; the SQL/JSON path language beyond the engine's `$`-paths and the column-level
+`ON EMPTY`/`ON ERROR` clauses are not); system-versioned temporal tables are `Partial` (SQL `SYSTEM_TIME` clauses
+unsupported, EF Core period mappings supported).
 
 Savepoints run inside an active transaction through per-layout snapshots: the directory layout snapshots its
 write-behind storage transaction buffers (`Storage.CaptureTransactionSavepoint`), single-file storage snapshots the

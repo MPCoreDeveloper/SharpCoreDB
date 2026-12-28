@@ -296,15 +296,29 @@ public class FromNode : SqlNode
     public List<OpenJsonColumnNode> OpenJsonColumns { get; } = [];
 
     /// <summary>
+    /// Gets the columns of an ANSI <c>JSON_TABLE( doc, path COLUMNS ( … ) )</c> clause (issue #958), in the order they
+    /// were declared. Empty for every other source.
+    /// </summary>
+    public List<JsonTableColumnNode> JsonTableColumns { get; } = [];
+
+    /// <summary>
+    /// Gets or sets the <c>ON ERROR</c> word of a <c>JSON_TABLE</c> source (issue #958): <c>EMPTY</c> (the standard's
+    /// default — a malformed document answers no rows) or <c>ERROR</c> (the statement fails).
+    /// </summary>
+    public string? JsonTableOnError { get; set; }
+
+    /// <summary>
     /// Gets the columns this source declares when it is a table-valued JSON source — the <c>WITH</c> list of
-    /// <c>OPENJSON</c> when it has one, SQLite's eight columns for <c>json_each</c>/<c>json_tree</c>, and SQL Server's
-    /// <c>key</c>, <c>value</c>, <c>type</c> for a bare <c>OPENJSON</c> (issue #1029) — or an empty list for any other
-    /// source, whose columns are its table's.
+    /// <c>OPENJSON</c> when it has one, the <c>COLUMNS</c> list of <c>JSON_TABLE</c> (issue #958), SQLite's eight
+    /// columns for <c>json_each</c>/<c>json_tree</c>, and SQL Server's <c>key</c>, <c>value</c>, <c>type</c> for a bare
+    /// <c>OPENJSON</c> (issue #1029) — or an empty list for any other source, whose columns are its table's.
     /// </summary>
     public IReadOnlyList<string> JsonTableColumnNames =>
         JsonTableFunction is null ? []
+        : JsonTableColumns.Count > 0 ? [.. JsonTableColumns.SelectMany(static column => column.AllNames())]
         : OpenJsonColumns.Count > 0 ? [.. OpenJsonColumns.Select(static column => column.Name)]
         : JsonTableFunctions.IsTableFunction(JsonTableFunction) ? JsonTableFunctions.Columns
+        : JsonAnsiTableFunctions.IsTableFunction(JsonTableFunction) ? []
         : TsqlOpenJson.DefaultColumns;
 
     /// <inheritdoc/>
@@ -335,6 +349,51 @@ public sealed class OpenJsonColumnNode
 
     /// <summary>Gets or sets whether the column was declared <c>AS JSON</c> (the fragment as JSON text).</summary>
     public bool AsJson { get; set; }
+}
+
+/// <summary>
+/// One column of an ANSI SQL:2023 <c>JSON_TABLE( doc, path COLUMNS ( … ) )</c> clause (issue #958): a value column
+/// with a data type and a <c>PATH</c>, a <c>FOR ORDINALITY</c> counter, an <c>EXISTS</c> predicate column, or a
+/// <c>NESTED PATH</c> whose own <c>COLUMNS</c> add their values to the same row.
+/// </summary>
+public sealed class JsonTableColumnNode
+{
+    /// <summary>The kind of column a <c>JSON_TABLE</c> clause declares.</summary>
+    public enum JsonTableColumnKind
+    {
+        /// <summary>A value column: <c>name type PATH '…'</c>.</summary>
+        Path,
+
+        /// <summary>A <c>FOR ORDINALITY</c> column: the 1-based position of the row inside the array.</summary>
+        Ordinality,
+
+        /// <summary>An <c>EXISTS PATH '…'</c> column: 1 when the nested path selects an item, 0 when not.</summary>
+        Exists,
+
+        /// <summary>A <c>NESTED PATH '…' COLUMNS ( … )</c> clause: one output row per item it selects.</summary>
+        Nested,
+    }
+
+    /// <summary>Gets or sets the column name; empty for a <see cref="JsonTableColumnKind.Nested"/> clause.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the kind of column.</summary>
+    public JsonTableColumnKind Kind { get; set; }
+
+    /// <summary>Gets or sets the declared data type as written (<c>INT</c>, <c>VARCHAR(20)</c>), empty for the non-value kinds.</summary>
+    public string TypeName { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the <c>PATH</c> the column reads, relative to the row's own item.</summary>
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>Gets the columns of a <see cref="JsonTableColumnKind.Nested"/> clause, in declaration order.</summary>
+    public List<JsonTableColumnNode> Columns { get; } = [];
+
+    /// <summary>Gets every column name this node contributes to the row, the nested ones included.</summary>
+    /// <returns>The column names.</returns>
+    public IEnumerable<string> AllNames() => Kind == JsonTableColumnKind.Nested
+        ? Columns.SelectMany(static column => column.AllNames())
+        : [Name];
 }
 
 /// <summary>

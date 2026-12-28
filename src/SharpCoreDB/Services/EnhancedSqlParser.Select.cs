@@ -1390,7 +1390,8 @@ public partial class EnhancedSqlParser
         int saved = _position;
         var name = ConsumeIdentifier();
         bool openJson = TsqlOpenJson.IsTableFunction(name);
-        if ((!openJson && !JsonTableFunctions.IsTableFunction(name)) || !MatchToken("("))
+        bool jsonTable = JsonAnsiTableFunctions.IsTableFunction(name);
+        if ((!openJson && !jsonTable && !JsonTableFunctions.IsTableFunction(name)) || !MatchToken("("))
         {
             _position = saved;
             return false;
@@ -1406,6 +1407,12 @@ public partial class EnhancedSqlParser
             }
             while (MatchToken(","));
 
+            if (jsonTable)
+            {
+                // Issue #958: the ANSI row source declares its columns inside the call, after the path.
+                ParseJsonTableColumns(node);
+            }
+
             if (!MatchToken(")"))
             {
                 RecordError("Expected ) after the arguments of the table-valued function");
@@ -1418,6 +1425,191 @@ public partial class EnhancedSqlParser
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Parses the <c>COLUMNS ( … ) [EMPTY|ERROR ON ERROR]</c> part of an ANSI <c>JSON_TABLE</c> source (issue #958):
+    /// <c>name type PATH '…'</c> value columns, <c>name FOR ORDINALITY</c>, <c>name [type] EXISTS PATH '…'</c> columns
+    /// and <c>NESTED PATH '…' COLUMNS ( … )</c> clauses, in declaration order.
+    /// </summary>
+    /// <param name="node">The source being built.</param>
+    private void ParseJsonTableColumns(FromNode node)
+    {
+        ReadJsonTableOnError(node);
+        if (!MatchKeyword("COLUMNS") || !MatchToken("("))
+        {
+            RecordError("Expected COLUMNS ( after the path of JSON_TABLE");
+            return;
+        }
+
+        do
+        {
+            var column = ParseJsonTableColumn();
+            if (column is null)
+            {
+                break;
+            }
+
+            node.JsonTableColumns.Add(column);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+        {
+            RecordError("Expected ) after the column list of JSON_TABLE");
+        }
+
+        ReadJsonTableOnError(node);
+    }
+
+    /// <summary>
+    /// Reads the optional <c>EMPTY ON ERROR</c> / <c>ERROR ON ERROR</c> clause of a <c>JSON_TABLE</c> source
+    /// (issue #958); the standard's default is <c>EMPTY ON ERROR</c>.
+    /// </summary>
+    /// <param name="node">The source being built.</param>
+    private void ReadJsonTableOnError(FromNode node)
+    {
+        int saved = _position;
+        if (MatchKeyword("EMPTY") && MatchKeyword("ON") && MatchKeyword("ERROR"))
+        {
+            node.JsonTableOnError = JsonAnsiFunctions.ClauseEmpty;
+            return;
+        }
+
+        _position = saved;
+        if (MatchKeyword("ERROR") && MatchKeyword("ON") && MatchKeyword("ERROR"))
+        {
+            node.JsonTableOnError = JsonAnsiFunctions.ClauseError;
+            return;
+        }
+
+        _position = saved;
+    }
+
+    /// <summary>
+    /// Parses one column of a <c>JSON_TABLE</c> clause (issue #958): a <c>NESTED PATH '…' COLUMNS ( … )</c> clause, a
+    /// <c>FOR ORDINALITY</c> counter, an <c>EXISTS PATH '…'</c> predicate column or a <c>name type PATH '…'</c> value
+    /// column.
+    /// </summary>
+    /// <returns>The column, or <see langword="null"/> when no name was found.</returns>
+    private JsonTableColumnNode? ParseJsonTableColumn()
+    {
+        if (MatchKeyword("NESTED"))
+        {
+            var nested = new JsonTableColumnNode
+            {
+                Kind = JsonTableColumnNode.JsonTableColumnKind.Nested,
+            };
+            if (!MatchKeyword("PATH"))
+            {
+                RecordError("Expected PATH after NESTED in JSON_TABLE");
+                return nested;
+            }
+
+            nested.Path = ReadJsonTablePathText();
+            if (!MatchKeyword("COLUMNS") || !MatchToken("("))
+            {
+                RecordError("Expected COLUMNS ( after a JSON_TABLE NESTED PATH");
+                return nested;
+            }
+
+            do
+            {
+                var inner = ParseJsonTableColumn();
+                if (inner is null)
+                {
+                    break;
+                }
+
+                nested.Columns.Add(inner);
+            }
+            while (MatchToken(","));
+
+            if (!MatchToken(")"))
+            {
+                RecordError("Expected ) after the column list of a NESTED PATH");
+            }
+
+            return nested;
+        }
+
+        string? name = ConsumeIdentifier();
+        if (name is null)
+        {
+            RecordError("Expected a column name in the JSON_TABLE column list");
+            return null;
+        }
+
+        var column = new JsonTableColumnNode { Name = name, Kind = JsonTableColumnNode.JsonTableColumnKind.Path };
+        if (MatchKeyword("FOR"))
+        {
+            if (MatchKeyword("ORDINALITY"))
+            {
+                column.Kind = JsonTableColumnNode.JsonTableColumnKind.Ordinality;
+                return column;
+            }
+
+            RecordError("Expected ORDINALITY after FOR in JSON_TABLE");
+            return column;
+        }
+
+        if (!MatchKeyword("EXISTS"))
+        {
+            column.TypeName = ConsumeJsonTableType();
+            if (!MatchKeyword("EXISTS"))
+            {
+                if (!MatchKeyword("PATH"))
+                {
+                    RecordError($"Expected PATH for the JSON_TABLE column '{name}'");
+                    return column;
+                }
+
+                column.Path = ReadJsonTablePathText();
+                return column;
+            }
+        }
+
+        column.Kind = JsonTableColumnNode.JsonTableColumnKind.Exists;
+        MatchKeyword("PATH");
+        column.Path = ReadJsonTablePathText();
+        return column;
+    }
+
+    /// <summary>
+    /// Reads the data type of a <c>JSON_TABLE</c> column (issue #958): a type name, an optional two-word form
+    /// (<c>DOUBLE PRECISION</c>, <c>CHARACTER VARYING</c>) and an optional length, precision or scale.
+    /// </summary>
+    /// <returns>The type as written, trimmed; empty when there is none.</returns>
+    private string ConsumeJsonTableType()
+    {
+        var match = Regex.Match(
+            _sql[_position..],
+            @"^\s*(?:[A-Za-z_]\w*(?:\s+(?:PRECISION|VARYING|OBJECT))?(?:\s*\([^)]*\))?)",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (!match.Success)
+        {
+            return string.Empty;
+        }
+
+        _position += match.Length;
+        return match.Value.Trim();
+    }
+
+    /// <summary>Reads the path string literal of a <c>JSON_TABLE</c> column (issue #958).</summary>
+    /// <returns>The path text, unescaped.</returns>
+    private string ReadJsonTablePathText()
+    {
+        var match = Regex.Match(
+            _sql[_position..], @"^\s*'((?:[^']|'')*)'", RegexOptions.None, TimeSpan.FromSeconds(1));
+        if (!match.Success)
+        {
+            RecordError("Expected a path string literal in JSON_TABLE");
+            return string.Empty;
+        }
+
+        _position += match.Length;
+        return match.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
     }
 
     /// <summary>

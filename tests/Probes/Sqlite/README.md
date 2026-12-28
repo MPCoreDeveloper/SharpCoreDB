@@ -73,7 +73,12 @@ table-valued forms; composite FK actions, `REFERENCES` without a column list, co
 quoted identifiers in all quoting styles; strict `Sqlite`-profile INSERT shape and arity errors; SQLite's JSON
 functions (`json_extract`, the writers and aggregates, the `->`/`->>` operators) and the table-valued JSON sources
 `json_each`/`json_tree` — their eight columns, `$`-paths, the JSONB-offset `id`/`parent`, the two-argument form and
-the correlated join, `EXISTS`, `WHERE`, `GROUP BY` and `LEFT JOIN` uses (issue #956).
+the correlated join, `EXISTS`, `WHERE`, `GROUP BY` and `LEFT JOIN` uses (issue #956). The ANSI SQL:2023 spellings
+(`JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS`, `JSON_OBJECT`/`JSON_ARRAY` with `k VALUE v` and `NULL|ABSENT ON NULL`,
+`JSON_ARRAYAGG`/`JSON_OBJECTAGG`, `JSON_TABLE … COLUMNS ( … )` with `NESTED PATH`) answer in the same engine and are
+pinned by `SqlJsonAnsiTests` rather than by this SQLite corpus — they are not SQLite syntax (issue #958).
 
-SQL/JSON functions and operators, `STRICT` tables and `WITHOUT ROWID` are outside SharpCoreDB's declared profile
-(see `CONFORMANCE.md`) and are intentionally not part of the gating corpus.
+`STRICT` tables and `WITHOUT ROWID` are outside SharpCoreDB's declared profile (see `CONFORMANCE.md`) and are
+intentionally not part of the gating corpus. SQL/JSON is `Partial` there since issue #958: SQLite's `json_*`
+functions and the `->`/`->>` operators are pinned by this corpus, and the ANSI SQL:2023 spellings by
+`SqlJsonAnsiTests`.

@@ -289,19 +289,30 @@ internal static partial class JsonSqlFunctions
     /// <returns>The object's JSON text.</returns>
     private static object? JsonObjectFunction(IReadOnlyList<object?> arguments)
     {
-        if (arguments.Count % 2 != 0)
+        // Issue #958: an ANSI `JSON_OBJECT(k VALUE v … ABSENT ON NULL)` appends the clause marker as its last
+        // argument, and the pairs whose value is NULL are then omitted instead of emitted as JSON null.
+        bool absentOnNull = arguments.Count > 0 && JsonAnsiFunctions.IsAbsentOnNullMarker(arguments[^1]);
+        int count = absentOnNull ? arguments.Count - 1 : arguments.Count;
+        if (count % 2 != 0)
         {
             throw new InvalidOperationException("json_object() requires an even number of arguments");
         }
 
         var builder = new StringBuilder("{");
-        for (int i = 0; i < arguments.Count; i += 2)
+        bool first = true;
+        for (int i = 0; i < count; i += 2)
         {
-            if (i > 0)
+            if (absentOnNull && arguments[i + 1] is null or DBNull)
+            {
+                continue;
+            }
+
+            if (!first)
             {
                 builder.Append(',');
             }
 
+            first = false;
             if (arguments[i] is null)
             {
                 throw new InvalidOperationException("json_object() labels must be TEXT");
@@ -319,14 +330,25 @@ internal static partial class JsonSqlFunctions
     /// <returns>The array's JSON text.</returns>
     private static object? JsonArrayFunction(IReadOnlyList<object?> arguments)
     {
+        // Issue #958: an ANSI `JSON_ARRAY(v … ABSENT ON NULL)` appends the clause marker as its last argument, and the
+        // NULL values are then dropped from the array instead of emitted as JSON null.
+        bool absentOnNull = arguments.Count > 0 && JsonAnsiFunctions.IsAbsentOnNullMarker(arguments[^1]);
+        int count = absentOnNull ? arguments.Count - 1 : arguments.Count;
         var builder = new StringBuilder("[");
-        for (int i = 0; i < arguments.Count; i++)
+        bool first = true;
+        for (int i = 0; i < count; i++)
         {
-            if (i > 0)
+            if (absentOnNull && arguments[i] is null or DBNull)
+            {
+                continue;
+            }
+
+            if (!first)
             {
                 builder.Append(',');
             }
 
+            first = false;
             builder.Append(ArgumentJson(arguments[i]));
         }
 

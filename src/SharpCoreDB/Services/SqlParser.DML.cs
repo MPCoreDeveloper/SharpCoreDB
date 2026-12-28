@@ -1786,12 +1786,22 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Table-valued JSON functions in a FROM clause: SQLite's <c>json_each(…)</c> and <c>json_tree(…)</c> (issue #956)
-    /// and SQL Server's <c>OPENJSON(…)</c> (issue #1029), after FROM, JOIN or a comma. The AST executor reads them; the
-    /// legacy token paths know only tables.
+    /// A call to one of the ANSI SQL/JSON aggregates (issue #958): <c>JSON_ARRAYAGG</c> or <c>JSON_OBJECTAGG</c>,
+    /// wherever it sits in the statement. The AST executor evaluates them over the group's rows; the legacy aggregate
+    /// path reads five aggregate names and left the statement answering its scanned rows.
+    /// </summary>
+    private static readonly Regex JsonAnsiAggregatePattern = new(
+        @"\b(?:JSON_ARRAYAGG|JSON_OBJECTAGG)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
+    /// <summary>
+    /// Table-valued JSON functions in a FROM clause: SQLite's <c>json_each(…)</c> and <c>json_tree(…)</c> (issue #956),
+    /// SQL Server's <c>OPENJSON(…)</c> (issue #1029) and the ANSI <c>JSON_TABLE(…)</c> (issue #958), after FROM, JOIN
+    /// or a comma. The AST executor reads them; the legacy token paths know only tables.
     /// </summary>
     private static readonly Regex JsonTableSourcePattern = new(
-        @"(?:\bFROM\b|\bJOIN\b|,)\s*(?:json_each|json_tree|openjson)\s*\(",
+        @"(?:\bFROM\b|\bJOIN\b|,)\s*(?:json_each|json_tree|openjson|json_table)\s*\(",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -1920,6 +1930,10 @@ public partial class SqlParser
         // path, which evaluates the expression over the group.
         hasAstOnlySelectItem |= hasFrom && StringAggregateCallPattern.IsMatch(sql);
         hasAstOnlySelectItem |= hasFrom && QuotedQualifiedWildcardPattern.IsMatch(sql);
+
+        // Issue #958: the ANSI JSON aggregates are evaluated by the AST executor over a group's rows — a plain table
+        // source and a GROUP BY one alike — so a statement calling them takes the AST path.
+        hasAstOnlySelectItem |= hasFrom && JsonAnsiAggregatePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiAggregateExtensionPattern.IsMatch(sql);
@@ -7928,8 +7942,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
     /// <summary>
     /// A table-valued JSON function source's rows, for one row context: SQLite's <c>json_each</c>/<c>json_tree</c>
-    /// (issue #956), read by <see cref="JsonTableFunctions.Rows"/>, and SQL Server's <c>OPENJSON</c> (issue #1029),
-    /// read by <see cref="TsqlOpenJson.Rows"/> from the document the arguments evaluate to.
+    /// (issue #956), read by <see cref="JsonTableFunctions.Rows"/>, SQL Server's <c>OPENJSON</c> (issue #1029), read
+    /// by <see cref="TsqlOpenJson.Rows"/>, and the ANSI <c>JSON_TABLE</c> (issue #958), read by
+    /// <see cref="JsonAnsiTableFunctions.Rows"/> — each from the document the arguments evaluate to.
     /// </summary>
     /// <param name="source">The source, carrying the function name, its argument expressions and its columns.</param>
     /// <param name="context">The row the arguments are evaluated in: the enclosing row of a correlated subquery, or the
@@ -7958,7 +7973,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         object? path = arguments.Count > 1 ? EvaluateExpression(arguments[1], row) : null;
         return TsqlOpenJson.IsTableFunction(source.JsonTableFunction)
             ? TsqlOpenJson.Rows(document, path, source.OpenJsonColumns)
-            : JsonTableFunctions.Rows(source.JsonTableFunction!, document, path);
+            : JsonAnsiTableFunctions.IsTableFunction(source.JsonTableFunction)
+                ? JsonAnsiTableFunctions.Rows(document, path, source.JsonTableColumns, source.JsonTableOnError)
+                : JsonTableFunctions.Rows(source.JsonTableFunction!, document, path);
     }
 
     /// <summary>
@@ -8996,6 +9013,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     /// </summary>
     private object? EvaluateAggregateCall(FunctionCallNode func, List<Dictionary<string, object>> group)
     {
+        // Issue #958: the ANSI SQL:2023 aggregate value functions take an arbitrary expression per row, an optional
+        // ORDER BY of their own and an optional ABSENT ON NULL clause (the marker argument).
+        if (string.Equals(func.FunctionName, JsonAnsiFunctions.ArrayAggregateFunction, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(func.FunctionName, JsonAnsiFunctions.ObjectAggregateFunction, StringComparison.OrdinalIgnoreCase))
+        {
+            return EvaluateJsonAnsiAggregate(func, group);
+        }
+
         // json_group_object takes two arguments (name, value), so it cannot go through the single-valueOf overload.
         if (func.Arguments.Count == 2 &&
             string.Equals(func.FunctionName, "JSON_GROUP_OBJECT", StringComparison.OrdinalIgnoreCase))
@@ -9026,6 +9051,62 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     /// <summary>
+    /// Evaluates <c>JSON_ARRAYAGG(v [ORDER BY ...] [NULL|ABSENT ON NULL])</c> or
+    /// <c>JSON_OBJECTAGG([KEY] k VALUE v [NULL|ABSENT ON NULL])</c> over a group's rows (issue #958): the call's own
+    /// <c>ORDER BY</c> sorts the rows first, <c>DISTINCT</c> keeps one copy of each value, and the <c>ABSENT ON NULL</c>
+    /// marker argument drops the NULL values (or the pairs with a NULL value).
+    /// </summary>
+    /// <param name="func">The aggregate call.</param>
+    /// <param name="group">The rows of the group.</param>
+    /// <returns>The JSON text.</returns>
+    private object? EvaluateJsonAnsiAggregate(FunctionCallNode func, List<Dictionary<string, object>> group)
+    {
+        var rows = func.OrderBy is { Count: > 0 } callOrderBy
+            ? ApplyOrderBy(group, new OrderByNode { Items = callOrderBy })
+            : group;
+        bool absentOnNull = func.Arguments.Count > 0 && func.Arguments[^1] is LiteralNode literal &&
+            JsonAnsiFunctions.IsAbsentOnNullMarker(literal.Value);
+        if (string.Equals(func.FunctionName, JsonAnsiFunctions.ObjectAggregateFunction, StringComparison.OrdinalIgnoreCase))
+        {
+            if (func.Arguments.Count < 2)
+            {
+                throw new InvalidOperationException("json_objectagg() takes a key and a value");
+            }
+
+            var keyArgument = func.Arguments[0];
+            var valueArgument = func.Arguments[1];
+            return JsonAnsiFunctions.ObjectAggregate(
+                rows.Select(row => (
+                    EvaluateJsonAggregateArgument(keyArgument, row),
+                    EvaluateJsonAggregateArgument(valueArgument, row))),
+                absentOnNull);
+        }
+
+        if (func.Arguments.Count < 1)
+        {
+            throw new InvalidOperationException("json_arrayagg() takes a value");
+        }
+
+        var argument = func.Arguments[0];
+        var values = rows.Select(row => EvaluateJsonAggregateArgument(argument, row)).ToList();
+        if (func.IsDistinct)
+        {
+            var unique = new List<object?>();
+            foreach (var value in values.Where(static value => value is not null and not DBNull))
+            {
+                if (!unique.Exists(seen => CompareValues(seen, value) == 0))
+                {
+                    unique.Add(value);
+                }
+            }
+
+            values = unique;
+        }
+
+        return JsonAnsiFunctions.ArrayAggregate(values, absentOnNull);
+    }
+
+    /// <summary>
     /// Evaluates one argument of a JSON aggregate: a <c>json(...)</c> or <c>json_object(...)</c> call keeps its JSON
     /// wrapper (the generic expression path unwraps it to plain text), so <c>json_group_array(json(x))</c> emits the
     /// wrapped value verbatim, as SQLite does.
@@ -9041,7 +9122,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         func.FunctionName.ToUpperInvariant() switch
         {
             "COUNT" or "SUM" or "AVG" or "TOTAL" or "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" or
-                "JSON_GROUP_ARRAY" or "JSON_GROUP_OBJECT" => true,
+                "JSON_GROUP_ARRAY" or "JSON_GROUP_OBJECT" or
+                JsonAnsiFunctions.ArrayAggregateFunction or JsonAnsiFunctions.ObjectAggregateFunction => true,
             "MIN" or "MAX" => func.Arguments.Count == 1,
             _ => false,
         };

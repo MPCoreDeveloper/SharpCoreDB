@@ -986,6 +986,14 @@ public partial class EnhancedSqlParser
                 return node;
             }
 
+            // Issue #958: the ANSI SQL:2023 SQL/JSON calls carry keyword clauses (RETURNING, WITH/WITHOUT WRAPPER,
+            // ON EMPTY, ON ERROR, NULL|ABSENT ON NULL, k VALUE v) rather than a comma-separated argument list, so they
+            // are read before it. A call this does not recognise rewinds to SQLite's ordinary argument list.
+            if (TryParseJsonAnsiCall(node, upperName))
+            {
+                return node;
+            }
+
             if (upperName == "CAST")
             {
                 ParseCastArguments(node);
@@ -1103,6 +1111,451 @@ public partial class EnhancedSqlParser
         _position = i + 1;
         node.Arguments.Add(operand);
         node.Arguments.Add(new LiteralNode { Position = start, Value = typeName });
+    }
+
+    /// <summary>
+    /// Reads an ANSI SQL:2023 SQL/JSON call (issue #958) whose arguments are separated by keywords rather than
+    /// commas: the query functions with their <c>RETURNING</c>, <c>WITH|WITHOUT [ARRAY] WRAPPER</c>, <c>ON EMPTY</c>
+    /// and <c>ON ERROR</c> clauses, the <c>JSON_OBJECT</c>/<c>JSON_ARRAY</c> constructors with <c>VALUE</c> pairs and
+    /// a <c>NULL|ABSENT ON NULL</c> clause, and the <c>JSON_ARRAYAGG</c>/<c>JSON_OBJECTAGG</c> aggregates. Rewinds
+    /// and returns <see langword="false"/> when the call is not written in one of those forms, so the ordinary
+    /// comma-separated argument list reads SQLite's <c>json_object</c>/<c>json_array</c> pairs.
+    /// </summary>
+    /// <param name="node">The call being parsed.</param>
+    /// <param name="upperName">The call's name in upper case.</param>
+    /// <returns><see langword="true"/> when the call was read here.</returns>
+    private bool TryParseJsonAnsiCall(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        try
+        {
+            bool parsed = upperName switch
+            {
+                JsonAnsiFunctions.ValueFunction or JsonAnsiFunctions.QueryFunction or JsonAnsiFunctions.ExistsFunction =>
+                    TryParseJsonAnsiQuery(node, upperName),
+                "JSON_OBJECT" or "JSON_ARRAY" => TryParseJsonAnsiConstructor(node, upperName),
+                JsonAnsiFunctions.ArrayAggregateFunction or JsonAnsiFunctions.ObjectAggregateFunction =>
+                    TryParseJsonAnsiAggregate(node, upperName),
+                _ => false,
+            };
+            if (parsed)
+            {
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordError($"Error parsing {upperName}: {ex.Message}");
+        }
+
+        _position = start;
+        node.Arguments.Clear();
+        node.OrderBy = null;
+        return false;
+    }
+
+    /// <summary>A literal argument the evaluator reads: a clause word or the <c>ABSENT ON NULL</c> marker.</summary>
+    /// <param name="value">The value.</param>
+    /// <returns>The literal node.</returns>
+    private LiteralNode JsonLiteral(object? value) => new() { Position = _position, Value = value };
+
+    /// <summary>
+    /// Reads a <c>JSON_VALUE</c>, <c>JSON_QUERY</c> or <c>JSON_EXISTS</c> call with its keyword clauses (issue #958):
+    /// the document, the path, then <c>RETURNING</c>, the wrapper, <c>ON EMPTY</c> and <c>ON ERROR</c>. The clauses
+    /// travel as literal arguments in the layout <see cref="JsonAnsiFunctions"/> documents, and a <c>DEFAULT</c>
+    /// expression travels as itself. A call with no clause rewinds, keeping the plain two-argument shape the T-SQL
+    /// profile answers with its own spellings.
+    /// </summary>
+    /// <param name="node">The call being parsed.</param>
+    /// <param name="upperName">The call's name in upper case.</param>
+    /// <returns><see langword="true"/> when a clause was read.</returns>
+    private bool TryParseJsonAnsiQuery(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        var document = ParseExpression();
+        if (!MatchToken(","))
+        {
+            _position = start;
+            return false;
+        }
+
+        var path = ParseExpression();
+        string returning = string.Empty;
+        bool claused = false;
+        if (MatchKeyword("RETURNING"))
+        {
+            returning = ReadJsonReturningType();
+            if (returning.Length == 0)
+            {
+                _position = start;
+                return false;
+            }
+
+            claused = true;
+        }
+
+        string wrapper = JsonAnsiFunctions.WithoutWrapper;
+        if (upperName == JsonAnsiFunctions.QueryFunction && ReadJsonWrapper(out string readWrapper))
+        {
+            wrapper = readWrapper;
+            claused = true;
+        }
+
+        bool exists = upperName == JsonAnsiFunctions.ExistsFunction;
+        string onEmpty = JsonAnsiFunctions.ClauseNull;
+        ExpressionNode? onEmptyDefault = null;
+        string onError = exists ? JsonAnsiFunctions.ClauseFalse : JsonAnsiFunctions.ClauseNull;
+        ExpressionNode? onErrorDefault = null;
+        for (int clause = 0; clause < 2; clause++)
+        {
+            int clauseStart = _position;
+            ExpressionNode? defaultValue = null;
+            string? kind = exists ? ReadJsonExistsClause() : ReadJsonOnClause(out defaultValue);
+            if (kind is null || !MatchKeyword("ON"))
+            {
+                _position = clauseStart;
+                break;
+            }
+
+            bool errorTarget;
+            if (exists)
+            {
+                errorTarget = MatchKeyword("ERROR");
+                if (!errorTarget)
+                {
+                    _position = clauseStart;
+                    break;
+                }
+            }
+            else if (MatchKeyword("EMPTY"))
+            {
+                errorTarget = false;
+            }
+            else if (MatchKeyword("ERROR"))
+            {
+                errorTarget = true;
+            }
+            else
+            {
+                _position = clauseStart;
+                break;
+            }
+
+            claused = true;
+            if (errorTarget)
+            {
+                onError = kind;
+                onErrorDefault = defaultValue;
+            }
+            else
+            {
+                onEmpty = kind;
+                onEmptyDefault = defaultValue;
+            }
+        }
+
+        if (!claused || !MatchToken(")"))
+        {
+            _position = start;
+            return false;
+        }
+
+        node.Arguments.Add(document);
+        node.Arguments.Add(path);
+        if (exists)
+        {
+            node.Arguments.Add(JsonLiteral(onError));
+            return true;
+        }
+
+        node.Arguments.Add(JsonLiteral(returning));
+        if (upperName == JsonAnsiFunctions.QueryFunction)
+        {
+            node.Arguments.Add(JsonLiteral(wrapper));
+        }
+
+        node.Arguments.Add(JsonLiteral(onEmpty));
+        node.Arguments.Add(onEmptyDefault ?? JsonLiteral(null));
+        node.Arguments.Add(JsonLiteral(onError));
+        node.Arguments.Add(onErrorDefault ?? JsonLiteral(null));
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the clause word of a <c>JSON_EXISTS</c> <c>ON ERROR</c> clause (issue #958): <c>TRUE</c>, <c>FALSE</c>,
+    /// <c>UNKNOWN</c> or <c>ERROR</c>.
+    /// </summary>
+    /// <returns>The clause word, or <see langword="null"/> when none starts here.</returns>
+    private string? ReadJsonExistsClause()
+    {
+        if (MatchKeyword("TRUE"))
+        {
+            return JsonAnsiFunctions.ClauseTrue;
+        }
+
+        if (MatchKeyword("FALSE"))
+        {
+            return JsonAnsiFunctions.ClauseFalse;
+        }
+
+        if (MatchKeyword("UNKNOWN"))
+        {
+            return JsonAnsiFunctions.ClauseUnknown;
+        }
+
+        return MatchKeyword("ERROR") ? JsonAnsiFunctions.ClauseError : null;
+    }
+
+    /// <summary>
+    /// Reads the clause word of a <c>JSON_VALUE</c>/<c>JSON_QUERY</c> <c>ON EMPTY</c> or <c>ON ERROR</c> clause
+    /// (issue #958): <c>ERROR</c>, <c>NULL</c> or <c>DEFAULT &lt;expr&gt;</c>.
+    /// </summary>
+    /// <param name="defaultValue">The <c>DEFAULT</c> expression, or <see langword="null"/> for the other clauses.</param>
+    /// <returns>The clause word, or <see langword="null"/> when none starts here.</returns>
+    private string? ReadJsonOnClause(out ExpressionNode? defaultValue)
+    {
+        defaultValue = null;
+        if (MatchKeyword("ERROR"))
+        {
+            return JsonAnsiFunctions.ClauseError;
+        }
+
+        if (MatchKeyword("NULL"))
+        {
+            return JsonAnsiFunctions.ClauseNull;
+        }
+
+        if (!MatchKeyword("DEFAULT"))
+        {
+            return null;
+        }
+
+        defaultValue = ParseExpression();
+        return JsonAnsiFunctions.ClauseDefault;
+    }
+
+    /// <summary>
+    /// Reads a <c>JSON_QUERY</c> wrapper clause (issue #958): <c>WITH [CONDITIONAL] [ARRAY] WRAPPER</c> or
+    /// <c>WITHOUT [ARRAY] WRAPPER</c>.
+    /// </summary>
+    /// <param name="wrapper">The wrapper word the evaluator reads.</param>
+    /// <returns><see langword="true"/> when a wrapper clause was read.</returns>
+    private bool ReadJsonWrapper(out string wrapper)
+    {
+        wrapper = JsonAnsiFunctions.WithoutWrapper;
+        if (MatchKeyword("WITHOUT"))
+        {
+            MatchKeyword("ARRAY");
+            MatchKeyword("WRAPPER");
+            return true;
+        }
+
+        if (!MatchKeyword("WITH"))
+        {
+            return false;
+        }
+
+        bool conditional = MatchKeyword("CONDITIONAL");
+        MatchKeyword("ARRAY");
+        MatchKeyword("WRAPPER");
+        wrapper = conditional ? JsonAnsiFunctions.ConditionalWrapper : JsonAnsiFunctions.WithWrapper;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads a <c>NULL ON NULL</c> or <c>ABSENT ON NULL</c> clause (issue #958).
+    /// </summary>
+    /// <param name="absent">Whether the clause was <c>ABSENT ON NULL</c>.</param>
+    /// <returns><see langword="true"/> when a clause was read.</returns>
+    private bool ReadJsonNullClause(out bool absent)
+    {
+        absent = false;
+        int start = _position;
+        if (MatchKeyword("NULL") && MatchKeyword("ON") && MatchKeyword("NULL"))
+        {
+            return true;
+        }
+
+        _position = start;
+        if (MatchKeyword("ABSENT") && MatchKeyword("ON") && MatchKeyword("NULL"))
+        {
+            absent = true;
+            return true;
+        }
+
+        _position = start;
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the data type of a <c>RETURNING</c> clause (issue #958): one or two words (<c>INT</c>,
+    /// <c>DOUBLE PRECISION</c>, <c>CHARACTER VARYING</c>) with an optional parenthesised length or precision
+    /// (<c>VARCHAR(20)</c>, <c>DECIMAL(10, 2)</c>), up to the next clause keyword or the closing parenthesis.
+    /// </summary>
+    /// <returns>The data type as written, trimmed.</returns>
+    private string ReadJsonReturningType()
+    {
+        int match = Regex.Match(_sql[_position..], @"^\s*", RegexOptions.None, TimeSpan.FromSeconds(1)).Length;
+        int typeStart = _position + match;
+        int i = typeStart;
+        int depth = 0;
+        while (i < _sql.Length)
+        {
+            char c = _sql[i];
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                if (depth == 0)
+                {
+                    break;
+                }
+
+                depth--;
+            }
+            else if (depth == 0 && (c == ',' || JsonAnsiFunctions.StartsClauseKeyword(_sql, i)))
+            {
+                break;
+            }
+
+            i++;
+        }
+
+        string type = _sql[typeStart..i].Trim();
+        _position = i;
+        return type;
+    }
+
+    /// <summary>
+    /// Reads an ANSI <c>JSON_OBJECT([KEY] k VALUE v, ... [NULL|ABSENT ON NULL])</c> or
+    /// <c>JSON_ARRAY(v, ... [NULL|ABSENT ON NULL])</c> constructor (issue #958). The <c>ABSENT ON NULL</c> clause
+    /// travels as the marker argument <see cref="JsonAnsiFunctions.AbsentOnNullClause.Marker"/>, which the writers read;
+    /// a call written as SQLite's comma pairs with no clause rewinds so the ordinary argument list reads it.
+    /// </summary>
+    /// <param name="node">The call being parsed.</param>
+    /// <param name="upperName">The call's name in upper case.</param>
+    /// <returns><see langword="true"/> when the call was read here.</returns>
+    private bool TryParseJsonAnsiConstructor(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        var arguments = new List<ExpressionNode>();
+        bool ansiSyntax = false;
+        if (upperName == "JSON_OBJECT")
+        {
+            if (!MatchToken(")"))
+            {
+                do
+                {
+                    MatchKeyword("KEY");
+                    var key = ParseExpression();
+                    if (!MatchKeyword("VALUE") && !MatchToken(":"))
+                    {
+                        // `json_object(k, v, …)`: SQLite's comma pairs, read by the ordinary argument list.
+                        _position = start;
+                        return false;
+                    }
+
+                    ansiSyntax = true;
+                    arguments.Add(key);
+                    arguments.Add(ParseExpression());
+                }
+                while (MatchToken(","));
+            }
+        }
+        else if (!MatchToken(")"))
+        {
+            do
+            {
+                arguments.Add(ParseExpression());
+            }
+            while (MatchToken(","));
+        }
+
+        bool clause = ReadJsonNullClause(out bool absent);
+        if (!MatchToken(")"))
+        {
+            _position = start;
+            return false;
+        }
+
+        if (!ansiSyntax && !clause)
+        {
+            _position = start;
+            return false;
+        }
+
+        node.Arguments.Clear();
+        node.Arguments.AddRange(arguments);
+        if (absent)
+        {
+            node.Arguments.Add(JsonLiteral(JsonAnsiFunctions.AbsentOnNullClause.Marker));
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Reads an ANSI <c>JSON_ARRAYAGG(v [ORDER BY ...] [NULL|ABSENT ON NULL])</c> or
+    /// <c>JSON_OBJECTAGG([KEY] k VALUE v [NULL|ABSENT ON NULL])</c> aggregate (issue #958). The aggregates are
+    /// evaluated by the AST executor over the group's rows; the call's own <c>ORDER BY</c> sorts those rows first, and
+    /// <c>ABSENT ON NULL</c> travels as the marker argument.
+    /// </summary>
+    /// <param name="node">The call being parsed.</param>
+    /// <param name="upperName">The call's name in upper case.</param>
+    /// <returns><see langword="true"/> when the call was read here.</returns>
+    private bool TryParseJsonAnsiAggregate(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        node.IsDistinct = MatchKeyword("DISTINCT");
+        var arguments = new List<ExpressionNode>();
+        if (upperName == JsonAnsiFunctions.ObjectAggregateFunction)
+        {
+            MatchKeyword("KEY");
+            arguments.Add(ParseExpression());
+            if (!MatchKeyword("VALUE") && !MatchToken(":") && !MatchToken(","))
+            {
+                _position = start;
+                return false;
+            }
+
+            arguments.Add(ParseExpression());
+        }
+        else
+        {
+            arguments.Add(ParseExpression());
+        }
+
+        int orderStart = _position;
+        if (MatchKeyword("ORDER"))
+        {
+            if (MatchKeyword("BY"))
+            {
+                node.OrderBy = ParseOrderBy().Items;
+            }
+            else
+            {
+                _position = orderStart;
+            }
+        }
+
+        ReadJsonNullClause(out bool absent);
+        if (!MatchToken(")"))
+        {
+            _position = start;
+            node.OrderBy = null;
+            return false;
+        }
+
+        node.Arguments.Clear();
+        node.Arguments.AddRange(arguments);
+        if (absent)
+        {
+            node.Arguments.Add(JsonLiteral(JsonAnsiFunctions.AbsentOnNullClause.Marker));
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -74,8 +74,10 @@ public partial class SqlParser
         return null;
     }
 
+    // Issue #958: JSON_ARRAYAGG and JSON_OBJECTAGG are aggregates of the ANSI SQL/JSON surface, so a SELECT that
+    // calls them is an aggregating SELECT.
     private static readonly System.Text.RegularExpressions.Regex AggregateCallPattern = new(
-        @"(?<![\w.$@])(?<name>COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG)\s*\(",
+        @"(?<![\w.$@])(?<name>COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|STRING_AGG|JSON_ARRAYAGG|JSON_OBJECTAGG)\s*\(",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1));
 
