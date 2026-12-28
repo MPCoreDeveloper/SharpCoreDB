@@ -31,6 +31,8 @@ public sealed class ConformanceProfileTests
     {
         ["TemporalPeriodMappingTests"] = Path.Combine(
             "tests", "SharpCoreDB.EntityFrameworkCore.Tests", "Temporal", "TemporalPeriodMappingTests.cs"),
+        ["TemporalPeriodClrPropertyTests"] = Path.Combine(
+            "tests", "SharpCoreDB.EntityFrameworkCore.Tests", "Temporal", "TemporalPeriodClrPropertyTests.cs"),
     };
 
     [Fact]

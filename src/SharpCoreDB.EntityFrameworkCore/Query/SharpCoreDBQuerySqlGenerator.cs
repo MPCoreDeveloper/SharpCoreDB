@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using System.Linq.Expressions;
@@ -10,6 +12,8 @@ namespace SharpCoreDB.EntityFrameworkCore.Query;
 /// </summary>
 public class SharpCoreDBQuerySqlGenerator : QuerySqlGenerator
 {
+    private int _selectDepth;
+
     /// <summary>
     /// Initializes a new instance of the SharpCoreDBQuerySqlGenerator class.
     /// </summary>
@@ -67,6 +71,87 @@ public class SharpCoreDBQuerySqlGenerator : QuerySqlGenerator
         }
 
         Sql.Append(")");
+    }
+
+    /// <inheritdoc />
+    protected override Expression VisitSelect(SelectExpression selectExpression)
+    {
+        // Issue #947: the depth tells an entity SELECT from a nested one, so a hidden temporal period column is only
+        // replaced where the entity's own row is projected.
+        _selectDepth++;
+        try
+        {
+            return base.VisitSelect(selectExpression);
+        }
+        finally
+        {
+            _selectDepth--;
+        }
+    }
+
+    /// <inheritdoc />
+    protected override Expression VisitProjection(ProjectionExpression projectionExpression)
+    {
+        // Issue #947: a hidden temporal period column (SharpCoreDB:IsHidden, the default of the EF Core 11 temporal
+        // builder) does not join the entity SELECT. The outer projection carries the column's default value under the
+        // same alias instead, so the shaper's ordinals stay intact while the column is never read out of the table; the
+        // WHERE and ORDER BY of the same query still reference the real column, and IsHidden(false) restores the plain
+        // column projection.
+        if (_selectDepth == 1
+            && projectionExpression.Expression is ColumnExpression columnExpression
+            && columnExpression.Column is { } column
+            && HiddenPeriodProperty(column) is { } property)
+        {
+            Sql.Append(HiddenPeriodLiteral(columnExpression, property));
+            Sql.Append(" AS ");
+            Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(
+                projectionExpression.Alias ?? columnExpression.Name));
+            return projectionExpression;
+        }
+
+        return base.VisitProjection(projectionExpression);
+    }
+
+    /// <summary>
+    /// The temporal period property a column maps when that period column is hidden (issue #947), or <c>null</c>.
+    /// </summary>
+    /// <param name="column">The store column the projection reads.</param>
+    /// <returns>The hidden period property, or <c>null</c>.</returns>
+    private static IProperty? HiddenPeriodProperty(IColumnBase column)
+    {
+        foreach (var mapping in column.PropertyMappings)
+        {
+            if (mapping.Property is not IProperty property
+                || !SharpCoreDBTemporalPropertyExtensions.IsHidden(property)
+                || property.FindAnnotation(SharpCoreDBTemporalPropertyExtensions.PeriodAnnotation)?.Value
+                    is not string period)
+            {
+                continue;
+            }
+
+            if (period == SharpCoreDBTemporalPropertyExtensions.PeriodStart
+                || period == SharpCoreDBTemporalPropertyExtensions.PeriodEnd)
+            {
+                return property;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The SQL literal a hidden period column projects instead of the stored value (issue #947): the property's default
+    /// value in the column's own store representation, so materializing the entity yields the CLR default.
+    /// </summary>
+    /// <param name="columnExpression">The column projection being replaced.</param>
+    /// <param name="property">The hidden period property.</param>
+    /// <returns>The SQL literal.</returns>
+    private static string HiddenPeriodLiteral(ColumnExpression columnExpression, IProperty property)
+    {
+        var clrDefault = property.ClrType.IsValueType ? Activator.CreateInstance(property.ClrType) : null;
+        var converter = property.GetValueConverter();
+        var providerValue = converter is null ? clrDefault : converter.ConvertToProvider(clrDefault);
+        return columnExpression.TypeMapping?.GenerateSqlLiteral(providerValue) ?? "NULL";
     }
 
     /// <inheritdoc />

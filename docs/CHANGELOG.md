@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **EF Core provider: the EF Core 11 temporal shape maps the period columns to regular CLR properties, and
+  `TemporalPeriodPropertyBuilder.IsHidden(false)` makes the period columns visible (issue #947, spec 014 FR-4).**
+  `ToTable("Employees", b => b.IsTemporal(t => { t.HasPeriodStart(e => e.PeriodStart); t.HasPeriodEnd(e => e.PeriodEnd); }))`
+  — `SharpCoreDBTemporalTableBuilderExtensions.IsTemporal` on the relational `TableBuilder`/`TableBuilder<TEntity>`, with
+  `TemporalTableBuilder`/`TemporalTableBuilder<TEntity>` and `TemporalPeriodPropertyBuilder` beside EF's own builder
+  types — writes the same `SharpCoreDB:TemporalPeriod` annotations the `PropertyBuilder.HasPeriodStart()`/`HasPeriodEnd()`
+  chain of #802 writes, so the model customizer makes the period property `ValueGenerated.OnAddOrUpdate` and read-only
+  (kept out of INSERT/UPDATE), the DDL creates `<table>_History` and `TemporalAll()`/`TemporalAsOf(…)` read it. The period
+  property is a real CLR property: `Where(e => e.PeriodStart > …)` and `OrderBy(e => e.PeriodStart)` translate to SQL and
+  a projection reads it. The EF Core 11 shape hides the period columns by default — a hidden period column still filters
+  and orders in SQL but does not join the entity `SELECT` (`SharpCoreDBQuerySqlGenerator` projects the column's default
+  literal under the same alias, so the shaper's ordinals stay intact and the CLR property keeps its default) — and
+  `IsHidden(false)` puts the column back into the entity `SELECT`. The chained #802 form keeps its annotations **and** its
+  visible period columns, so no existing model changes behaviour. `TemporalPeriodClrPropertyTests`: Total 8, Failed 0;
+  `TemporalPeriodMappingTests`: Total 6, Failed 0; the EF Core provider suite: Total 250, Failed 0. Not yet:
+  `UseHistoryTable(name)` (the history table name keeps the fixed `_History` suffix), the `IsTemporal(bool)` switch, and
+  the SQL Server `HIDDEN` DDL keyword (the engine's `CREATE TABLE` has no such flag, so `IsHidden` is a query-level
+  flag).
 - **Ordered string aggregation: an `ORDER BY` inside an aggregate's parentheses in the engine, and `string.Join` /
   `string.Concat` over a grouping in the EF Core provider (issue #949, spec 014 FR-5).** The parser reads SQLite
   3.44's `group_concat(expr, sep ORDER BY key [DESC], …)` in both select-item paths — a bare aggregate
