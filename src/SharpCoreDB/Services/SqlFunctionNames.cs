@@ -50,6 +50,9 @@ internal static class SqlFunctionNames
         // SQL/JSON tier 0 (issue #953)
         "JSON_VALID", "JSON_TYPE", "JSON_EXTRACT", "JSON_ARRAY_LENGTH", "JSON_QUOTE", "JSON_ERROR_POSITION",
         "JSON", "JSON_OBJECT", "JSON_ARRAY", "JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_REMOVE", "JSON_PATCH",
+
+        // SQL/JSON tier 3b (issue #958): the ANSI SQL:2023 aggregates and the JSON_TABLE row source.
+        "JSON_ARRAYAGG", "JSON_OBJECTAGG", "JSON_TABLE",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>

@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ANSI SQL:2023 SQL/JSON spellings in the `Native` surface (issue #958, tier 3b of the SQL/JSON epic).** The standard
+  spellings now answer beside SQLite's `json_*` ones: `JSON_VALUE(doc, path [RETURNING type] [{ERROR|NULL|DEFAULT e} ON
+  EMPTY] [{ERROR|NULL|DEFAULT e} ON ERROR])`, `JSON_QUERY(doc, path [RETURNING type] [WITH|WITHOUT [ARRAY] WRAPPER]
+  [ON EMPTY] [ON ERROR])`, `JSON_EXISTS(doc, path [{TRUE|FALSE|UNKNOWN|ERROR} ON ERROR])`,
+  `JSON_OBJECT([KEY] k VALUE v, … [NULL|ABSENT ON NULL])`, `JSON_ARRAY(v, … [NULL|ABSENT ON NULL])`,
+  `JSON_ARRAYAGG(v [ORDER BY …] [NULL|ABSENT ON NULL])`, `JSON_OBJECTAGG([KEY] k VALUE v [ORDER BY …]
+  [NULL|ABSENT ON NULL])` and `JSON_TABLE(doc, path COLUMNS ( … ) [EMPTY|ERROR ON ERROR])` with `PATH`,
+  `FOR ORDINALITY`, `EXISTS PATH` and one level of `NESTED PATH`. The clauses follow SQL:2023, not SQLite's lax
+  behaviour: `NULL ON EMPTY`/`NULL ON ERROR` for the two query functions, `FALSE ON ERROR` for `JSON_EXISTS` and
+  `EMPTY ON ERROR` for `JSON_TABLE` (a malformed document is no rows, not SQLite's `malformed JSON` exception); a
+  leading `lax`/`strict` path word is accepted and ignored. `JSON_OBJECTAGG` raises on a NULL key and keeps the last
+  value of a duplicated key at its first position. The clauses are read by both expression parsers (`RETURNING`,
+  `WITH/WITHOUT [ARRAY] WRAPPER`, `ON EMPTY`/`ON ERROR`, `k VALUE v`, `NULL|ABSENT ON NULL`), the aggregates are
+  evaluated by the AST executor over a group's rows (a statement calling them takes the AST route, `GROUP BY`
+  included), and `JSON_TABLE` rides the table-valued FROM machinery of #956/#1029. The T-SQL profile keeps its own lax
+  two-argument `JSON_VALUE`/`JSON_QUERY` (#1029/#955). `CONFORMANCE.md`'s SQL/JSON row moves from `Not supported` to
+  `Partial`, pinned by the new `SqlJsonAnsiTests`. Not in this issue: the SQL/JSON path language beyond the engine's
+  `$`-paths (filters, lax array unwrapping, strict-mode errors), column-level `ON EMPTY`/`ON ERROR` clauses,
+  `NESTED PATH` more than one level deep (refused by name), `FILTER (WHERE …)` on the JSON aggregates and
+  `JSON_SERIALIZE`.
 - **JSON path indexes and the declared `json` column type (issue #957, SQL/JSON tier 4).**
   `CREATE JSON INDEX [IF NOT EXISTS] name ON table(column) FOR ('$.path')` — the statement SQL Server 2025 adds and
   EF Core 11 emits for `HasIndex("Contact.Address.City")` over a `ToJson()` complex property — declares a new persisted

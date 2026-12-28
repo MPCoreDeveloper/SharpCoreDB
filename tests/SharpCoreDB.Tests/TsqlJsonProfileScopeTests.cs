@@ -18,6 +18,12 @@ using Xunit;
 /// (<c>ISJSON</c>, <c>JSON_VALUE</c>, <c>JSON_QUERY</c>, <c>JSON_PATH_EXISTS</c>, <c>JSON_MODIFY</c>, <c>OPENJSON</c>,
 /// <c>FOR JSON</c>) stay invalid — an error, never a value — under <c>Native</c> and <c>Postgres</c>, because only
 /// the T-SQL profile routes <c>TsqlSqlFunctions.IsTsqlFunction</c>.
+/// <para>
+/// Issue #958 gave <c>JSON_VALUE</c>, <c>JSON_QUERY</c> and <c>JSON_EXISTS</c> an ANSI SQL:2023 meaning in every
+/// profile, so those three are no longer unknown spellings outside T-SQL: <c>SqlJsonAnsiTests</c> pins them, and the
+/// T-SQL profile still answers its own lax two-argument <c>JSON_VALUE</c>/<c>JSON_QUERY</c>
+/// (<see cref="TsqlJsonSpellings_UnderTsqlProfile_AnswerValues"/>).
+/// </para>
 /// </summary>
 public sealed class TsqlJsonProfileScopeTests
 {
@@ -82,14 +88,10 @@ public sealed class TsqlJsonProfileScopeTests
 
     [Theory]
     [InlineData(SqlDialectKind.Native, "ISJSON", "SELECT ISJSON('{}') AS v")]
-    [InlineData(SqlDialectKind.Native, "JSON_VALUE", "SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v")]
-    [InlineData(SqlDialectKind.Native, "JSON_QUERY", "SELECT JSON_QUERY('{\"a\":1}', '$') AS v")]
     [InlineData(SqlDialectKind.Native, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
     [InlineData(SqlDialectKind.Native, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
     [InlineData(SqlDialectKind.Native, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]
     [InlineData(SqlDialectKind.Postgres, "ISJSON", "SELECT ISJSON('{}') AS v")]
-    [InlineData(SqlDialectKind.Postgres, "JSON_VALUE", "SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v")]
-    [InlineData(SqlDialectKind.Postgres, "JSON_QUERY", "SELECT JSON_QUERY('{\"a\":1}', '$') AS v")]
     [InlineData(SqlDialectKind.Postgres, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
     [InlineData(SqlDialectKind.Postgres, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
     [InlineData(SqlDialectKind.Postgres, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]

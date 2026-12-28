@@ -304,6 +304,8 @@ public static class SqlFunctions
             "CHAR" => Char([.. arguments.Select(ConvertToCharCodePoint)]),
             "UNICODE" => arguments.Count >= 1 ? Unicode(arguments[0]?.ToString()) : null,
             _ when JsonSqlFunctions.IsJsonFunction(upperName) => JsonSqlFunctions.Evaluate(upperName, arguments),
+            // Issue #958: the ANSI SQL:2023 query spellings, with the clause arguments the expression parsers pass.
+            _ when JsonAnsiFunctions.IsAnsiFunction(upperName) => JsonAnsiFunctions.Evaluate(upperName, arguments),
             _ when UlidSqlFunctions.IsUlidFunction(upperName) => UlidSqlFunctions.Evaluate(upperName, arguments),
             _ when PostgresSqlFunctions.IsPostgresFunction(upperName) => PostgresSqlFunctions.Evaluate(upperName, arguments, SqlScalarExpression.CurrentConnection),
             _ => EvaluateCustomFunction(upperName, arguments, customProviders),
