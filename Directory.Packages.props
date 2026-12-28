@@ -112,7 +112,7 @@
     <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
     <PackageVersion Include="Microsoft.VisualStudio.DiagnosticsHub.BenchmarkDotNetDiagnosers" Version="18.13.37903.2" />
-    <PackageVersion Include="MimeKit" Version="5.1.1" />
+    <PackageVersion Include="MimeKit" Version="5.2.0" />
     <PackageVersion Include="Moq" Version="4.21.0" />
     <!-- Transitive pins for the OrchardCore example. OrchardCore 3.0.1 resolves vulnerable
          SixLabors.ImageSharp 3.1.11 (NU1902/NU1903) and MySqlConnector 2.4.0 (NU1902); both are now pinned to the
