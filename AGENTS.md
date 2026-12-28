@@ -71,7 +71,7 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
   exactly the classic figure) and pushed a batch-INSERT canary from 894 to 902 B/row.
 - A clean build still emits ~299 warnings. Do not chase them as part of unrelated work.
 - CI restores and builds `SharpCoreDB.CI.slnf` — not the `.sln` — with
-  `--configfile NuGet.Config /p:UseLocalProjectReferences=true`.
+  `--configfile NuGet.Config /p:UseSharpCoreDBPackage=false`.
 - Coverage floor is 18% (codecov allows up to a 2% project drop; 50% of new lines in a PR must be
   covered). Verify it before calling work ready for commit.
 - **Read the SonarCloud gate before calling anything done** (the rule: `.clinerules/40-definition-of-done.md`):

@@ -20,7 +20,7 @@ They have been migrated to their own standalone repository:
 This repository (`MPCoreDeveloper/SharpCoreDB`) now only contains the **database engine and the
 programmatic access layers**: `SharpCoreDB` core, ADO.NET / EF Core provider, `SharpCoreDB.Client`
 (gRPC), `SharpCoreDB.Server`, function libraries and extension packages. There is no UI code or UI
-project left in this solution (`SharpCoreDB.sln` / `SharpCoreDB.slnx`).
+project left in this solution (`SharpCoreDB.slnx`).
 
 ## Why
 

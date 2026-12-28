@@ -36,6 +36,7 @@
   </Folder>
   <Folder Name="/Examples/">
     <Project Path="Examples/SharpCoreDB.GraphRAG.AIAssistant/SharpCoreDB.GraphRAG.AIAssistant.csproj" />
+    <Project Path="Examples/SharpCoreDB.EFCoreCrudDemo/SharpCoreDB.EFCoreCrudDemo.csproj" />
   </Folder>
   <Folder Name="/Examples/CQRS/">
     <Project Path="Examples/CQRS/OrderManagement.CqrsDemo/OrderManagement.CqrsDemo.csproj" />
@@ -48,7 +49,12 @@
     <Project Path="Examples/EventSourcing/OrderManagement.Tests/OrderManagement.Tests.csproj" />
     <Project Path="Examples/EventSourcing/OrderManagement/OrderManagement.csproj" />
   </Folder>
-  <Folder Name="/Examples/Web/" />
+  <Folder Name="/Examples/FluentMigrator/">
+    <Project Path="Examples/FluentMigrator/SharpCoreDB.FluentMigratorDemo/SharpCoreDB.FluentMigratorDemo.csproj" />
+  </Folder>
+  <Folder Name="/Examples/Web/">
+    <Project Path="Examples/Web/SharpCoreDB.CrudApp/SharpCoreDB.CrudApp.csproj" />
+  </Folder>
   <Folder Name="/installers/" />
   <Folder Name="/installers/linux/">
     <File Path="installers/linux/install.sh" />

@@ -113,7 +113,7 @@ downgrade in either is a security regression even when every functional test sta
   executable, for example
   `tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest 'FullyQualifiedName~MyTestClass'`,
   after `dotnet build tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj -c Release -f net11.0`.
-- CI restores and builds `SharpCoreDB.CI.slnf` with `--configfile NuGet.Config /p:UseLocalProjectReferences=true`.
+- CI restores and builds `SharpCoreDB.CI.slnf` with `--configfile NuGet.Config /p:UseSharpCoreDBPackage=false`.
   That solution filter is the build contract, not the `.sln`.
 - Coverage MUST stay above the 18 % project floor, and at least 50 % of new lines in a pull request
   MUST be covered.
