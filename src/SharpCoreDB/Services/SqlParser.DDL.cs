@@ -27,6 +27,13 @@ public partial class SqlParser
     private const string IndexKeyword = "INDEX";
 
     /// <summary>
+    /// The shape error <c>CREATE VECTOR INDEX</c> raises when the statement cannot be read as
+    /// <c>CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [USING …]</c>.
+    /// </summary>
+    private const string CreateVectorIndexShape =
+        "CREATE VECTOR INDEX requires: CREATE VECTOR INDEX name ON table(column) [USING FLAT|HNSW|DISKANN]";
+
+    /// <summary>
     /// Executes CREATE TABLE statement with optional IF NOT EXISTS and STORAGE clause.
     /// Syntax: CREATE TABLE [IF NOT EXISTS] name (columns...) [STORAGE = COLUMNAR|PAGE_BASED]
     /// Default storage mode is determined by DatabaseConfig.StorageEngineType if present,
@@ -2119,27 +2126,58 @@ public partial class SqlParser
     }
 
     /// <summary>
+    /// Whether <paramref name="table"/> already declares an index under <paramref name="indexName"/> — the test
+    /// <c>CREATE VECTOR INDEX IF NOT EXISTS</c> makes (issue #1056 finding 3).
+    /// </summary>
+    /// <param name="table">The table the statement names.</param>
+    /// <param name="indexName">The index name, unquoted.</param>
+    /// <returns><see langword="true"/> when a declaration with that name exists.</returns>
+    /// <remarks>
+    /// The declared definitions — not <see cref="ITable.HasIndex"/>, which also answers true for a column name and for
+    /// the engine's automatic per-column indexes: <c>IF NOT EXISTS</c> asks about the index name the statement writes.
+    /// </remarks>
+    private static bool HasDeclaredIndexName(ITable table, string indexName) =>
+        table.RegisteredIndexDefinitions.Any(existing =>
+            existing.Name is { } declared && declared.Equals(indexName, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
     /// Executes CREATE VECTOR INDEX statement.
-    /// Syntax: CREATE VECTOR INDEX idx_name ON table(column) USING FLAT|HNSW[(M=16, ef_construction=200)]
+    /// Syntax: CREATE VECTOR INDEX [IF NOT EXISTS] idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
     /// Stores the index definition in table metadata for the VectorSearch extension module to consume.
     /// </summary>
+    /// <remarks>
+    /// <c>IF NOT EXISTS</c> is the idempotent form the other <c>CREATE</c> statements already accept (issue #1056
+    /// finding 3): schema bootstrap that runs on every start needs it, and the alternative used to be the shape error
+    /// about where a column list goes. A vector index whose name the table already declares is then a no-op; one that
+    /// is missing is created. Without the clause the statement keeps its old behaviour — it registers (replacing a
+    /// same-named definition) and builds.
+    /// </remarks>
     private void ExecuteCreateVectorIndex(string sql, string[] parts, IWAL? wal)
     {
         if (this.isReadOnly)
             throw new ReadOnlyDatabaseException("Cannot create vector index in readonly mode");
 
-        // Expected: CREATE VECTOR INDEX idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
+        // Expected: CREATE VECTOR INDEX [IF NOT EXISTS] idx_name ON table(column) [USING FLAT|HNSW|DISKANN[(params)]]
         // Identifiers are read from the statement text and unquoted, like CREATE INDEX (issue #778).
         var text = sql.AsSpan();
         if (!SqlIdentifierScanner.TrySkipKeyword(text, 0, SqlConstants.CREATE, out int cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "VECTOR", out cursor)
-            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, IndexKeyword, out cursor)
-            || !TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
+            || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, IndexKeyword, out cursor))
+        {
+            throw new InvalidOperationException(CreateVectorIndexShape);
+        }
+
+        var ifNotExists = TrySkipKeywordSequence(text, cursor, ["IF", "NOT", ExistsKeyword], out int afterIfNotExists);
+        if (ifNotExists)
+        {
+            cursor = afterIfNotExists;
+        }
+
+        if (!TryReadDdlIdentifier(text, cursor, out var indexName, out cursor)
             || !SqlIdentifierScanner.TrySkipKeyword(text, cursor, "ON", out cursor)
             || !TryReadDdlIdentifier(text, cursor, out var tableName, out cursor))
         {
-            throw new InvalidOperationException(
-                "CREATE VECTOR INDEX requires: CREATE VECTOR INDEX name ON table(column) [USING FLAT|HNSW|DISKANN]");
+            throw new InvalidOperationException(CreateVectorIndexShape);
         }
 
         // table(column): the column identifier in parentheses, unquoted (a quoted one may contain spaces).
@@ -2165,6 +2203,13 @@ public partial class SqlParser
 
         // The USING clause names the index kind and, for DISKANN, the graph's knobs (issue #960).
         var (indexType, parameters) = ReadVectorIndexKind(text, closeParen + 1);
+
+        // IF NOT EXISTS and the index is already declared: nothing to register or build, and no error (issue #1056
+        // finding 3). The USING clause was still read first, so a typo in `USING DISKANN(…)` stays loud on a re-run.
+        if (ifNotExists && HasDeclaredIndexName(table, indexName))
+        {
+            return;
+        }
 
         // The vector definition is the persisted record; the definition also mirrors the three vector_index:* keys the
         // extension module consumes, so a reopened database reports the same index it declared.

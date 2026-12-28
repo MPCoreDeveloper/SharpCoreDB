@@ -187,16 +187,28 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// the optimizer. <see cref="Database"/> resolves the registered optimizer from its service
     /// provider and attaches it here (see <c>Database.GetSharedSqlParser</c>).
     /// </para>
+    /// <para>
+    /// Public since issue #1056 finding 3, together with <see cref="SetVectorQueryOptimizer"/>: the
+    /// registration path used to be internal, so a host with several databases could reach only the
+    /// process-wide optimizer the DI container holds. <see cref="Interfaces.IDatabase.SetVectorQueryOptimizer"/>
+    /// is the hook for an open database; this property tells a host which optimizer a parser it built itself carries.
+    /// </para>
     /// </summary>
-    internal IVectorQueryOptimizer? VectorQueryOptimizer { get; private set; }
+    public IVectorQueryOptimizer? VectorQueryOptimizer { get; private set; }
 
     /// <summary>
     /// Attaches the optional vector query optimizer for this parser instance.
-    /// Called by <see cref="Database"/> once, when the shared parser is created, with the
-    /// <see cref="IVectorQueryOptimizer"/> registered by <c>AddVectorSupport()</c> (if any).
+    /// Called by <see cref="Database"/> when the shared parser is created, with the
+    /// <see cref="IVectorQueryOptimizer"/> registered by <c>AddVectorSupport()</c> (if any) or the one the host
+    /// installed with <see cref="Interfaces.IDatabase.SetVectorQueryOptimizer"/>.
     /// </summary>
     /// <param name="optimizer">The optimizer to use, or <see langword="null"/> for none.</param>
-    internal void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
+    /// <remarks>
+    /// Public since issue #1056 finding 3: a host that builds its own parser (or wraps the engine) could not attach an
+    /// optimizer before, because the setter was internal. Prefer
+    /// <see cref="Interfaces.IDatabase.SetVectorQueryOptimizer"/> when the database owns the parser.
+    /// </remarks>
+    public void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
         => this.VectorQueryOptimizer = optimizer;
 
     /// <summary>

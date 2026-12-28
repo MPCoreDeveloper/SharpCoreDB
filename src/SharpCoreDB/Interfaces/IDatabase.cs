@@ -447,4 +447,26 @@ public interface IDatabase : IAsyncDisposable
     /// <exception cref="NotSupportedException">Thrown for non-columnar tables (page-based) and
     /// single-file tables, which do not support the fixed-width record layout.</exception>
     int MigrateTableToFixedWidth(string tableName);
+
+    /// <summary>
+    /// Installs the vector query optimizer this database's SQL planner uses, replacing the one the service provider
+    /// resolved (<c>AddVectorSupport()</c>) — issue #1056 finding 3.
+    /// <para>
+    /// A host that opens several databases in one process installs one optimizer per database here (each the scoped
+    /// result of <see cref="IVectorQueryOptimizer.CreateScoped"/>): the optimizer registered in DI is a process-wide
+    /// singleton, so two databases that both declare
+    /// an index on <c>docs.embedding</c> shared one registry entry until each handle carried its own scoped optimizer.
+    /// </para>
+    /// </summary>
+    /// <param name="optimizer">
+    /// The optimizer for this database (typically a scoped one), or <see langword="null"/> to leave this database
+    /// without vector acceleration — every vector query then scans.
+    /// </param>
+    /// <remarks>
+    /// Additive and default-implemented, so an <see cref="IDatabase"/> implementation that predates it keeps compiling
+    /// and simply ignores the request.
+    /// </remarks>
+    void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
+    {
+    }
 }

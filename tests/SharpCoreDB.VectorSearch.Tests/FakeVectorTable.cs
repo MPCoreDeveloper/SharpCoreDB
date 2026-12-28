@@ -63,6 +63,17 @@ internal sealed class FakeVectorTable : ITable
     public List<CollationType> ColumnCollations { get; } = [CollationType.Binary, CollationType.Binary];
     public List<string?> ColumnLocaleNames { get; } = [null, null];
 
+    /// <summary>
+    /// Gets or sets the declared SQL type text per column, as a table's <c>CREATE TABLE</c> records it
+    /// (<c>VECTOR(3)</c>). A column that is not listed answers <see langword="null"/>, like a table that keeps no
+    /// declaration (issue #1056).
+    /// </summary>
+    internal Dictionary<string, string>? DeclaredColumnTypes { get; set; }
+
+    /// <inheritdoc />
+    public string? GetDeclaredColumnType(string columnName) =>
+        DeclaredColumnTypes is { } declared && declared.TryGetValue(columnName, out var type) ? type : null;
+
     /// <summary>Gets how many table reads (any <c>Select</c> form) the code under test issued.</summary>
     internal int TableReads { get; private set; }
 

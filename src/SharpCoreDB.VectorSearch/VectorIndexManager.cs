@@ -17,6 +17,13 @@ using SharpCoreDB.VectorSearch.Storage;
 /// </summary>
 public sealed class VectorIndexManager : IDisposable
 {
+    /// <summary>
+    /// The dimensionality a build falls back to when neither the data nor the column declaration names one
+    /// (<c>VECTOR</c> with no size argument, or a table that keeps no CREATE text): the OpenAI embedding size.
+    /// Issue #1056 finding 2 — this used to be the answer for a declared <c>VECTOR(n)</c> column that was still empty.
+    /// </summary>
+    internal const int DefaultDimensions = 1536;
+
     private readonly ConcurrentDictionary<string, IVectorIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ArtifactManifest> _manifests = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _buildLock = new();
@@ -223,7 +230,7 @@ public sealed class VectorIndexManager : IDisposable
         // Read all rows to determine dimensions and populate the index. The hidden storage columns come along so each
         // row's key can be recorded beside its id (issue #962).
         var rows = table.SelectIncludingRowId(null, null, true, false);
-        int dimensions = DetectDimensions(rows, columnName);
+        int dimensions = DetectDimensions(table, rows, columnName);
 
         var index = CreateIndex(indexType, dimensions, config, diskAnn);
         Populate(index, rows, columnName, dimensions);
@@ -481,10 +488,21 @@ public sealed class VectorIndexManager : IDisposable
     }
 
     /// <summary>
-    /// Detects vector dimensions from the first non-null vector in the result set.
-    /// Falls back to 1536 (OpenAI embedding size) if no vectors are found.
+    /// Detects vector dimensions from the first non-null vector in the result set, and — when the column holds no
+    /// vector yet — from the dimension the column was declared with (issue #1056 finding 2).
     /// </summary>
-    private static int DetectDimensions(List<Dictionary<string, object>> rows, string columnName)
+    /// <param name="table">The table the index is built for, asked for the column's declared type.</param>
+    /// <param name="rows">The rows the build read, in table order.</param>
+    /// <param name="columnName">The VECTOR column.</param>
+    /// <returns>The dimensionality the index is built for.</returns>
+    /// <remarks>
+    /// A build over an empty column used to land on <see cref="DefaultDimensions"/> (1536, the OpenAI embedding size)
+    /// even for a column declared <c>VECTOR(3)</c> — the DDL knows the dimension, so the index is now built for the
+    /// declared <c>n</c> and the 1536 guess is left for a column declared without one (<c>VECTOR</c>). The error the
+    /// guess produced arrived much later, as
+    /// <c>Query vector has 3 dimensions, index requires 1536</c> on the first query.
+    /// </remarks>
+    private static int DetectDimensions(ITable table, List<Dictionary<string, object>> rows, string columnName)
     {
         foreach (var row in rows)
         {
@@ -494,7 +512,35 @@ public sealed class VectorIndexManager : IDisposable
             }
         }
 
-        return 1536;
+        int declared = DeclaredDimensions(table, columnName);
+        return declared > 0 ? declared : DefaultDimensions;
+    }
+
+    /// <summary>
+    /// Reads the dimension a column was declared with (<c>VECTOR(3)</c> → 3); 0 when the declaration names none
+    /// (<c>VECTOR</c>) or the table keeps no declaration for the column.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="columnName">The column name.</param>
+    /// <returns>The declared dimension, or 0.</returns>
+    private static int DeclaredDimensions(ITable table, string columnName)
+    {
+        if (table.GetDeclaredColumnType(columnName) is not { } declared ||
+            !declared.TrimStart().StartsWith("VECTOR", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        try
+        {
+            // The one reader of a VECTOR(n) declaration, so the build and the type provider cannot disagree.
+            return VectorTypeProvider.ParseDimensions(declared);
+        }
+        catch (ArgumentException)
+        {
+            // A size argument that is not a positive number names no dimension this build can use.
+            return 0;
+        }
     }
 
     /// <summary>

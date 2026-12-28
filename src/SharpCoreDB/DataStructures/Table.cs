@@ -136,6 +136,9 @@ public partial class Table : ITable, IDisposable
     /// <inheritdoc />
     public string? CreateSql { get; set; }
 
+    /// <inheritdoc />
+    public string? GetDeclaredColumnType(string columnName) => SqlPragma.DeclaredTypeOrNull(this, columnName);
+
     /// <summary>
     /// Gets or sets the CHECK constraint expressions for columns.
     /// </summary>

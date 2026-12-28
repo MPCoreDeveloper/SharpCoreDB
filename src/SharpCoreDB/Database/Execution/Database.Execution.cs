@@ -81,12 +81,13 @@ public partial class Database
             parser.SetGraphRagProvider(_cachedGraphRagProvider);
         }
 
-        _cachedVectorQueryOptimizer ??=
-            _serviceProvider.GetService(typeof(IVectorQueryOptimizer)) as IVectorQueryOptimizer;
-
-        if (_cachedVectorQueryOptimizer is not null)
+        // The optimizer this database's planner uses: the one the host installed (IDatabase.SetVectorQueryOptimizer) or
+        // the registered singleton scoped to this database (issue #1056 finding 3). Resolving it through the same
+        // property the artifact pass reads keeps the parser and the persisted graphs on one optimizer — the unscoped
+        // singleton used to be attached here, so two databases opened in one process shared an index registry.
+        if (this.VectorOptimizer is { } vectorOptimizer)
         {
-            parser.SetVectorQueryOptimizer(_cachedVectorQueryOptimizer);
+            parser.SetVectorQueryOptimizer(vectorOptimizer);
         }
 
         // The parser builds an index; this database persists it, so it needs to hear about the build to know which rows the

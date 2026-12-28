@@ -243,10 +243,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private readonly Services.UserService _userService;
 
     /// <summary>
-    /// The vector-search optimizer, scoped to this database — single-file storage had none attached at all, so a vector query
-    /// there always scanned. Resolved by the factory, which is the only place a service provider exists.
+    /// The vector-search optimizer, scoped to this database — single-file storage had none attached at all, so a vector
+    /// query there always scanned. Resolved by the factory, which is the only place a service provider exists, or
+    /// installed by the host through <see cref="SetVectorQueryOptimizer"/> (issue #1056 finding 3).
     /// </summary>
-    private readonly IVectorQueryOptimizer? _vectorOptimizer;
+    private IVectorQueryOptimizer? _vectorOptimizer;
 
     /// <summary>
     /// The fingerprint of the vectors each live index was <b>built</b> from, keyed by artifact block name — see
@@ -368,6 +369,28 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public string DbPath => _dbPath;
     public DatabaseOptions Options => _options;
     public IStorageProvider StorageProvider => _storageProvider;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #1056 finding 3: a host running several single-file databases gives each one its own scoped optimizer here
+    /// instead of sharing the process-wide one the DI container holds. A parser this handle has not created yet picks
+    /// the optimizer up when <see cref="GetSqlParser"/> builds it.
+    /// </remarks>
+    public void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
+    {
+        _vectorOptimizer = optimizer;
+        if (_sqlParser is null)
+        {
+            return;
+        }
+
+        _sqlParser.SetVectorQueryOptimizer(optimizer);
+        if (optimizer is not null)
+        {
+            // The parser builds an index; this database persists it, so it records which rows the build consumed.
+            _sqlParser.VectorIndexBuiltCallback = this.OnVectorIndexBuilt;
+        }
+    }
 
     private long _lastInsertRowId;
     

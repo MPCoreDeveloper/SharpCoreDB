@@ -318,15 +318,30 @@ internal static class SqlPragma
     /// <returns>The declared type, or the engine's type name when the table keeps no CREATE text.</returns>
     internal static string DeclaredType(ITable table, string columnName)
     {
-        if (SqliteSchemaText.ParseTable(table.CreateSql)?.Columns
-                .Find(c => c.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase)) is { } column)
+        if (DeclaredTypeOrNull(table, columnName) is { } declared)
         {
-            return column.Type;
+            return declared;
         }
 
         int ordinal = table.Columns.FindIndex(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase));
         return ordinal >= 0 && ordinal < table.ColumnTypes.Count ? SqlTypeName(table.ColumnTypes[ordinal]) : string.Empty;
     }
+
+    /// <summary>
+    /// The column's declared type text exactly as the table's stored <c>CREATE TABLE</c> wrote it — its size argument
+    /// included (<c>VECTOR(3)</c>, <c>VARCHAR(20)</c>) — or <see langword="null"/> when the table keeps no declaration
+    /// for that column.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="columnName">The column name.</param>
+    /// <returns>The declared type text, or <see langword="null"/>.</returns>
+    /// <remarks>
+    /// One reader for both storage layouts and for <see cref="ITable.GetDeclaredColumnType"/> (issue #1056): the
+    /// declaration is the only place a <c>VECTOR(n)</c> column's dimension survives while the column is still empty.
+    /// </remarks>
+    internal static string? DeclaredTypeOrNull(ITable table, string columnName) =>
+        SqliteSchemaText.ParseTable(table.CreateSql)?.Columns
+            .Find(c => c.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase))?.Type;
 
     private static IEnumerable<(AutoIndexOrigin Origin, List<string> Columns)> AutoIndexKeys(ITable table)
     {

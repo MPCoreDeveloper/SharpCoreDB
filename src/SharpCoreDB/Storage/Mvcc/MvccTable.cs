@@ -115,6 +115,9 @@ internal sealed class MvccTable : ITable
     public string? CreateSql { get; set; }
 
     /// <inheritdoc />
+    public string? GetDeclaredColumnType(string columnName) => SqlPragma.DeclaredTypeOrNull(this, columnName);
+
+    /// <inheritdoc />
     public int PrimaryKeyIndex { get; private set; }
 
     /// <inheritdoc />

@@ -68,6 +68,15 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
         };
 
         // Execute index search — returns pre-sorted top-k by distance
+        if (index.Count == 0)
+        {
+            // An index that knows no vector cannot answer a top-k (issue #1056 finding 2): `CREATE VECTOR INDEX` on a
+            // still-empty VECTOR(n) column followed by the INSERTs leaves a graph that has seen none of the rows, and
+            // searching it would answer with nothing instead of the k nearest — fewer rows than the query asked for,
+            // silently. The caller scans instead, exactly as for a hit that no longer resolves (issue #962).
+            return null;
+        }
+
         var searchResults = index.Search(query, limit);
 
         // Resolve the k hits by row key (issue #962): an id is the row's position when the index was built, and the key
