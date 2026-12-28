@@ -186,11 +186,15 @@ internal static class TsqlJsonFunctions
         return JsonSqlFunctions.Unwrap(JsonSqlFunctions.EvaluateWriter("JSON_SET", [arguments[0], writePath, arguments[2]]));
     }
 
-    /// <summary>The one element a path selects in lax mode: the first match, or null when it selects nothing.</summary>
+    /// <summary>
+    /// The one element a path selects in lax mode: the first match, or null when it selects nothing. Also the lookup
+    /// <c>OPENJSON</c>'s <c>WITH</c> columns and path argument use (issue #1029).
+    /// </summary>
     /// <param name="root">The document root.</param>
     /// <param name="path">The path text (a leading <c>lax</c> word is accepted and ignored).</param>
     /// <returns>The element, or null.</returns>
-    private static JsonElement? SelectLax(JsonElement root, string path)
+    /// <exception cref="InvalidOperationException">SQL Server's message for a path it cannot read.</exception>
+    internal static JsonElement? SelectLax(JsonElement root, string path)
     {
         var trimmed = path.Trim();
         if (trimmed.StartsWith("lax", StringComparison.OrdinalIgnoreCase))
@@ -198,7 +202,18 @@ internal static class TsqlJsonFunctions
             trimmed = trimmed[3..].Trim();
         }
 
-        var matches = JsonSqlFunctions.Select(root, trimmed);
+        List<JsonSqlFunctions.JsonSelection> matches;
+        try
+        {
+            matches = JsonSqlFunctions.Select(root, trimmed);
+        }
+        catch (InvalidOperationException)
+        {
+            // The tier-1 path parser carries SQLite's wording; the T-SQL profile answers SQL Server's (issue #1029).
+            throw new InvalidOperationException(
+                $"JSON path is not properly formatted. Path '{path}' is not a JSON path.");
+        }
+
         return matches.Count == 0 ? null : matches[0].Element;
     }
 

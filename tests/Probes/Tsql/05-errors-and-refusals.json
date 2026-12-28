@@ -101,5 +101,17 @@
     "setup": [],
     "query": "SELECT JSON_MODIFY('{', '$.a', 1)",
     "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "openjson-malformed",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{')",
+    "error": "JSON text is not properly formatted"
+  },
+  {
+    "name": "openjson-scalar-root",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('5')",
+    "error": "JSON text is not properly formatted"
   }
 ]

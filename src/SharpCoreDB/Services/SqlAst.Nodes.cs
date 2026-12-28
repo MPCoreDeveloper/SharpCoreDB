@@ -288,8 +288,53 @@ public class FromNode : SqlNode
     /// </summary>
     public List<ExpressionNode> JsonTableArguments { get; } = [];
 
+    /// <summary>
+    /// Gets the columns of a T-SQL <c>OPENJSON( … ) WITH ( … )</c> clause (issue #1029), in the order they were
+    /// declared. Empty for the default <c>key</c>, <c>value</c>, <c>type</c> schema and for the SQLite table-valued
+    /// JSON functions, which declare their columns themselves.
+    /// </summary>
+    public List<OpenJsonColumnNode> OpenJsonColumns { get; } = [];
+
+    /// <summary>
+    /// Gets the columns this source declares when it is a table-valued JSON source — the <c>WITH</c> list of
+    /// <c>OPENJSON</c> when it has one, SQLite's eight columns for <c>json_each</c>/<c>json_tree</c>, and SQL Server's
+    /// <c>key</c>, <c>value</c>, <c>type</c> for a bare <c>OPENJSON</c> (issue #1029) — or an empty list for any other
+    /// source, whose columns are its table's.
+    /// </summary>
+    public IReadOnlyList<string> JsonTableColumnNames =>
+        JsonTableFunction is null ? []
+        : OpenJsonColumns.Count > 0 ? [.. OpenJsonColumns.Select(static column => column.Name)]
+        : JsonTableFunctions.IsTableFunction(JsonTableFunction) ? JsonTableFunctions.Columns
+        : TsqlOpenJson.DefaultColumns;
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFrom(this);
+}
+
+/// <summary>
+/// One column of a T-SQL <c>OPENJSON( … ) WITH ( col type [ '$.path' ] [ AS JSON ], … )</c> clause (issue #1029): the
+/// name it projects, the SQL Server type it converts the JSON value to, the path it reads (relative to the row's own
+/// value) and whether the fragment is answered as JSON text.
+/// </summary>
+public sealed class OpenJsonColumnNode
+{
+    /// <summary>Gets or sets the column name.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the declared SQL Server type as written, including its arguments (<c>nvarchar(50)</c>,
+    /// <c>decimal(10, 2)</c>).
+    /// </summary>
+    public string TypeName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the path the column reads, or <see langword="null"/> when the clause gave none and the column name
+    /// is the path (<c>$."name"</c>).
+    /// </summary>
+    public string? Path { get; set; }
+
+    /// <summary>Gets or sets whether the column was declared <c>AS JSON</c> (the fragment as JSON text).</summary>
+    public bool AsJson { get; set; }
 }
 
 /// <summary>

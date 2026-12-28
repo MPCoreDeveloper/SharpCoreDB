@@ -1779,11 +1779,12 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// SQLite's table-valued JSON functions in a FROM clause (issue #956): <c>json_each(…)</c> and <c>json_tree(…)</c>
-    /// after FROM, JOIN or a comma. The AST executor reads them; the legacy token paths know only tables.
+    /// Table-valued JSON functions in a FROM clause: SQLite's <c>json_each(…)</c> and <c>json_tree(…)</c> (issue #956)
+    /// and SQL Server's <c>OPENJSON(…)</c> (issue #1029), after FROM, JOIN or a comma. The AST executor reads them; the
+    /// legacy token paths know only tables.
     /// </summary>
     private static readonly Regex JsonTableSourcePattern = new(
-        @"(?:\bFROM\b|\bJOIN\b|,)\s*(?:json_each|json_tree)\s*\(",
+        @"(?:\bFROM\b|\bJOIN\b|,)\s*(?:json_each|json_tree|openjson)\s*\(",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
@@ -6456,11 +6457,12 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         var alias = string.IsNullOrWhiteSpace(source.Alias) ? source.TableName : source.Alias;
         if (source.JsonTableFunction is not null)
         {
-            // Issue #956: a table-valued JSON function exposes the eight JSON columns, and nothing else.
+            // Issue #956: a table-valued JSON function exposes its own columns, and nothing else — SQLite's eight for
+            // json_each/json_tree, and SQL Server's key/value/type or WITH list for OPENJSON (issue #1029).
             sources.Add(new KnownSource(
                 alias,
                 source.TableName,
-                new HashSet<string>(JsonTableFunctions.Columns, StringComparer.OrdinalIgnoreCase)));
+                new HashSet<string>(source.JsonTableColumnNames, StringComparer.OrdinalIgnoreCase)));
             return;
         }
 
@@ -7131,8 +7133,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (source.JsonTableFunction is not null)
         {
-            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is.
-            return JsonTableFunctions.Columns;
+            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is; OPENJSON
+            // declares key/value/type or the columns its WITH clause names (issue #1029).
+            return source.JsonTableColumnNames;
         }
 
         if (source.ValuesSubquery is { } values)
@@ -7490,13 +7493,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         }
         else if (from.JsonTableFunction is not null)
         {
-            // Issue #956: json_each/json_tree as the query's source. The rows are read from the document the arguments
-            // evaluate to, in the enclosing row's scope, so a correlated subquery reads the outer row's column.
+            // Issue #956: json_each/json_tree as the query's source; issue #1029 adds SQL Server's OPENJSON. The rows are
+            // read from the document the arguments evaluate to, in the enclosing row's scope, so a correlated subquery
+            // reads the outer row's column.
             var alias = JsonTableSourceAlias(from);
             result = QualifyDerivedRows(JsonTableRows(from, outerRow), alias);
             leftAliasForTemplate = alias;
             leftNameForTemplate = from.TableName;
-            leftDeclaredColumns = JsonTableFunctions.Columns;
+            leftDeclaredColumns = from.JsonTableColumnNames;
         }
         else if (_commonTables.TryGetValue(from.TableName, out var commonTable))
         {
@@ -7574,7 +7578,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 // SQLite evaluates a table-valued function's arguments per row: json_each(t.tags) reads the tags of the
                 // row it is joined to.
                 result = ExecuteJsonTableJoin(result, join, outerRow);
-                joinedSources?.Add((JsonTableSourceAlias(join.Table), JsonTableFunctions.Columns));
+                joinedSources?.Add((JsonTableSourceAlias(join.Table), join.Table.JsonTableColumnNames));
                 continue;
             }
 
@@ -7637,13 +7641,17 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         string Alias);
 
     /// <summary>
-    /// A table-valued JSON function source's rows, for one row context (issue #956): the document the arguments
-    /// evaluate to, read by <see cref="JsonTableFunctions.Rows"/>.
+    /// A table-valued JSON function source's rows, for one row context: SQLite's <c>json_each</c>/<c>json_tree</c>
+    /// (issue #956), read by <see cref="JsonTableFunctions.Rows"/>, and SQL Server's <c>OPENJSON</c> (issue #1029),
+    /// read by <see cref="TsqlOpenJson.Rows"/> from the document the arguments evaluate to.
     /// </summary>
-    /// <param name="source">The source, carrying the function name and its argument expressions.</param>
+    /// <param name="source">The source, carrying the function name, its argument expressions and its columns.</param>
     /// <param name="context">The row the arguments are evaluated in: the enclosing row of a correlated subquery, or the
     /// left row of a join.</param>
-    /// <returns>The rows, each with the function's eight columns.</returns>
+    /// <returns>The rows, each with the source's columns.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <c>OPENJSON</c> outside the T-SQL profile is an unknown function, as it is in SQLite and PostgreSQL.
+    /// </exception>
     private List<Dictionary<string, object>> JsonTableRows(FromNode source, Dictionary<string, object>? context)
     {
         var arguments = source.JsonTableArguments;
@@ -7653,10 +7661,18 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
                 $"wrong number of arguments to function {source.JsonTableFunction}()");
         }
 
+        if (TsqlOpenJson.IsTableFunction(source.JsonTableFunction) && !SqlScalarExpression.IsTSqlProfileActive)
+        {
+            // Issue #1029: only the T-SQL profile routes OPENJSON; Native and PostgreSQL have no such function.
+            throw SqlFunctionNames.NoSuchFunction(source.JsonTableFunction!);
+        }
+
         var row = context ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         object? document = EvaluateExpression(arguments[0], row);
         object? path = arguments.Count > 1 ? EvaluateExpression(arguments[1], row) : null;
-        return JsonTableFunctions.Rows(source.JsonTableFunction!, document, path);
+        return TsqlOpenJson.IsTableFunction(source.JsonTableFunction)
+            ? TsqlOpenJson.Rows(document, path, source.OpenJsonColumns)
+            : JsonTableFunctions.Rows(source.JsonTableFunction!, document, path);
     }
 
     /// <summary>
@@ -7699,7 +7715,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
             if (!matched && join.Type is JoinNode.JoinType.Left)
             {
-                var template = BuildNullTemplateFor([], alias, alias, [.. JsonTableFunctions.Columns]);
+                var template = BuildNullTemplateFor([], alias, alias, [.. join.Table.JsonTableColumnNames]);
                 output.Add(MergeRows(
                     leftRow,
                     template.ToDictionary(static kv => kv.Key, static _ => (object)DBNull.Value)));
@@ -7881,9 +7897,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         if (source.JsonTableFunction is not null)
         {
-            // Issue #956: a LATERAL json_each/json_tree source is read for each left row, as its arguments are.
+            // Issue #956: a LATERAL json_each/json_tree source is read for each left row, as its arguments are; issue
+            // #1029 routes OPENJSON the same way.
             var alias = JsonTableSourceAlias(source);
-            return (QualifyDerivedRows(JsonTableRows(source, context), alias), JsonTableFunctions.Columns);
+            return (QualifyDerivedRows(JsonTableRows(source, context), alias), source.JsonTableColumnNames);
         }
 
         if (source.Subquery is not null)
@@ -9632,8 +9649,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         if (from.JsonTableFunction is not null)
         {
-            // Issue #956: json_each and json_tree declare the same eight columns.
-            return JsonTableFunctions.Columns;
+            // Issue #956: json_each and json_tree declare the same eight columns; OPENJSON declares the columns its
+            // WITH clause names (issue #1029).
+            return from.JsonTableColumnNames;
         }
 
         if (from.ValuesSubquery is { } values)
