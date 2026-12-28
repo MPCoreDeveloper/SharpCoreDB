@@ -123,6 +123,14 @@ Identical in both modes (measured row-for-row):
 | `SELECT … FROM information_schema.columns` | ✅ | ✅ | Includes a view's derived columns (issue #570) |
 | `SELECT … FROM sqlite_master …` | ✅ | ✅ | Lists tables and views with `type`, `name`, `tbl_name`, `rootpage`, `sql` (gap 4, fixed) |
 | `sqlite_schema` alias | ✅ | ✅ | Alias of `sqlite_master` (gap 4, fixed) |
+| `SELECT … FROM information_schema.indexes` | ✅ | ✅ | One row per indexed column; the key's own index is named `<table>_pkey` on both layouts (issue #1061), so no two tables' keys share an `index_name` |
+
+### API surface (issue #1061)
+
+| API | Single-File | Directory | Notes |
+|---|---|---|---|
+| `ExecuteQueryStruct(sql, params)` | ✅ | ✅ | Same rows, columns and `LIMIT`/`OFFSET` as directory storage; the single-file layout materialises one `StructRow` per row instead of walking record pages, so the zero-allocation promise belongs to directory storage |
+| `ExecuteBatchPrepared(template, parameterSets)` | ✅ | ✅ | Same canonical `UPDATE`/`DELETE` templates, the same `ArgumentException`s, one transaction per batch; single-file storage runs each parameter set through the parameterised statement path |
 
 ### Verified gaps (measured 2026-12-06)
 

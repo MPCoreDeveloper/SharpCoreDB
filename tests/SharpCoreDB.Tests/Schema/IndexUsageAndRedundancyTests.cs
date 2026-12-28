@@ -164,14 +164,16 @@ public sealed class IndexUsageAndRedundancyTests : IDisposable
 
         Assert.Equal("ix_plain", Convert.ToString(advice["index_name"]));
         Assert.Equal("id", Convert.ToString(advice["index_columns"]));
-        Assert.Equal("id", Convert.ToString(advice["redundant_with"]));
+
+        // Issue #1061: the key's own index is named <table>_pkey, which is the name the advice reports.
+        Assert.Equal("notes_pkey", Convert.ToString(advice["redundant_with"]));
         Assert.Equal("PRIMARY KEY", Convert.ToString(advice["reason"]));
 
         var catalogue = db.ExecuteQuery(
             "SELECT index_name, is_primary FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'ix_plain'");
         Assert.Equal("NO", Convert.ToString(Assert.Single(catalogue)["is_primary"]));
         var key = Assert.Single(db.ExecuteQuery(
-            "SELECT is_primary FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'id'"));
+            "SELECT is_primary FROM information_schema.indexes WHERE table_name = 'notes' AND index_name = 'notes_pkey'"));
         Assert.Equal("YES", Convert.ToString(key["is_primary"]));
     }
 

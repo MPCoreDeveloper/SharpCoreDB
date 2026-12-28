@@ -99,7 +99,10 @@ public static class IndexCatalog
         return indexes;
     }
 
-    /// <summary>Reports the primary key's index rows: the composite key's one index, or the single key column's.</summary>
+    /// <summary>
+    /// Reports the primary key's own index rows: one index over every key column, under the name the key's index has
+    /// (issue #1061).
+    /// </summary>
     /// <param name="snapshot">The rows collected so far.</param>
     /// <param name="table">The table.</param>
     /// <param name="columns">The table's columns.</param>
@@ -108,16 +111,19 @@ public static class IndexCatalog
         ITable table,
         List<string> columns)
     {
-        // The key is an index the engine always maintains and the schema always persists, so it is reported under the
-        // key column's name — a row a reopened handle can reproduce. A composite key is one index over every key column,
-        // named as PostgreSQL names a key's index (`<table>_pkey`): single-file storage keeps its last column
-        // as the storage key and directory storage the hidden row id, and neither is the key a client declared. The
-        // automatic per-column hash indexes are not reported: they are created at CREATE TABLE time, never restored, and
+        // The key is an index the engine always maintains and the schema always persists, so it is one catalogue index
+        // whatever its width. Issue #1061: it is named as PostgreSQL names a key's index (`<table>_pkey`) for a
+        // single-column key too. It used to be reported under the key column's name, so two tables whose key column is
+        // called `id` both listed an index named `id` — `SELECT index_name, index_type FROM
+        // information_schema.indexes` showed the key twice and a consumer keyed by `index_name` kept only one of them.
+        // A composite key is one index over every key column: single-file storage keeps its last column as the storage
+        // key and directory storage the hidden row id, and neither is the key a client declared. The automatic
+        // per-column hash indexes are not reported: they are created at CREATE TABLE time, never restored, and
         // reporting them made the same table describe itself differently on every open.
         var keyOrdinals = MetadataProjection.KeyOrdinals(table, out bool declared);
-        if (declared && keyOrdinals.Count > 1)
+        if (declared && keyOrdinals.Count > 0)
         {
-            var name = QualifiedName.Split(table.Name).LocalName + "_pkey";
+            var name = KeyIndexName(table);
             foreach (var ordinal in keyOrdinals)
             {
                 if (ordinal >= 0 && ordinal < columns.Count)
@@ -129,12 +135,23 @@ public static class IndexCatalog
             return;
         }
 
+        // No declared key: directory storage's hidden row id is the storage key, not an index a client declared, and it
+        // keeps the name of the column that is the key (the catalogue skips the hidden columns where it must).
         if (table.PrimaryKeyIndex >= 0 && table.PrimaryKeyIndex < columns.Count)
         {
             var keyColumn = columns[table.PrimaryKeyIndex];
             snapshot.Add((keyColumn, keyColumn, "BTREE", true, true));
         }
     }
+
+    /// <summary>
+    /// The name of a table's primary-key index (issue #1061): PostgreSQL's <c>&lt;table&gt;_pkey</c>, so the key's
+    /// index is named the same on every layout and no two tables' keys share a name.
+    /// </summary>
+    /// <param name="table">The table the key belongs to.</param>
+    /// <returns>The index name.</returns>
+    private static string KeyIndexName(ITable table) =>
+        QualifiedName.Split(table.Name).LocalName + "_pkey";
 
     /// <summary>Reports one row per column for every registered index definition.</summary>
     /// <param name="snapshot">The rows collected so far.</param>

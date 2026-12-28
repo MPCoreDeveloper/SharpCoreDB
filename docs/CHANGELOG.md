@@ -662,6 +662,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file surface inconsistencies (issue #1061).** Two things a `.scdb` application hit only at runtime.
+  First, `information_schema.indexes` reported a single-column primary key under the **key column's name**, so two
+  tables whose key column is called `id` both listed an index named `id` — `SELECT index_name, index_type FROM
+  information_schema.indexes` answered `id:BTREE | id:BTREE | idx_trips_v:HNSW`, a duplicate for any consumer keyed by
+  `index_name` (it was not single-file-only: both layouts answered the same, because the rows come from one reader,
+  `IndexCatalog`). The key's own index is now named as PostgreSQL names it — `<table>_pkey` — for a single-column key
+  as it already was for a composite one (`plain_pkey`, `trips_pkey`, `idx_trips_v`), on every surface that reads the
+  catalogue: `information_schema.indexes`, `information_schema.index_usage`, `information_schema.index_redundancy`,
+  `PRAGMA index_usage`, `sys.indexes` / `EXEC sp_helpindex`, gRPC `GetSchema`, the ADO.NET schema collection and
+  `GetIndexes` — which also makes `sys.indexes` agree with the `sys.key_constraints` name the T-SQL profile already
+  synthesized (`u_pkey`). The primary-key constraint's own name (`PRIMARY_KEY:<table>` / the declared `CONSTRAINT`
+  name) is unchanged, the PostgreSQL wire still names a key's index itself, and a table without a declared key still
+  reports its hidden storage key. Tests that pinned the old name were updated (`InformationSchemaTests`,
+  `IndexUsageAndRedundancyTests`, `IndexPersistenceTests`, `SchemaCollectionsTests`, `CorrelatedDerivedSourceTests`,
+  `TsqlIndexCatalogTests`). Second, `ExecuteQueryStruct` and `ExecuteBatchPrepared` threw `NotSupportedException` on
+  single-file storage — documented API tiers with no layout qualifier, so the failure showed up only at runtime.
+  Both are implemented for the single-file layout: `StructRowQueryEnumerable` now also carries materialised rows
+  (`SingleFileStructRows` reads them through the table's own `Select` filter, so the WHERE/`LIMIT`/`OFFSET` semantics
+  and the ORDER BY refusal are the directory layout's), and `ExecuteBatchPrepared` classifies the template through the
+  same `Database.ClassifyPreparedBatchTemplate` the directory layout reads (same acceptances, same
+  `ArgumentException`s), validates every parameter set before the first statement runs, and runs the batch in one
+  transaction (`BeginBatchUpdate`/`EndBatchUpdate`, or the caller's when one is open). Pinned by
+  `SingleFileSurfaceParityTests` (21 cases, both layouts: the issue's repro with a vector index, catalogue parity row
+  for row, `is_primary`, the composite key, the struct point lookup / literal WHERE / full scan / LIMIT / ORDER BY
+  refusal, the prepared UPDATE and DELETE batches, the non-parameter template and a missing parameter set refused
+  with nothing written). Suites run: core index/schema/metadata/struct/batch classes, **0 failures** (totals in the
+  pull request). Not covered: the single-file struct reader materialises one `StructRow` per row instead of walking
+  record pages, so the zero-allocation promise of the API belongs to directory storage.
 - **`ExecuteBatchSQL` on the single-file layout: `ON CONFLICT … DO UPDATE` is honoured and a mixed batch keeps its
   statement order (issue #1059, defects 1 and 2).** The single-file batch path had never received the fixes the
   directory layout got: `ParseInsertStatement` read the VALUES tuple to the LAST `)`, so

@@ -158,7 +158,9 @@ public sealed class IndexPersistenceTests : IDisposable
         var rows = Open(mode, path).ExecuteQuery("SELECT index_name, is_primary FROM information_schema.indexes WHERE table_name = 'notes'");
 
         var row = Assert.Single(rows);
-        Assert.Equal("id", Convert.ToString(row["index_name"]));
+
+        // Issue #1061: the key's own index is named <table>_pkey.
+        Assert.Equal("notes_pkey", Convert.ToString(row["index_name"]));
         Assert.Equal("YES", Convert.ToString(row["is_primary"]));
     }
 

@@ -104,7 +104,9 @@ public sealed class SchemaCollectionsTests : IDisposable
 
         var key = Assert.Single(indexes.Rows.Cast<DataRow>(), row => (bool)row["IS_PRIMARY_KEY"]);
         Assert.Equal("authors", (string)key["TABLE_NAME"]);
-        Assert.Equal("id", (string)key["INDEX_NAME"]);
+
+        // Issue #1061: the key's own index is named <table>_pkey, so two tables' keys cannot share a name.
+        Assert.Equal("authors_pkey", (string)key["INDEX_NAME"]);
         Assert.Equal("id", (string)key["COLUMN_NAME"]);
         Assert.Equal("BTREE", (string)key["INDEX_TYPE"]);
         Assert.True((bool)key["IS_UNIQUE"]);

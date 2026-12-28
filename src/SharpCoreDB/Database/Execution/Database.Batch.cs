@@ -1756,16 +1756,36 @@ public partial class Database
     /// <c>DELETE FROM &lt;t&gt; WHERE &lt;key&gt; = @whereParam</c>; for a DELETE the typed key goes
     /// straight into <c>DeleteBatchStructured</c>, the same resolver the SQL batch DELETE path runs.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sqlTemplate);
-        ArgumentNullException.ThrowIfNull(parameterSets);
-        if (parameterSets.Count == 0)
-        {
-            return 0;
-        }
+    /// <summary>
+    /// A prepared-batch template, classified once: the table, the SET half (empty for a DELETE), the two parameter
+    /// names and whether the verb is a DELETE (issue #1061).
+    /// </summary>
+    /// <param name="TableName">The table the template names.</param>
+    /// <param name="SetColumn">The column the template assigns, or the empty string for a DELETE.</param>
+    /// <param name="SetParam">The SET parameter (<c>@name</c>), or the empty string for a DELETE.</param>
+    /// <param name="WhereColumn">The column the template's WHERE compares.</param>
+    /// <param name="WhereParam">The WHERE parameter (<c>@name</c>).</param>
+    /// <param name="IsDelete">Whether the template is a DELETE.</param>
+    internal readonly record struct PreparedBatchTemplate(
+        string TableName,
+        string SetColumn,
+        string SetParam,
+        string WhereColumn,
+        string WhereParam,
+        bool IsDelete);
 
+    /// <summary>
+    /// Classifies a prepared-batch template: the canonical shape, the two parameter names and the verb (issue #1061).
+    /// Both storage layouts read it, so a template the directory layout accepts is accepted on single-file storage too
+    /// and a refused one is refused with the same message.
+    /// </summary>
+    /// <param name="sqlTemplate">The canonical UPDATE or DELETE template.</param>
+    /// <returns>The classified template.</returns>
+    /// <exception cref="ArgumentException">
+    /// The template is not a canonical UPDATE/DELETE, or its SET or WHERE value is not an <c>@parameter</c>.
+    /// </exception>
+    internal static PreparedBatchTemplate ClassifyPreparedBatchTemplate(string sqlTemplate)
+    {
         // Classify the SHAPE once — TryScanCanonicalDml reads `@score` / `@id` as the value halves.
         // Both canonical verbs are accepted: UPDATE leaves a SET half, DELETE leaves it empty.
         if (!TryScanCanonicalDml(sqlTemplate, out var tableSpan, out var setColSpan, out var setValSpan, out var whereColSpan, out var whereValSpan, out _))
@@ -1788,16 +1808,40 @@ public partial class Database
             throw new ArgumentException("The SET value must be a parameter (@name).", nameof(sqlTemplate));
         }
 
-        if (!tables.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(tableSpan, out var table) ||
+        return new PreparedBatchTemplate(
+            tableSpan.ToString(),
+            isDelete ? string.Empty : setColSpan.ToString(),
+            setParam,
+            whereColSpan.ToString(),
+            whereParam,
+            isDelete);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sqlTemplate);
+        ArgumentNullException.ThrowIfNull(parameterSets);
+        if (parameterSets.Count == 0)
+        {
+            return 0;
+        }
+
+        var template = ClassifyPreparedBatchTemplate(sqlTemplate);
+        var whereParam = template.WhereParam; // e.g. "@id"
+        bool isDelete = template.IsDelete;
+        var setParam = template.SetParam; // e.g. "@score"
+
+        if (!tables.TryGetValue(template.TableName, out var table) ||
             table is not DataStructures.Table concrete)
         {
-            throw new InvalidOperationException($"Table '{tableSpan.ToString()}' does not exist.");
+            throw new InvalidOperationException($"Table '{template.TableName}' does not exist.");
         }
 
         // U1: the column names are the table's own strings when the template spells them exactly (no copy);
         // an unmatched spelling keeps the template's text so the core resolves it as it always did.
-        string setCol = isDelete ? string.Empty : ResolveColumnName(concrete.Columns, setColSpan);
-        string whereCol = ResolveColumnName(concrete.Columns, whereColSpan);
+        string setCol = isDelete ? string.Empty : ResolveColumnName(concrete.Columns, template.SetColumn.AsSpan());
+        string whereCol = ResolveColumnName(concrete.Columns, template.WhereColumn.AsSpan());
 
         // A table with a generated column: the template may not assign one (SQLite's "cannot UPDATE generated column"),
         // and every other UPDATE runs through the statement path, which recomputes the generated values from the new

@@ -146,7 +146,9 @@ public sealed class CorrelatedDerivedSourceTests : IDisposable
         var metadata = Assert.IsAssignableFrom<IMetadataProvider>(db);
 
         var owners = metadata.GetIndexes("owners");
-        Assert.Contains(owners, static i => i.Name == "id" && i.Column == "id" && i.IsPrimaryKey && i.IsUnique);
+
+        // Issue #1061: the key's own index is named <table>_pkey on both layouts.
+        Assert.Contains(owners, static i => i.Name == "owners_pkey" && i.Column == "id" && i.IsPrimaryKey && i.IsUnique);
         Assert.Contains(owners, static i => i.Name == "ux_owners_name" && i.Column == "name" && i.IsUnique && !i.IsPrimaryKey);
         Assert.Contains(metadata.GetIndexes("attrs"), static i => i.Name == "ix_attrs_rel" && i.Column == "rel" && !i.IsUnique);
         Assert.Empty(metadata.GetIndexes("no_such_table"));
