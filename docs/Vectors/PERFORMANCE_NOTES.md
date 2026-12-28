@@ -205,3 +205,90 @@ been removed; recreate it the same way if you need to re-measure. Recall may be 
 `DiskAnnIndex.MeasureRecallAgainstExact(flat, k, queries)` or, when varying the beam, by comparing
 `Search(query, k, searchListSize)` against `FlatIndex.Search` directly — that is what
 `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnTuningTests.cs` does for the regression guards.
+
+The SQL-level measurement of §7 does have a permanent entry point and does not need recreating:
+`tests/SharpCoreDB.VectorSearch.Tests/VectorQueryRowFetchMeasurement.cs` (runs only with
+`SCDB_VECTOR_ROW_FETCH_MEASURE=1`).
+
+## 7. A top-10 vector query reads ten rows, not the table (issue #962, spec 016 E3, SC-003)
+
+**Measured:** 2026-12-28, one dev machine (12 logical cores, .NET 11.0.1, Release build), three consecutive runs.
+
+The optimizer answered `ORDER BY vec_distance_*(col, q) LIMIT k` by materialising the whole table
+(`table.Select(...)`, one dictionary per row) and picking the k hits out of that list, so a top-10 query over
+100 000 rows copied 100 000 rows. Since #962 the build records each index id's **row key** and the query resolves the
+k hits with k `FindByPrimaryKey` point lookups — and declines (the caller scans) rather than answering with fewer or
+position-guessed rows when an id does not resolve.
+
+**Harness (cited):** `tests/SharpCoreDB.VectorSearch.Tests/VectorQueryRowFetchMeasurement.cs`, the repository's own
+measurement entry point for this acceptance:
+
+```powershell
+$env:SCDB_VECTOR_ROW_FETCH_MEASURE = '1'          # optional: _ROWS=<n> for a smoke run, _OUT=<file> for the report
+tests\SharpCoreDB.VectorSearch.Tests\bin\Release\net11.0\SharpCoreDB.VectorSearch.Tests.exe `
+  -filterVSTest 'FullyQualifiedName~VectorQueryRowFetchMeasurement'
+```
+
+It seeds two **100 000-row** tables — one encrypted (the default) and one `NoEncryptMode=true`, both directory
+(multi-file) layout, every other setting at its product default except `EnableQueryCache=false` (a cached answer
+would time a dictionary lookup, not a query) — builds a FLAT index over each and counts with a `CountingTable`
+`ITable` decorator (the same two counters `FakeVectorTable` keeps in `VectorQueryRowFetchTests`, `TableReads` and
+`KeyLookups`, counted in rows) and a `CountingVectorOptimizer` decorator (the one
+`tests/SharpCoreDB.Tests/Vector/VectorIndexPersistenceTests.cs` uses, which proves the SQL query was answered by the
+index and not by a scan). Corpus: 100 000 rows · 128 dims · uniform random · k=10 · cosine · 20 warm-up + 200
+measured queries per loop, a different query vector each iteration.
+
+### 7.1 Rows materialised per query — counted
+
+| Arm | Rows materialised per query | Whole-table reads per query | Point lookups per query |
+|---|---|---|---|
+| encrypted (default) | **10** (10 from point lookups, 0 from whole-table reads) | **0** | 10 |
+| `NoEncryptMode=true` | **10** (10 from point lookups, 0 from whole-table reads) | **0** | 10 |
+
+The count holds over the timed loop as well as over a single query (200 × 10 = 2 000 rows, no whole-table read), so
+the figure is the measured one and not a sample. The same query materialised 100 000 rows before #962: one
+`table.Select()` of this table measures 267.7 / 195.7 ms on its own (§7.2).
+
+### 7.2 Throughput, both encryption arms side by side
+
+Median of 3 runs, range in brackets:
+
+| Arm | Optimizer median ms | Optimizer qps | Index search only ms | Index search only qps | SQL median ms | SQL qps |
+|---|---|---|---|---|---|---|
+| encrypted (default) | 4.95 (4.60–5.05) | 196 (191–209) | 4.42 (4.32–4.72) | 224 (207–224) | 6.37 (6.31–6.45) | 156 (153–156) |
+| `NoEncryptMode=true` | 4.58 (4.47–5.80) | 215 (165–218) | 4.30 (4.28–5.11) | 227 (191–228) | 5.77 (5.65–6.29) | 169 (154–174) |
+
+- **Optimizer** is `VectorQueryOptimizer.ExecuteOptimized` (index search + the 10 point lookups + the row copies and
+  the injected `distance` column), timed over the counting table so the rows of §7.1 are counted on exactly the
+  queries that were timed. **SQL** is
+  `SELECT id, body, vec_distance_cosine(embedding, '…') AS distance FROM docs ORDER BY distance LIMIT 10` through
+  `ExecuteQuery`, which adds the parse and the projection; per arm all 200 queries were answered by the optimizer and
+  **0 were declined**, so none of the timed queries fell back to the scan.
+- **Index search only** is `index.Search(query, 10)` with no row fetch behind it. It is 4.42 of the 4.95 ms on the
+  encrypted arm: at 128 dims the exact FLAT scan of 100 000 vectors is what dominates, and the 10-row fetch is the
+  remaining ~0.5 ms (0.3 ms in `NoEncryptMode=true`).
+- The arms differ by ~8% on the optimizer query, and the run-to-run spread on this machine (±10–25% of the median) is
+  of the same order — so the finding is "both arms read 10 rows and both answer in ~5 ms", not a measured per-query
+  encryption tax. Where encryption *does* cost is the read #962 removed: one whole-table `Select()` of the same
+  100 000 rows is **267.7 ms** encrypted (247.1–272.2) against **195.7 ms** in `NoEncryptMode=true` (158.6–222.7) —
+  1.37×.
+- Against that read, the whole SQL query now answers in 6.37 ms encrypted (267.7 / 6.37 ≈ 42×) and 5.77 ms in
+  `NoEncryptMode=true` (195.7 / 5.77 ≈ 34×). That ratio is derived from the two measured columns — the whole-table
+  read alone against the whole query — not from a measured pre-#962 query.
+- Seeding and the index build (informational, median of 3): insert 100 000 rows 1 730 ms encrypted / 909 ms
+  `NoEncryptMode=true`; `CREATE VECTOR INDEX … USING FLAT` 658 ms / 338 ms.
+
+### 7.3 What this measurement does and does not say
+
+- **It is an exact-index measurement, on purpose.** FLAT is deterministic and answers what the scan answers, so the
+  rows-materialised figure and the arm comparison are about the row fetch and nothing else. The k point lookups are
+  index-independent (HNSW and DISKANN resolve their hits through the same row-key map), but with a graph index the
+  search phase is cheaper and the row fetch is a correspondingly larger share of the query.
+- One layout only: directory (multi-file). A keyless single-file table resolves through its hidden `_rowid` instead
+  of a declared key — that path is pinned by `VectorQueryRowFetchTests`, not timed here.
+- Not measured: recall (FLAT is exact), concurrent queries, HNSW/DISKANN at 100 000 rows through SQL, and a
+  before/after of one query in one process — "before" is the measured whole-table read, not a measured query.
+- The two arms run in one process, encrypted first; each loop's 20 warm-up queries absorb the JIT difference, and the
+  three repeated runs above are the check on it.
+- `EnableQueryCache` is off for both arms: with it on (the product default) a repeated identical query is answered
+  from the cache and measures nothing.

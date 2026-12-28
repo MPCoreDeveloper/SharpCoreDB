@@ -120,6 +120,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   right operand. `tests/Probes/Sqlite/09-json.json` adds 35 oracle cases (the `08-` number was taken by the outside
   review's file), verified against live SQLite on directory and single-file; before the change they fail with
   `no such function: json_extract` (70 case failures across the two layouts).
+- **The 100 000-row measurement behind #962's SC-003: a top-10 vector query materialises 10 rows, in both encryption
+  arms (spec 016 E3, task T021, epic #968).** `tests/SharpCoreDB.VectorSearch.Tests/VectorQueryRowFetchMeasurement.cs`
+  runs only with `SCDB_VECTOR_ROW_FETCH_MEASURE=1`, so the suite stays fast; it seeds two 100 000-row directory-layout
+  tables — encrypted (the default) and `NoEncryptMode=true` — builds a FLAT index over each and counts what one
+  top-10 cosine query reads with a `CountingTable` `ITable` decorator (the counters `FakeVectorTable` keeps in
+  `VectorQueryRowFetchTests`, counted in rows) and the `CountingVectorOptimizer` decorator of #961. Counted per query,
+  both arms: **10 rows, all 10 from `FindByPrimaryKey` point lookups and zero whole-table reads** (the same over the
+  200-query timed loop: 2 000 rows, no `Select`), where the query used to copy the table. Median of 3 runs (20 warm-up
+  + 200 measured queries per loop, `EnableQueryCache=false`, everything else at product defaults): optimizer
+  **4.95 ms / 196 qps** encrypted against **4.58 ms / 215 qps** in `NoEncryptMode=true`. SQL end to end
+  (`SELECT id, body, vec_distance_cosine(embedding, '…') AS distance FROM docs ORDER BY distance LIMIT 10`)
+  **6.37 ms / 156 qps** encrypted against **5.77 ms / 169 qps** in `NoEncryptMode=true`, all 200 queries per arm
+  answered by the optimizer and **0 declined**; the exact FLAT search alone is 4.42 / 4.30 ms, so the 10-row fetch is
+  the remaining ~0.5 / 0.3 ms. The arms sit inside the run-to-run spread (±10–25% on that machine); what encryption
+  does cost is the read #962 removed — one whole-table `Select()` of the same 100 000 rows is **267.7 ms** encrypted
+  against **195.7 ms** in `NoEncryptMode=true`. Numbers, ranges and caveats in `docs/Vectors/PERFORMANCE_NOTES.md` §7;
+  this closes the T021 remark of the #962 entry below.
 - **A vector query reads k rows, not the table (issue #962, spec 016 E3, epic #968).** `VectorQueryOptimizer.ExecuteOptimized`
   materialised the whole table (`table.Select(...)`) and indexed into it with the id the index reported — a top-5 query
   over a million rows copied a million rows. The build now records each id's **row key** — the primary key value, or
