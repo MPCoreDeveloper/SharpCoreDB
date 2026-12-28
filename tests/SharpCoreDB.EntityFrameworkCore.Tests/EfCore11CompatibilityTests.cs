@@ -10,6 +10,11 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.EntityFrameworkCore;
+using SharpCoreDB.EntityFrameworkCore.Query;
+
+// Issue #1078: EF.Functions.JsonContains is the provider's experimental counterpart of EF Core 11's SQL Server API
+// (EF9106); the provider reports its own id (SCDB9106) and this suite is the documented opt-in.
+#pragma warning disable SCDB9106
 
 /// <summary>
 /// Issue #944 (spec 014 FR-1): every EF Core 11 row the matrix
@@ -48,6 +53,16 @@ public sealed class EfCore11CompatibilityTests : IDisposable
     private static CompatibilityContext CreateContext(string path) => new(
         new DbContextOptionsBuilder<CompatibilityContext>()
             .UseSharpCoreDB($"Data Source={path};Password=Compatibility123;Cache=Shared")
+            .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Options);
+
+    /// <summary>
+    /// Issue #1078: the same context on a connection that runs the T-SQL dialect profile — the only profile the engine
+    /// answers <c>JSON_CONTAINS</c> under (spec 015, tier 3a).
+    /// </summary>
+    private static CompatibilityContext CreateTsqlContext(string path) => new(
+        new DbContextOptionsBuilder<CompatibilityContext>()
+            .UseSharpCoreDB($"Data Source={path};Password=Compatibility123;Cache=Shared;Dialect=TSql")
             .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options);
 
@@ -227,6 +242,137 @@ public sealed class EfCore11CompatibilityTests : IDisposable
         Assert.Equal([1], query.ToList());
     }
 
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void JsonPathExists_TranslatesToAnsiJsonExists_AndFiltersTheRows(string mode)
+    {
+        using var context = Seed(mode);
+        context.Docs.AddRange(
+            new CompatDoc { Id = 1, Doc = "{\"a\":1,\"tags\":[\"x\"]}" },
+            new CompatDoc { Id = 2, Doc = "{\"b\":2,\"tags\":[\"y\",\"x\"]}" },
+            new CompatDoc { Id = 3, Doc = "not json" });
+        context.SaveChanges();
+
+        // Issue #1078: EF Core 11.0.1's relational base carries EF.Functions.JsonPathExists (its SQL Server provider
+        // translates it to JSON_PATH_EXISTS); the provider translates it to the engine's ANSI SQL:2023 JSON_EXISTS,
+        // which every dialect profile answers.
+        var query = context.Docs.Where(d => EF.Functions.JsonPathExists(d.Doc, "$.a")).Select(d => d.Id);
+        string sql = query.ToQueryString();
+        Assert.Contains("JSON_EXISTS", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("JSON_PATH_EXISTS", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], query.ToList());
+
+        // The malformed document answers 0 (the standard's FALSE ON ERROR default) instead of raising the way SQL
+        // Server's JSON_PATH_EXISTS does - the pinned divergence.
+        var second = context.Docs.Where(d => EF.Functions.JsonPathExists(d.Doc, "$.b")).Select(d => d.Id).ToList();
+        Assert.Equal([2], second);
+
+        // In a projection the call is a boolean the reader reads from the engine's 1/0.
+        var flags = context.Docs
+            .Where(d => d.Id <= 2)
+            .OrderBy(d => d.Id)
+            .Select(d => EF.Functions.JsonPathExists(d.Doc, "$.a"))
+            .ToList();
+        Assert.Equal([true, false], flags);
+    }
+
+    [Fact]
+    public void JsonContains_IsRefusedByName_OnTheNativeProfile()
+    {
+        using var context = CreateContext(NewPath("directory"));
+        context.Database.EnsureCreated();
+        context.Docs.Add(new CompatDoc { Id = 1, Doc = "{\"tags\":[\"x\"]}" });
+        context.SaveChanges();
+
+        // Issue #1078: JSON_CONTAINS is a T-SQL profile spelling (spec 015 tier 3a) - the Native SQL/JSON surface has
+        // no containment function - so a Native connection gets a named refusal instead of SQL the engine rejects
+        // with its generic "WHERE predicate is not supported" text.
+        var error = Assert.Throws<NotSupportedException>(() => context.Docs
+            .Where(d => EF.Functions.JsonContains(d.Doc, "x", "$.tags[*]") == 1)
+            .ToList());
+        Assert.Contains(
+            "EF.Functions.JsonContains is not supported by SharpCoreDB", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Dialect=TSql", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void JsonContains_TranslatesToJsonContains_OnTheTsqlProfile(string mode)
+    {
+        using var context = CreateTsqlContext(NewPath(mode));
+        context.Database.EnsureCreated();
+        context.Docs.AddRange(
+            new CompatDoc { Id = 1, Doc = "{\"tags\":[\"x\"]}" },
+            new CompatDoc { Id = 2, Doc = "{\"tags\":[\"y\"]}" });
+        context.SaveChanges();
+
+        // Issue #1078: on the T-SQL profile the engine's JSON_CONTAINS (issue #1051) answers, so the translation is
+        // offered there: a string search matches the JSON strings the path selects (a wildcard names the elements - a
+        // selected array is not unwrapped, as on SQL Server 2025).
+        var query = context.Docs
+            .Where(d => EF.Functions.JsonContains(d.Doc, "x", "$.tags[*]") == 1)
+            .Select(d => d.Id);
+        Assert.Contains("JSON_CONTAINS", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], query.ToList());
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void HasJsonIndex_CreatesTheJsonPathIndex_ReportedInInformationSchema(string mode)
+    {
+        using var context = CreateContext(NewPath(mode));
+        context.Database.EnsureCreated();
+
+        // Issue #1078: HasJsonIndex(d => d.Doc, "$.a") declares the engine's SQL/JSON path index (issue #957).
+        var connection =
+            (SharpCoreDB.EntityFrameworkCore.Storage.SharpCoreDBConnection)context.Database.GetDbConnection();
+        connection.Open();
+        var rows = (System.Collections.IEnumerable)connection.DbInstance!.ExecuteQuery(
+            "SELECT * FROM information_schema.indexes WHERE table_name = 'Docs'");
+        var found = rows.Cast<System.Collections.Generic.IDictionary<string, object>>()
+            .Single(row => (string)row["index_name"] == "IX_Docs_Doc_a");
+        Assert.Equal("JSON", found["index_type"]);
+        Assert.Equal("Doc", found["column_name"]);
+        Assert.Equal("$.a", found["index_path"]);
+    }
+
+    [Fact]
+    public void MigrationsCreateJsonIndexSql_IsAcceptedByTheEngine()
+    {
+        // Issue #1078: the statement the migrations generator emits for a JSON path index is the one the engine reads -
+        // the quoted identifiers of the migrations path included.
+        using var context = CreateContext(NewPath("directory"));
+        context.Database.EnsureCreated();
+
+        var generator = context.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrationsSqlGenerator>();
+        var operation = new Microsoft.EntityFrameworkCore.Migrations.Operations.CreateIndexOperation
+        {
+            Name = "IX_Docs_Doc_b",
+            Table = "Docs",
+            Columns = ["Doc"],
+        };
+        operation.AddAnnotation(SharpCoreDBJsonIndexExtensions.JsonIndexPathAnnotation, "$.b");
+        var commands = generator.Generate([operation], context.Model);
+        Assert.Single(commands);
+        Assert.StartsWith("CREATE JSON INDEX ", commands[0].CommandText, StringComparison.Ordinal);
+        Assert.Contains("FOR ('$.b')", commands[0].CommandText, StringComparison.Ordinal);
+
+        var connection =
+            (SharpCoreDB.EntityFrameworkCore.Storage.SharpCoreDBConnection)context.Database.GetDbConnection();
+        connection.Open();
+        connection.DbInstance!.ExecuteSQL(commands[0].CommandText.TrimEnd(';', '\r', '\n'));
+
+        var rows = (System.Collections.IEnumerable)connection.DbInstance.ExecuteQuery(
+            "SELECT * FROM information_schema.indexes WHERE table_name = 'Docs'");
+        var found = rows.Cast<System.Collections.Generic.IDictionary<string, object>>()
+            .Single(row => (string)row["index_name"] == "IX_Docs_Doc_b");
+        Assert.Equal("JSON", found["index_type"]);
+        Assert.Equal("$.b", found["index_path"]);
+    }
+
     [Fact]
     public void RemoveDbContext_TakesTheContextAndItsOptionsOutOfTheCollection()
     {
@@ -310,6 +456,14 @@ internal sealed class CompatBlob
     public byte[]? Data { get; set; }
 }
 
+/// <summary>Issue #1078: a JSON document column — the SQL/JSON translations and the JSON path index read it.</summary>
+internal sealed class CompatDoc
+{
+    public int Id { get; set; }
+
+    public string Doc { get; set; } = string.Empty;
+}
+
 internal sealed class CompatibilityContext(DbContextOptions<CompatibilityContext> options) : DbContext(options)
 {
     public DbSet<CompatBlog> Blogs => Set<CompatBlog>();
@@ -319,6 +473,8 @@ internal sealed class CompatibilityContext(DbContextOptions<CompatibilityContext
     public DbSet<CompatAuthor> Authors => Set<CompatAuthor>();
 
     public DbSet<CompatBlob> Blobs => Set<CompatBlob>();
+
+    public DbSet<CompatDoc> Docs => Set<CompatDoc>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -347,6 +503,15 @@ internal sealed class CompatibilityContext(DbContextOptions<CompatibilityContext
             builder.ToTable("Authors");
             builder.HasKey(a => a.Id);
             builder.Property(a => a.Id).ValueGeneratedNever();
+        });
+
+        // Issue #1078: a JSON document column with the engine's SQL/JSON path index (issue #957) declared over it.
+        modelBuilder.Entity<CompatDoc>(builder =>
+        {
+            builder.ToTable("Docs");
+            builder.HasKey(d => d.Id);
+            builder.Property(d => d.Id).ValueGeneratedNever();
+            builder.HasJsonIndex(d => d.Doc, "$.a");
         });
     }
 }

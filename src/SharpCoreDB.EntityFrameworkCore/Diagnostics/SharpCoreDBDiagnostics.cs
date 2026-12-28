@@ -24,4 +24,12 @@ public static class SharpCoreDBDiagnostics
     /// <c>#pragma warning disable SCDB9105</c> or <c>&lt;NoWarn&gt;$(NoWarn);SCDB9105&lt;/NoWarn&gt;</c>.
     /// </summary>
     public const string ExperimentalVectorApi = "SCDB9105";
+
+    /// <summary>
+    /// The id of the <see cref="ExperimentalAttribute"/> that marks the provider's <c>EF.Functions.JsonContains</c> —
+    /// EF Core 11 marks the SQL Server one experimental with <c>EF9106</c>, so the provider's own spelling carries the
+    /// same opt-in contract under its own id. Opt in by suppressing the id where the API is used —
+    /// <c>#pragma warning disable SCDB9106</c> or <c>&lt;NoWarn&gt;$(NoWarn);SCDB9106&lt;/NoWarn&gt;</c>.
+    /// </summary>
+    public const string ExperimentalJsonApi = "SCDB9106";
 }
