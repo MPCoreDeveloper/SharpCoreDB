@@ -428,12 +428,9 @@ internal sealed class MvccTable : ITable
         _cachedRowCount = -1;
 
         // Issue #963: the rows are gone and committed, so a live vector index stops answering with them.
-        if (deleted.Count > 0)
+        foreach (var row in deleted)
         {
-            for (int i = 0; i < deleted.Count; i++)
-            {
-                NotifyVectorRowRemoved(deleted[i]);
-            }
+            NotifyVectorRowRemoved(row);
         }
 
         return deleted;
