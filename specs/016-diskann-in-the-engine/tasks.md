@@ -62,7 +62,7 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 - [x] T016 Verify the restore does not double-count the engine's build (build counter / `GraphBuildCount`), and that the
   restored graph returns the same ids and distances as the built one.
 
-## Phase 4 — E3 (#962): a vector query reads k rows, not the table — M (done in #962; T021 open — needs a quiet machine)
+## Phase 4 — E3 (#962): a vector query reads k rows, not the table — M (done; T021 measured 2026-12-28)
 
 - [x] T017 An id → row-key map built in `VectorIndexManager.BuildIndex` (primary key value, else the internal `_rowid`),
   kept beside the index, covered by the vector fingerprint, and invalidated with it.
@@ -74,8 +74,11 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
   right rows; no map → the query scans.
 - [x] T020 Parity: the existing `VectorQueryOptimizerTests` and the DML projection tests stay green; an optimized answer
   equals the scan answer for the same corpus and engine.
-- [ ] T021 Measure (constitution III): 100,000 rows, encrypted and `NoEncryptMode=true` side by side, through this
-  repository's harness; materialised rows and qps recorded in `docs/Vectors/PERFORMANCE_NOTES.md` with the harness cited.
+- [x] T021 Measure (constitution III): 100,000 rows, encrypted and `NoEncryptMode=true` side by side, through this
+  repository's harness (`tests/SharpCoreDB.VectorSearch.Tests/VectorQueryRowFetchMeasurement.cs`, `SCDB_VECTOR_ROW_FETCH_MEASURE=1`);
+  materialised rows and qps recorded in `docs/Vectors/PERFORMANCE_NOTES.md` §7 with the harness cited — 10 rows per
+  query in both arms (10 point lookups, 0 whole-table reads); optimizer 4.95 ms / 196 qps encrypted vs 4.58 ms / 215 qps
+  `NoEncryptMode=true`; SQL 6.37 ms / 156 qps vs 5.77 ms / 169 qps (median of 3 runs).
 - [x] T022 `docs/CHANGELOG.md` entry.
 
 ## Phase 5 — E4 (#963): writes keep the index in step (or drop it) — M
