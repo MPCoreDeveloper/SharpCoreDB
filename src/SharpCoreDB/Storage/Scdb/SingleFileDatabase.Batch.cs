@@ -127,6 +127,12 @@ internal static class SingleFileDatabaseBatchExtension
                 Dictionary<string, Dictionary<object, Dictionary<string, object>>> updatesByTable = new();
                 List<string> otherStatements = new();
 
+                // Issue #1059: the grouped executor runs inserts, then updates, then every statement no fast path
+                // claimed — in that fixed order, not the caller's. That is only safe for a homogeneous batch: a
+                // [DELETE …, INSERT …] batch used to insert first and delete afterwards (so the DELETE removed the
+                // row it should have preceded, or the INSERT hit the key the DELETE was meant to free).
+                bool sawInsert = false, sawUpdate = false, sawOther = false;
+
                 foreach (var sql in statements)
                 {
                     var trimmed = sql.Trim();
@@ -148,10 +154,12 @@ internal static class SingleFileDatabaseBatchExtension
                             }
                             
                             rows.Add(row);
+                            sawInsert = true;
                         }
                         else
                         {
                             otherStatements.Add(sql);
+                            sawOther = true;
                         }
                     }
                     // ✅ PHASE 2: Check if it's an UPDATE statement
@@ -180,44 +188,64 @@ internal static class SingleFileDatabaseBatchExtension
                             {
                                 existingUpdates[kvp.Key] = kvp.Value;
                             }
+
+                            sawUpdate = true;
                         }
                         else
                         {
                             otherStatements.Add(sql);
+                            sawOther = true;
                         }
                     }
                     else
                     {
                         otherStatements.Add(sql);
+                        sawOther = true;
                     }
                 }
 
-                // Execute batch inserts per table
-                // ✅ PERFORMANCE: AutoFlush already disabled - no per-op flush
-                foreach (var (tableName, rows) in insertsByTable)
-                {
-                    if (database.Tables.TryGetValue(tableName, out var table))
-                    {
-                        table.InsertBatch(rows);
-                    }
-                }
-                
-                // ✅ PHASE 2: Execute batch updates per table (O(n) instead of O(n*m))
-                foreach (var (tableName, tableUpdates) in updatesByTable)
-                {
-                    if (database.Tables.TryGetValue(tableName, out var table) && table is SingleFileTable sft)
-                    {
-                        sft.UpdateBatch(tableUpdates);
-                    }
-                }
+                // Issue #1059: a mixed batch runs its statements one by one, in the caller's order — the grouped
+                // executor below reorders them (inserts, then updates, then everything else). A homogeneous batch
+                // keeps the grouped fast path it always had.
+                bool isHomogeneousBatch =
+                    (sawInsert ? 1 : 0) + (sawUpdate ? 1 : 0) + (sawOther ? 1 : 0) <= 1;
 
-                // Execute remaining statements (DELETEs, etc.)
-                // ✅ PERFORMANCE: AutoFlush disabled - no per-op flush
-                if (otherStatements.Count > 0)
+                if (!isHomogeneousBatch)
                 {
-                    foreach (var sql in otherStatements)
+                    foreach (var sql in statements)
                     {
                         database.ExecuteSQL(sql, null);
+                    }
+                }
+                else
+                {
+                    // Execute batch inserts per table
+                    // ✅ PERFORMANCE: AutoFlush already disabled - no per-op flush
+                    foreach (var (tableName, rows) in insertsByTable)
+                    {
+                        if (database.Tables.TryGetValue(tableName, out var table))
+                        {
+                            table.InsertBatch(rows);
+                        }
+                    }
+
+                    // ✅ PHASE 2: Execute batch updates per table (O(n) instead of O(n*m))
+                    foreach (var (tableName, tableUpdates) in updatesByTable)
+                    {
+                        if (database.Tables.TryGetValue(tableName, out var table) && table is SingleFileTable sft)
+                        {
+                            sft.UpdateBatch(tableUpdates);
+                        }
+                    }
+
+                    // Execute remaining statements (DELETEs, etc.)
+                    // ✅ PERFORMANCE: AutoFlush disabled - no per-op flush
+                    if (otherStatements.Count > 0)
+                    {
+                        foreach (var sql in otherStatements)
+                        {
+                            database.ExecuteSQL(sql, null);
+                        }
                     }
                 }
                 
@@ -359,8 +387,17 @@ internal static class SingleFileDatabaseBatchExtension
             var valuesStr = rest[(valuesStart + 6)..].Trim();
             if (!valuesStr.StartsWith('(')) return null;
             
-            var valuesEnd = valuesStr.LastIndexOf(')');
+            // Issue #1059: the VALUES clause must be exactly ONE parenthesised tuple and the end of the statement.
+            // `LastIndexOf(')')` used to be taken as the end of the tuple, so on
+            // `… VALUES ('d', 'new4') ON CONFLICT (id) DO UPDATE SET …` it picked the closing parenthesis of the
+            // conflict target and stored the tail of the statement as the last value (`new4') ON CONFLICT (id`),
+            // while dropping the conflict clause entirely. A second tuple (`… VALUES (…), (…)`) was mangled the same
+            // way. Both shapes now fall through to the statement path (null), which reads them correctly.
+            var valuesEnd = FindValuesTupleEnd(valuesStr);
             if (valuesEnd <= 0) return null;
+
+            var valuesTail = valuesStr[(valuesEnd + 1)..].Trim();
+            if (valuesTail.Length > 0 && valuesTail != ";") return null;
             
             valuesStr = valuesStr[1..valuesEnd];
             
@@ -400,6 +437,53 @@ internal static class SingleFileDatabaseBatchExtension
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Finds the <c>)</c> that closes the VALUES tuple <paramref name="valuesStr"/> opens with — quotes honoured, so a
+    /// literal holding a parenthesis cannot end it early (issue #1059).
+    /// </summary>
+    /// <param name="valuesStr">The text after <c>VALUES</c>, starting with the tuple's <c>(</c>.</param>
+    /// <returns>The index of the matching <c>)</c>, or -1 when the tuple is not closed.</returns>
+    private static int FindValuesTupleEnd(ReadOnlySpan<char> valuesStr)
+    {
+        int depth = 0;
+        int i = 0;
+        while (i < valuesStr.Length)
+        {
+            char c = valuesStr[i];
+
+            // A quoted literal is one value: its parentheses and commas are data (SqlLiteralScanner is the single
+            // quote definition, so '' is one quote and does not close the literal).
+            if (c == '\'')
+            {
+                int closing = SqlLiteralScanner.FindClosingQuote(valuesStr, i, out _);
+                if (closing < 0)
+                {
+                    return -1;
+                }
+
+                i = closing + 1;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return i;
+                }
+            }
+
+            i++;
+        }
+
+        return -1;
     }
 
     /// <summary>

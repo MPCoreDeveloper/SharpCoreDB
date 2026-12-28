@@ -662,6 +662,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ExecuteBatchSQL` on the single-file layout: `ON CONFLICT … DO UPDATE` is honoured and a mixed batch keeps its
+  statement order (issue #1059, defects 1 and 2).** The single-file batch path had never received the fixes the
+  directory layout got: `ParseInsertStatement` read the VALUES tuple to the LAST `)`, so
+  `VALUES ('d','new4') ON CONFLICT (id) DO UPDATE …` mangled the last value into `new4') ON CONFLICT (id` and dropped
+  the conflict clause (the row then hit `UNIQUE constraint failed`); it now accepts exactly one parenthesised tuple
+  that ends the statement (`FindValuesTupleEnd`, quote-aware) and lets everything else fall through to the statement
+  path, which applies the conflict clause. A batch that mixes inserts, updates and other statements now runs
+  statement by statement in caller order inside the same transaction (a `DELETE` after an `INSERT` stays after it) —
+  the grouped inserts→updates→deletes executor is only used for a homogeneous batch, the same contract as the
+  directory layout. Defect 3 (`INSERT OR REPLACE` of a NULL-holding row hangs) is not reproducible on master —
+  it is pinned by a watchdog regression test instead. `ExecuteBatchIssue1059Tests` (16, both layouts) and the
+  batch-related classes (402): Failed 0.
 - **Vector findings from the 2.3.21 report (issue #1056, findings 2 and 3).** `CREATE VECTOR INDEX` on an empty
   `VECTOR(n)` column now uses the declared dimension instead of the 1536 “OpenAI embedding” fallback (new
   `ITable.GetDeclaredColumnType(string_column)` reads the `CREATE TABLE` declaration, default-implemented so existing
