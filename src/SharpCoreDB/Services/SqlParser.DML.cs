@@ -2726,7 +2726,10 @@ public partial class SqlParser
     /// <param name="sql">The full statement (the ORDER BY region is parsed from here).</param>
     /// <param name="selectClause">The SELECT list, used for the distance alias and the projection.</param>
     /// <param name="tableName">The table being selected from.</param>
-    /// <param name="whereStr">The WHERE clause, if any, so a filtered query can be refused.</param>
+    /// <param name="whereStr">
+    /// The WHERE clause, if any: a predicate that reduces to a key set (issue #965) is handed to the index, and every
+    /// other one still refuses the route.
+    /// </param>
     /// <param name="orderBy">The single token the legacy parser read after ORDER BY.</param>
     /// <param name="ascending">False when ORDER BY ... DESC was requested.</param>
     /// <param name="limit">The LIMIT value (k).</param>
@@ -2747,14 +2750,24 @@ public partial class SqlParser
             return null;
         }
 
-        // An index scan returns the k nearest rows. That is not the answer to the other two shapes
-        // SQL allows here, and returning it anyway is how an "optimization" becomes a wrong result:
-        //   * ORDER BY ... DESC asks for the k farthest, which reversing the nearest k does not give;
-        //   * a WHERE clause would have to be applied after the index already chose its k, and
-        //     post-filtering a limited set drops matching rows instead of fetching more of them.
-        if (!ascending || !string.IsNullOrWhiteSpace(whereStr))
+        // An index scan returns the k nearest rows. That is not the answer to ORDER BY ... DESC, which asks
+        // for the k farthest: reversing the nearest k does not give them, so that shape still scans.
+        if (!ascending)
         {
             return null;
+        }
+
+        // Issue #965: a WHERE clause no longer refuses the index outright — it refuses it unless the predicate reduces
+        // to a key set the index can evaluate (see TryReadVectorKeySetFilter). Post-filtering a limited top-k is what
+        // this route must never do: it drops matching rows instead of fetching more of them.
+        VectorKeySetFilter? filter = null;
+        if (!string.IsNullOrWhiteSpace(whereStr))
+        {
+            filter = TryReadVectorKeySetFilter(this.tables[tableName], whereStr!);
+            if (filter is null)
+            {
+                return null;
+            }
         }
 
         var orderStart = sql.IndexOf(SqlConstants.ORDER, StringComparison.OrdinalIgnoreCase);
@@ -2794,18 +2807,248 @@ public partial class SqlParser
             return null;
         }
 
-        var rows = VectorQueryOptimizer.ExecuteOptimized(
-            this.tables[tableName],
-            tableName,
-            call.Column,
-            call.Function,
-            queryVector,
-            limit,
-            noEncrypt);
+        var rows = filter is null
+            ? VectorQueryOptimizer.ExecuteOptimized(
+                this.tables[tableName],
+                tableName,
+                call.Column,
+                call.Function,
+                queryVector,
+                limit,
+                noEncrypt)
+            : VectorQueryOptimizer.ExecuteOptimized(
+                this.tables[tableName],
+                tableName,
+                call.Column,
+                call.Function,
+                queryVector,
+                limit,
+                noEncrypt,
+                filter);
 
         // The optimizer declines when it cannot answer exactly — a hit that does not resolve to its row, an index
-        // without a row-key map (issue #962). Null means "take the scan path", never "return fewer rows".
+        // without a row-key map (issue #962), an index that cannot evaluate a filter (issue #965). Null means "take
+        // the scan path", never "return fewer rows".
         return rows is null ? null : ProjectVectorRows(rows, selectClause, distanceAlias, call.Function);
+    }
+
+    /// <summary>
+    /// Reads a WHERE clause that reduces to a key set a vector index can answer (issue #965): exactly
+    /// <c>col = literal</c> or <c>col IN (literal, …)</c> over a hash-indexed column of a keyed table. The rows
+    /// <see cref="ITable.FindByIndex"/> returns are the key set — the same lookup the scan's own indexed-WHERE path
+    /// uses, so the two agree about which rows match rather than being two opinions about the same predicate.
+    /// </summary>
+    /// <param name="table">The table being selected from.</param>
+    /// <param name="whereStr">The WHERE clause.</param>
+    /// <returns>The key-set filter, or <see langword="null"/> when the predicate must be answered by the scan.</returns>
+    private VectorKeySetFilter? TryReadVectorKeySetFilter(ITable table, string whereStr)
+    {
+        if (table is null || !TryReadKeySetPredicate(whereStr, out var column, out var literals))
+        {
+            return null;
+        }
+
+        var tableColumn = table.Columns.FirstOrDefault(c => c.Equals(column, StringComparison.OrdinalIgnoreCase));
+        if (tableColumn is null || !table.EnsureAutoHashIndexRegistered(tableColumn))
+        {
+            // No hash index serves this column: the predicate would have to be resolved by scanning, which is the
+            // path the query is already on. The gate is the one the table's own equality lookup uses, so "may this
+            // column use a hash index" has a single answer (a declared index included).
+            return null;
+        }
+
+        int columnIndex = table.Columns.IndexOf(tableColumn);
+        if (columnIndex >= 0 && columnIndex < table.ColumnCollations.Count &&
+            table.ColumnCollations[columnIndex] != CollationType.Binary)
+        {
+            // A locale-aware column compares differently in a scan than a binary hash lookup does; the scan decides.
+            return null;
+        }
+
+        if (!LiteralsMatchColumnType(table.ColumnTypes[columnIndex], literals))
+        {
+            // The hash lookup parses a literal by the column's type while a scan compares it by SQL's coercion rules;
+            // where the two can disagree — a REAL literal against an INTEGER column, a type neither reads — the scan
+            // keeps the answer.
+            return null;
+        }
+
+        int keyIndex = table.PrimaryKeyIndex;
+        if (keyIndex < 0 || keyIndex >= table.Columns.Count)
+        {
+            // No primary key: the index's id → row-key map records none (issue #962), so the filter has no id space.
+            return null;
+        }
+
+        var keyColumn = table.Columns[keyIndex];
+        var keys = new HashSet<object>();
+        foreach (var literal in literals)
+        {
+            foreach (var row in table.FindByIndex(tableColumn, literal))
+            {
+                if (row.TryGetValue(keyColumn, out var key) && key is not null and not DBNull)
+                {
+                    keys.Add(key);
+                }
+            }
+        }
+
+        return new VectorKeySetFilter(tableColumn, keys);
+    }
+
+    /// <summary>
+    /// Reads the column and the matched values of the two predicate shapes issue #965 admits: <c>col = literal</c> and
+    /// <c>col IN (literal, …)</c>. A combination (AND/OR), a negation, a range, a NULL in the list, a function or a
+    /// qualified column all return <see langword="false"/> — those predicates are not an id set.
+    /// </summary>
+    /// <param name="whereStr">The WHERE clause.</param>
+    /// <param name="column">The bare column name the predicate is written over.</param>
+    /// <param name="literals">The literal texts the column must equal, unquoted.</param>
+    /// <returns>True when the predicate reduces to those values.</returns>
+    private static bool TryReadKeySetPredicate(string whereStr, out string column, out List<string> literals)
+    {
+        column = string.Empty;
+        literals = [];
+
+        var condition = SqlInPredicate.StripOuterParentheses(whereStr.Trim());
+        if (condition.Length == 0 || condition.StartsWith("NOT", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // One predicate only: a top-level AND/OR is a combination, and reading its first half as the whole id set
+        // would return rows the rest of the clause excluded.
+        if (SqlInPredicate.SplitTopLevelLogical(condition, "OR").Count > 1 ||
+            SqlInPredicate.SplitTopLevelLogical(condition, "AND").Count > 1)
+        {
+            return false;
+        }
+
+        if (SqlInPredicate.TryParsePredicate(condition, out var inPredicate))
+        {
+            // A negated list, a tuple list and a list holding NULL are not an id set (the last is not two-valued).
+            if (!inPredicate.IsScalar || inPredicate.Negated || inPredicate.HasNull)
+            {
+                return false;
+            }
+
+            column = inPredicate.Columns[0];
+            literals = [.. inPredicate.Rows.Select(row => row[0])];
+            return literals.Count > 0;
+        }
+
+        return TryReadEqualityPredicate(condition, out column, out literals);
+    }
+
+    /// <summary>
+    /// Reads <c>col = literal</c>: a bare column on the left of the equality and a single quoted or numeric literal on
+    /// the right, and nothing else (issue #965).
+    /// </summary>
+    /// <param name="condition">One WHERE predicate, outer parentheses stripped.</param>
+    /// <param name="column">The column name.</param>
+    /// <param name="literals">The literal text, unquoted, as the single element.</param>
+    /// <returns>True when the condition is that equality.</returns>
+    private static bool TryReadEqualityPredicate(string condition, out string column, out List<string> literals)
+    {
+        column = string.Empty;
+        literals = [];
+
+        int eq = condition.IndexOf('=', StringComparison.Ordinal);
+        if (eq <= 0 || eq >= condition.Length - 1)
+        {
+            return false;
+        }
+
+        // <=, >=, !=, <> and == are not the equality this admission is written for.
+        if (condition[eq - 1] is '<' or '>' or '!' or '=' || condition[eq + 1] == '=')
+        {
+            return false;
+        }
+
+        var left = condition[..eq].Trim();
+        var right = condition[(eq + 1)..].Trim();
+        if (!IsSimpleIdentifier(left) || !TryReadLiteralText(right, out var literal))
+        {
+            return false;
+        }
+
+        column = left;
+        literals = [literal];
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the text of a value literal the way a hash-index lookup takes it: one single-quoted string (unquoted) or
+    /// one number. A column reference, a function call, an expression or <c>NULL</c> is refused (issue #965).
+    /// </summary>
+    /// <param name="text">The right-hand side of the predicate.</param>
+    /// <param name="literal">The literal text.</param>
+    /// <returns>True when the text is a single literal.</returns>
+    private static bool TryReadLiteralText(string text, out string literal)
+    {
+        literal = string.Empty;
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        if (text[0] == '\'')
+        {
+            // Exactly one quoted literal: its closing quote has to be the last character of the predicate.
+            if (SqlLiteralScanner.FindClosingQuote(text, 0, out _) != text.Length - 1)
+            {
+                return false;
+            }
+
+            literal = SqlLiteralScanner.Unquote(text);
+            return true;
+        }
+
+        foreach (char c in text)
+        {
+            if (!char.IsAsciiDigit(c) && c is not ('.' or '-' or '+' or 'e' or 'E'))
+            {
+                return false;
+            }
+        }
+
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+        {
+            return false;
+        }
+
+        literal = text;
+        return true;
+    }
+
+    /// <summary>
+    /// True when every literal is one the hash lookup reads exactly as the column stores it (issue #965): an integer
+    /// literal for an INTEGER column, a number for a LONG/REAL column, any literal for a TEXT column. A type the hash
+    /// lookup does not parse by its declared type — a date, a GUID, a blob — is declined, so the scan answers.
+    /// </summary>
+    /// <param name="columnType">The declared type of the filtered column.</param>
+    /// <param name="literals">The literal texts the column must equal.</param>
+    /// <returns>True when every literal is canonical for the column's type.</returns>
+    private static bool LiteralsMatchColumnType(DataType columnType, List<string> literals)
+    {
+        foreach (var literal in literals)
+        {
+            bool fits = columnType switch
+            {
+                DataType.Integer => int.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+                DataType.Long => long.TryParse(literal, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+                DataType.Real => double.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out _),
+                DataType.String => true,
+                _ => false,
+            };
+
+            if (!fits)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -2991,7 +3234,7 @@ public partial class SqlParser
     /// around it does not project, so this is what keeps an optimized query's column set identical
     /// to the same query without an index.
     /// </summary>
-    /// <param name="rows">Rows from <see cref="IVectorQueryOptimizer.ExecuteOptimized"/>.</param>
+    /// <param name="rows">Rows from the optimizer's <c>ExecuteOptimized</c>, filtered or not (issue #965).</param>
     /// <param name="selectClause">The SELECT list.</param>
     /// <param name="distanceAlias">The alias given to the distance expression, if any.</param>
     /// <param name="distanceFunction">The distance function name used by the query.</param>

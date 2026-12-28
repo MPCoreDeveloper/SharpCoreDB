@@ -234,6 +234,87 @@ public sealed class FlatIndex : IVerifiableIndex, IVectorDiagnosable
         return results;
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #965: the exact scan reads every live row anyway, so a filter is applied <em>during</em> the scan and the
+    /// answer is exact — there is no beam to widen and nothing to post-filter after a cut. The filter is asked before
+    /// the distance is computed, so a rejected row costs no arithmetic, and
+    /// <see cref="IVectorCandidateFilter.MaxCandidates"/> stops the scan once that many ids were tested.
+    /// </remarks>
+    public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, IVectorCandidateFilter? filter)
+        => filter is null ? Search(query, k) : SearchFiltered(query, k, filter);
+
+    /// <summary>
+    /// The exact scan restricted to the ids <paramref name="filter"/> accepts (issue #965).
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <param name="filter">The predicate over ids.</param>
+    /// <returns>The accepted rows, nearest first.</returns>
+    private IReadOnlyList<VectorSearchResult> SearchFiltered(
+        ReadOnlySpan<float> query, int k, IVectorCandidateFilter filter)
+    {
+        if (query.Length != _dimensions)
+        {
+            throw new ArgumentException(
+                $"Query vector has {query.Length} dimensions, index requires {_dimensions}");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(k);
+
+        Snapshot snap = _snapshot;
+        int length = snap.Length;
+        if (length == 0 || snap.LiveCount == 0)
+        {
+            return [];
+        }
+
+        var heap = new TopKHeap(Math.Min(k, snap.LiveCount));
+
+        float[] data = snap.Data;
+        long[] ids = snap.Ids;
+        int dims = _dimensions;
+        DistanceFunction metric = _distanceFunction;
+        int? maxCandidates = filter.MaxCandidates;
+        int tested = 0;
+
+        for (int slot = 0; slot < length; slot++)
+        {
+            long id = ids[slot];
+            if (id == Tombstone)
+            {
+                continue;
+            }
+
+            if (maxCandidates is { } max && tested >= max)
+            {
+                // The work bound the caller set: the answer is what was accepted so far, and the caller's
+                // diagnostics carry the limit it was cut by.
+                break;
+            }
+
+            tested++;
+            if (!filter.Accept(id))
+            {
+                continue;
+            }
+
+            float distance = DistanceMetrics.Compute(query, data.AsSpan(slot * dims, dims), metric);
+            heap.TryAdd(id, distance);
+        }
+
+        var results = heap.ToSortedArray();
+
+        // Deterministic total order: distance first, id as the tie-break, so two runs agree.
+        Array.Sort(results, static (a, b) =>
+        {
+            int byDistance = a.Distance.CompareTo(b.Distance);
+            return byDistance != 0 ? byDistance : a.Id.CompareTo(b.Id);
+        });
+
+        return results;
+    }
+
     /// <summary>
     /// The exact scan, with the diagnostics that explain it: how many rows were scanned, how many were
     /// tombstoned, and that the scan necessarily saw every live row.

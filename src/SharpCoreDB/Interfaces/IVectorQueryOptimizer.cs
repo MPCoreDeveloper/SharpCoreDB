@@ -51,12 +51,62 @@ public interface IVectorQueryOptimizer
         bool noEncrypt);
 
     /// <summary>
+    /// Executes an optimized vector search restricted to a key set (issue #965) — the filtered form of
+    /// <see cref="ExecuteOptimized(ITable, string, string, string, object?, int, bool)"/>.
+    /// </summary>
+    /// <param name="table">The table to search.</param>
+    /// <param name="tableName">The table name (for index registry lookup).</param>
+    /// <param name="vectorColumnName">The VECTOR column name used in the distance function.</param>
+    /// <param name="distanceFunctionName">The uppercase function name.</param>
+    /// <param name="queryVector">The query vector (float[], byte[], or JSON string).</param>
+    /// <param name="limit">Maximum number of results (k).</param>
+    /// <param name="noEncrypt">Whether to bypass encryption.</param>
+    /// <param name="filter">The key set the <c>WHERE</c> clause reduced to.</param>
+    /// <returns>
+    /// Pre-sorted results carrying a <c>"distance"</c> key, all of them rows of the key set — fewer than
+    /// <paramref name="limit"/> when the key set holds fewer rows, and empty when it holds none. <see langword="null"/>
+    /// when the optimizer cannot answer the filtered query exactly, in which case the caller scans exactly as it did
+    /// before the filter route existed.
+    /// </returns>
+    /// <remarks>
+    /// A default interface member, so an optimizer written before issue #965 keeps compiling: <see langword="null"/>
+    /// is "I cannot answer a filtered query", which is the scan. It must never answer with the unfiltered top-k —
+    /// that would return rows the <c>WHERE</c> clause excluded.
+    /// </remarks>
+    List<Dictionary<string, object>>? ExecuteOptimized(
+        ITable table,
+        string tableName,
+        string vectorColumnName,
+        string distanceFunctionName,
+        object? queryVector,
+        int limit,
+        bool noEncrypt,
+        VectorKeySetFilter filter) => null;
+
+    /// <summary>
     /// Returns a human-readable explain plan description for EXPLAIN queries.
     /// </summary>
     /// <param name="tableName">The table name.</param>
     /// <param name="columnName">The VECTOR column name.</param>
     /// <returns>Description like "Vector Index Scan (HNSW, ef=50)" or "Vector Full Scan (Exact)".</returns>
     string GetExplainPlan(string tableName, string columnName);
+
+    /// <summary>
+    /// Returns the explain plan of a filtered vector query (issue #965): the plan of
+    /// <see cref="GetExplainPlan(string, string)"/> plus the filter and the beam the query would run with.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The VECTOR column name.</param>
+    /// <param name="filter">The key set the <c>WHERE</c> reduced to, or <see langword="null"/> for no filter.</param>
+    /// <returns>The plan description, naming the filter and the beam.</returns>
+    /// <remarks>
+    /// Additive default member: an optimizer that predates issue #965 describes the unfiltered plan, which is
+    /// accurate for it — such an optimizer scans a filtered query.
+    /// </remarks>
+    string GetExplainPlan(string tableName, string columnName, VectorKeySetFilter? filter) =>
+        filter is null
+            ? GetExplainPlan(tableName, columnName)
+            : $"{GetExplainPlan(tableName, columnName)}, filter={filter.ColumnName} (scanned)";
 
     /// <summary>
     /// Builds or rebuilds a vector index from the current table data.

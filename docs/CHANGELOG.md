@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A filtered vector query uses the graph when its predicate is a key set (issue #965, spec 016 E5, epic #968).**
+  `WHERE collection_id = ? ORDER BY vec_distance_*(embedding, …) LIMIT 10` — the per-collection / per-version /
+  per-tenant shape Munarium.NET's retrieval asks for — used to scan, because `TryExecuteVectorOptimized` refused *any*
+  `WHERE` and `IVectorIndex` had no way to express a predicate. `IVectorIndex` gains `IVectorCandidateFilter`
+  (`bool Accept(long id)`, optional `int? MaxCandidates`) and a filtered `Search(query, k, filter)` as a **default
+  interface member** that throws `NotSupportedException` (a pre-#965 index keeps compiling and the caller scans).
+  `DiskAnnIndex` runs a **predicated beam**: the traversal is the unfiltered one — the frontier still expands through
+  the rejected nodes — and only the emission is filtered; the beam starts at `max(k, L_search)`, doubles per refill up
+  to `min(liveCount, 64 * k)` (`FilteredBeamCeilingFactor`), and stops at `k` accepted, a drained frontier or a spent
+  `MaxCandidates` budget, with `SearchDiagnosed(query, k, filter)` reporting `Rejected`, `RejectionReason = "filter"`,
+  `SearchList`, `RefillCount`, `WorkLimit` and `Exhausted` (a shorter answer is explained, never silent). `FlatIndex`
+  filters during its exact scan (it reads every row anyway — and the filter is asked before the distance is computed);
+  `HnswIndex` **refuses** a filter explicitly (its layered descent has no refill loop that could widen, so post-filtering
+  would return fewer than k without saying so) — decided in the issue and recorded in the spec's edge cases. The SQL
+  admission is narrow: `col = literal` or `col IN (literal, …)` over a hash-indexed column of a keyed table becomes a
+  `VectorKeySetFilter` — the row keys `ITable.FindByIndex` returns, resolved to index ids through the E3 id → row-key
+  map (`VectorIndexManager.TryMapRowKeysToIds`) — and everything else (a range, `AND`/`OR`, `NOT`, a NULL in the list,
+  a locale-collated column, `ORDER BY … DESC`, an index that refuses the filter) still scans exactly as before.
+  `IVectorQueryOptimizer.ExecuteOptimized(…, VectorKeySetFilter)` is an additive default member returning `null`
+  ("scan"), and `GetExplainPlan(table, column, filter)` names the filter and the beam.
+  Pinned by `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnFilteredSearchTests.cs` (11 cases: a 10% predicate returns
+  only matching ids, filtered recall@10 holds the gate the unfiltered graph meets on the same 30 queries, a predicate
+  matching fewer than k returns exactly those with `RejectionReason = "filter"` + drained frontier, zero matches → 0
+  rows, an unfiltered search is identical through `null` / an accept-all filter / the plain overload, the widening is
+  reported (`RefillCount`, `SearchList`), `MaxCandidates` is a real bound, `FlatIndex` matches the exact filtered
+  ranking, `HnswIndex` throws) and `VectorOptimizerFilterTests.cs` (12: equality and `IN` reach the filtered overload
+  and return only matching rows, the answer equals the scan's, zero matches → 0 rows, a range / `AND` / `DESC` / a
+  REAL literal on an INTEGER column never call the optimizer, an HNSW index falls back to the scan, an unfiltered
+  query is unchanged, and the explain plan names filter + beam). Suites: `SharpCoreDB.VectorSearch.Tests`
+  **450/450**; `SqlVectorQueryTests` + `VectorQueryOptimizerTests` + `VectorQueryRowFetchTests` 33/33.
+  **Red proof** was not taken before the code (the
+  tests were written after it in this change); the two behaviours they pin — the `WHERE` refusal at
+  `SqlParser.DML.cs` and `IVectorIndex` having no predicate — are both gone in `git diff`. Not done here: a
+  `BETWEEN` predicate (not an id set without enumerating a range) and a predicated HNSW beam.
 - **EF Core provider: the EF Core 11 temporal shape maps the period columns to regular CLR properties, and
   `TemporalPeriodPropertyBuilder.IsHidden(false)` makes the period columns visible (issue #947, spec 014 FR-4).**
   `ToTable("Employees", b => b.IsTemporal(t => { t.HasPeriodStart(e => e.PeriodStart); t.HasPeriodEnd(e => e.PeriodEnd); }))`

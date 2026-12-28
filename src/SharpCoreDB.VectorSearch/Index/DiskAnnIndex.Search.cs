@@ -11,6 +11,13 @@ using SharpCoreDB.VectorSearch;
 /// <summary>Greedy beam search for <see cref="DiskAnnIndex"/>.</summary>
 public sealed partial class DiskAnnIndex
 {
+    /// <summary>
+    /// The factor a filtered search may widen its beam to before it stops (issue #965): the beam starts at
+    /// <c>max(k, L_search)</c>, doubles per refill, and never passes <c>FilteredBeamCeilingFactor * k</c> (nor the
+    /// live count, which is the most candidates there are).
+    /// </summary>
+    public const int FilteredBeamCeilingFactor = 64;
+
     // Per-thread traversal scratch: a query must not allocate its search state, and the buffers are
     // only ever live inside one search on a thread, so they cannot alias across searches.
     [ThreadStatic] private static PriorityQueue<int, float>? t_frontierScratch;
@@ -40,6 +47,18 @@ public sealed partial class DiskAnnIndex
     /// <returns>Results ordered by ascending distance (closest first).</returns>
     public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, int searchListSize)
         => SearchCore(query, k, searchListSize, counters: null, out _, out _);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The predicated beam (issue #965). The traversal is the unfiltered one â€” the frontier still expands through
+    /// rejected nodes, which is the whole point of a predicated search â€” and only the emission is filtered. When an
+    /// attempt yields fewer than k accepted candidates and the frontier did not drain, the beam doubles up to
+    /// <see cref="FilteredBeamCeilingFactor"/> times k (see <see cref="SearchFilteredCore"/>).
+    /// </remarks>
+    public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, IVectorCandidateFilter? filter)
+        => filter is null
+            ? Search(query, k)
+            : SearchFilteredCore(query, k, _config.QuerySearchListSize, filter, counters: null);
 
     /// <summary>
     /// The beam search, with the diagnostics that explain its answer: how many distance computations it
@@ -83,6 +102,190 @@ public sealed partial class DiskAnnIndex
                 SearchList = Math.Max(k, beamRequest),
                 Exhausted = counters.FrontierDrained,
             });
+    }
+
+    /// <summary>
+    /// The predicated beam search, with the diagnostics that explain its answer (issue #965): how many candidates the
+    /// filter rejected (<see cref="CandidateDiagnostics.Rejected"/> with
+    /// <see cref="CandidateDiagnostics.RejectionReason"/> = <c>filter</c>), the beam it settled on
+    /// (<see cref="CandidateDiagnostics.SearchList"/>), how many times it widened
+    /// (<see cref="CandidateDiagnostics.RefillCount"/>) and whether it ran out of graph
+    /// (<see cref="CandidateDiagnostics.Exhausted"/>). An answer shorter than <paramref name="k"/> is explained by
+    /// those counters, never silent.
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <param name="filter">The predicate over index ids, or <see langword="null"/> for the unfiltered diagnostics.</param>
+    /// <param name="searchListSize">Beam width for this query; the configured floor when null.</param>
+    /// <returns>The candidates plus their diagnostics.</returns>
+    public CandidateBatch<VectorSearchResult> SearchDiagnosed(
+        ReadOnlySpan<float> query, int k, IVectorCandidateFilter? filter, int? searchListSize = null)
+    {
+        if (filter is null)
+        {
+            return SearchDiagnosed(query, k, searchListSize);
+        }
+
+        var counters = new SearchCounters();
+        int beamRequest = searchListSize ?? _config.QuerySearchListSize;
+        IReadOnlyList<VectorSearchResult> results = SearchFilteredCore(query, k, beamRequest, filter, counters);
+
+        return new CandidateBatch<VectorSearchResult>(
+            results,
+            new CandidateDiagnostics
+            {
+                Requested = k,
+                CandidateLimit = counters.BeamUsed,
+                Fetched = counters.Fetched,
+                Accepted = results.Count,
+                Rejected = counters.Rejected,
+                // A filtered search names the filter first: that is what a shorter answer has to be explained by.
+                // Only a search whose filter rejected nothing leaves the older reason in place.
+                RejectionReason = counters.Rejected > 0
+                    ? "filter"
+                    : counters.TombstoneRejected > 0 ? "tombstone" : null,
+                DistanceComputations = counters.DistanceComputations,
+                Visited = counters.Visited,
+                RefillCount = counters.Refills,
+                WorkLimit = filter.MaxCandidates,
+                SearchList = counters.BeamUsed,
+                Exhausted = counters.FrontierDrained,
+            });
+    }
+
+    /// <summary>
+    /// The predicated beam search (issue #965). The traversal is <see cref="SearchCore"/>'s, unchanged: the frontier
+    /// expands through the nodes the filter rejects, because a selective predicate is only reachable through them.
+    /// Only the emission is filtered, and the answer is refilled by widening the beam: it starts at
+    /// <c>max(k, L_search)</c>, doubles after each attempt that produced fewer than k accepted candidates, and stops
+    /// at k accepted, at a spent work budget (<see cref="IVectorCandidateFilter.MaxCandidates"/>), at a drained
+    /// frontier (nothing more is reachable) or at <c>min(liveCount, FilteredBeamCeilingFactor * k)</c>.
+    /// </summary>
+    /// <param name="query">The query vector.</param>
+    /// <param name="k">Maximum number of results.</param>
+    /// <param name="searchListSize">The configured beam floor.</param>
+    /// <param name="filter">The predicate over index ids.</param>
+    /// <param name="counters">
+    /// The work counters, or <see langword="null"/> on the plain path â€” which then allocates one, because the refill
+    /// loop needs the "did the frontier drain" answer to know whether widening can still find anything.
+    /// </param>
+    /// <returns>The accepted candidates ordered by ascending distance.</returns>
+    private IReadOnlyList<VectorSearchResult> SearchFilteredCore(
+        ReadOnlySpan<float> query,
+        int k,
+        int searchListSize,
+        IVectorCandidateFilter filter,
+        SearchCounters? counters)
+    {
+        if (query.Length != _config.Dimensions)
+        {
+            throw new ArgumentException(
+                $"Query vector has {query.Length} dimensions, index requires {_config.Dimensions}");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(k);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(searchListSize);
+        ArgumentNullException.ThrowIfNull(filter);
+
+        SearchCounters traversal = counters ?? new SearchCounters();
+
+        if (_liveCount == 0)
+        {
+            // An empty index is exhausted rather than cut: there was nothing to find.
+            traversal.MarkDrained();
+            return [];
+        }
+
+        Graph? graph = _graph;
+        if (graph is null)
+        {
+            EnsureBuilt();
+            graph = _graph;
+        }
+
+        if (graph is null || graph.EntrySlot < 0)
+        {
+            traversal.MarkDrained();
+            return [];
+        }
+
+        int beam = Math.Max(k, searchListSize);
+        int ceiling = FilteredBeamCeiling(k, beam);
+        int tested = 0;
+        bool budgetSpent = false;
+        VectorSearchResult[] results = [];
+
+        while (true)
+        {
+            traversal.BeamUsed = beam;
+            int rejectedByFilter = 0;
+            int rejectedByTombstone = 0;
+
+            List<(int Slot, float Distance)> hits = GreedySearchCore(query, beam, graph, excludeSlot: -1, traversal);
+            var accepted = new List<VectorSearchResult>(Math.Min(k, hits.Count));
+
+            foreach ((int slot, float distance) in hits)
+            {
+                if (accepted.Count == k)
+                {
+                    break;
+                }
+
+                long id = _ids[slot];
+                if (id == Tombstone)
+                {
+                    rejectedByTombstone++;
+                    continue;
+                }
+
+                if (filter.MaxCandidates is { } maxCandidates && tested >= maxCandidates)
+                {
+                    budgetSpent = true;
+                    break;
+                }
+
+                tested++;
+                if (!filter.Accept(id))
+                {
+                    rejectedByFilter++;
+                    continue;
+                }
+
+                accepted.Add(new VectorSearchResult(id, distance));
+            }
+
+            // The answer is copied out of the per-thread traversal scratch: the next attempt reuses it.
+            results = [.. accepted];
+            traversal.Fetched = hits.Count;
+            traversal.Rejected = rejectedByFilter;
+            traversal.TombstoneRejected = rejectedByTombstone;
+
+            // k accepted is the answer; a spent budget, a drained frontier or the ceiling means a refill cannot add
+            // anything â€” the shorter answer is then the true one and the diagnostics say which of the three it was.
+            if (accepted.Count >= k || budgetSpent || traversal.FrontierDrained || beam >= ceiling)
+            {
+                break;
+            }
+
+            beam = (int)Math.Min(ceiling, (long)beam * 2);
+            traversal.Refills++;
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// The widest beam a filtered search may widen to (issue #965): <see cref="FilteredBeamCeilingFactor"/> times k,
+    /// capped at the live count and never below the beam it starts with.
+    /// </summary>
+    /// <param name="k">The number of results asked for.</param>
+    /// <param name="beam">The beam the search starts at.</param>
+    /// <returns>The beam ceiling for this query.</returns>
+    private int FilteredBeamCeiling(int k, int beam)
+    {
+        long factorCeiling = (long)FilteredBeamCeilingFactor * k;
+        long capped = Math.Min(_liveCount, factorCeiling);
+        return (int)Math.Max(beam, capped);
     }
 
     /// <summary>
@@ -313,6 +516,21 @@ public sealed partial class DiskAnnIndex
 
         /// <summary>Gets or sets a value indicating whether the traversal drained the frontier.</summary>
         public bool FrontierDrained { get; set; }
+
+        /// <summary>Gets or sets the beam width the last filtered attempt used (issue #965).</summary>
+        public int BeamUsed { get; set; }
+
+        /// <summary>Gets or sets how many candidates the last filtered attempt's traversal produced (issue #965).</summary>
+        public int Fetched { get; set; }
+
+        /// <summary>Gets or sets how many candidates the filter rejected in the last filtered attempt (issue #965).</summary>
+        public int Rejected { get; set; }
+
+        /// <summary>Gets or sets how many tombstoned candidates the last filtered attempt skipped (issue #965).</summary>
+        public int TombstoneRejected { get; set; }
+
+        /// <summary>Gets or sets how many times a filtered search doubled its beam and ran the traversal again.</summary>
+        public int Refills { get; set; }
 
         /// <summary>Count one distance computation.</summary>
         public void CountDistance() => DistanceComputations++;
