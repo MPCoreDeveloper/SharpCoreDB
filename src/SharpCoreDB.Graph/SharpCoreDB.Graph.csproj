@@ -10,7 +10,7 @@
     <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
-    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309</NoWarn>
+    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309;CS8602</NoWarn>
 
     <PackageId>SharpCoreDB.Graph</PackageId>
     <Authors>MPCoreDeveloper</Authors>

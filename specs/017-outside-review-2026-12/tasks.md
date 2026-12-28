@@ -93,7 +93,7 @@ sizes the convergence epic in weeks).
 
 ## Phase 4 — Hygiene, weight
 
-- [ ] T040 **#988** *(S per step, M total)* Nullability and hiding codes out of the root `NoWarn`, project by project;
+- [x] T040 **#988** *(S per step, M total)* Nullability and hiding codes out of the root `NoWarn`, project by project;
       one version property; one solution file; one reference switch. Mechanical commits only.
 - [x] T041 **#990** *(S)* Move `Examples/Web/Orchardcore` out; no build/CI/solution reference left; the examples
       readme links to the new home.

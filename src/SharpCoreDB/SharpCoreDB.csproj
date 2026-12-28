@@ -33,7 +33,7 @@
     <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
     
     <!-- Suppress only StyleCop warnings that conflict with project style -->
-    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309;S3267;S1135;S1144;S1172;S2325;S1186;S927;S1006;S4144</NoWarn>
+    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309;S3267;S1135;S1144;S1172;S2325;S1186;S927;S1006;S4144;CS8601;CS8602;CS8604;CS8625;CS8629</NoWarn>
     
     <!-- Dynamic PGO: tiered JIT with profile-guided optimization. The two properties that used to sit
          here (TieredPGOOptimize, PublishTieredAot) do not exist in the .NET 11 SDK and were silent no-ops

@@ -19,15 +19,15 @@
     <!-- CS0618: Obsolete usage (we have explicit comments for linq2db .Connection deprecation) -->
     <NoWarn>$(NoWarn);CS0618</NoWarn>
     <!-- CS8625, CS8602, CS0168, CS0108, CS0114, CS8765, CS1584, CS1658: Nullability, hiding, unused vars, XML cref issues (quick suppression for clean build; address in targeted PRs if critical) -->
-    <NoWarn>$(NoWarn);CS8625;CS8602;CS0168;CS0108;CS0114;CS8765;CS1584;CS1658</NoWarn>
+    <NoWarn>$(NoWarn);CS0168;CS1584;CS1658</NoWarn>
     <!-- xUnit analyzers: CS7022 (benchmark entry points), xUnit1031 (blocking tasks in tests), xUnit1051 (CancellationToken in tests), xUnit2013, xUnit2031 - acceptable for benchmarks/tests -->
     <NoWarn>$(NoWarn);CS7022;xUnit1031;xUnit1051;xUnit2013;xUnit2031</NoWarn>
     <!-- CS8604, CS8601, CS1572, CS1573: Remaining nullability and XML doc issues in Server.Core, EF Core, etc. -->
-    <NoWarn>$(NoWarn);CS8604;CS8601;CS1572;CS1573</NoWarn>
+    <NoWarn>$(NoWarn);CS1572;CS1573</NoWarn>
     <!-- AVLN5001: Avalonia obsolete Watermark → PlaceholderText (UI-only, low priority) -->
     <NoWarn>$(NoWarn);AVLN5001</NoWarn>
     <!-- CS8629, CA1416, CS0649: Remaining nullable, platform-specific (PerformanceCounter on Windows-only examples), and unassigned field warnings (low impact) -->
-    <NoWarn>$(NoWarn);CS8629;CA1416;CS0649</NoWarn>
+    <NoWarn>$(NoWarn);CA1416;CS0649</NoWarn>
   </PropertyGroup>
 
   <!-- The 2.1.x line (master) uses net11.0 + C# 15 across the whole suite.
