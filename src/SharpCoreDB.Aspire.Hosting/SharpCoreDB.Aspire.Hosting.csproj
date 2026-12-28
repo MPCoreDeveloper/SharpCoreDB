@@ -66,7 +66,7 @@
     <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageReference Include="Grpc.Net.ClientFactory" Version="2.85.0" />
     <PackageReference Include="Grpc.Net.Common" Version="2.85.0" />
-    <PackageReference Include="Hex1b" Version="0.176.0" />
+    <PackageReference Include="Hex1b" Version="0.177.0" />
     <PackageReference Include="KubernetesClient" Version="21.0.41" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.1.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
