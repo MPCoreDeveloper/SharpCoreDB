@@ -77,8 +77,11 @@ storage, a block in a `.scdb`) and restored on the next open — without a rebui
 - an insert, an update or a delete of an embedding moves the fingerprint, so the artifact is cleared rather than
   restored against rows it never saw.
 
-What is still open (epic #968): vector writes keep the live index in step (#963), filtered vector search (#965), the
-vector-index-aware GraphRAG cost model (#964), the identity and documentation contract (#967) and quantization (#966).
+What is still open (epic #968): quantization and the on-disk decision (#966, gated on a 1M-vector measurement). Vector
+writes keeping the live index in step (#963), filtered vector search (#965), the vector-index-aware GraphRAG cost model
+(#964) and the identity/documentation contract (#967) have landed since. The identity this page names — `diskann`,
+`1.0.0-csharp-vamana`, `vector.diskann.v1` — is pinned by
+`tests/SharpCoreDB.VectorSearch.Tests/DiskAnnContractTests.cs`, so a change to either string breaks that test first.
 
 ## C# equivalent
 
@@ -118,6 +121,9 @@ manager.BuildIndex(table, "docs", "embedding", VectorIndexType.DiskAnn, diskAnn:
 - `tests/SharpCoreDB.Tests/Vector/DiskAnnParameterCopyTests.cs` — the logical copy preserves the parameter list.
 - `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnIndexTests.cs`, `DiskAnnTuningTests.cs`, `DiskAnnIncrementalTests.cs` —
   the graph itself (recall crossover, pruning, incremental inserts).
+- `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnContractTests.cs` — the pinned identity (`diskann`,
+  `1.0.0-csharp-vamana`, `vector.diskann.v1`), the `1 - cos` sign convention, the `max(k, L_search)` beam floor and
+  "empty index = exhausted" (issue #967).
 
 ```powershell
 dotnet build tests/SharpCoreDB.VectorSearch.Tests/SharpCoreDB.VectorSearch.Tests.csproj -c Release -f net11.0

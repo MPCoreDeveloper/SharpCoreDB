@@ -433,8 +433,13 @@ Dataset Size    Recommended Approach              Memory
 10K - 100K     HNSW (M=16, ef=200)               100 MB - 1 GB
 100K - 1M      HNSW + scalar quantization         250 MB - 2.5 GB
 1M - 10M       HNSW + binary quantization          200 MB - 2 GB
-> 10M          DiskANN (future Phase 5)            Disk-based
+> 10M          DiskANN (RAM-resident today)         Not validated
 ```
+
+> **Correction (issue #967):** this row used to read `DiskANN (future Phase 5) … Disk-based`. The `DISKANN` engine that
+> shipped in 2.1 is an **in-memory** Vamana graph — there is no on-disk adjacency, no memory mapping and no product
+> quantization on the search path — and nothing is measured above 100K vectors. The on-disk/quantization decision is
+> gated on a 1M-vector measurement (issue #966); see [`DISKANN.md`](DISKANN.md) for what is measured.
 
 ---
 

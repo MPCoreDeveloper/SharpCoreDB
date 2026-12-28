@@ -81,20 +81,24 @@ var recall = index.MeasureRecallAgainstExact(flatIndex, k: 10, queries);
 Honesty matters more than a headline:
 
 - It is an **in-memory** Vamana graph. There is no memory-mapped adjacency and no product quantization on the search
-  path yet — so the SSD-resident, billion-scale DiskANN positioning is **not** what ships today. That gap, and the
-  wording that overstated it, are tracked as issue #967, with the quantization/on-disk decision gated on a 1M-vector
-  measurement in issue #966.
+  path yet — so the SSD-resident, billion-scale DiskANN positioning is **not** what ships today. The wording that
+  overstated this (the "on-disk hierarchical graph … excellent for > 10M vectors" claim and its repeats) was corrected
+  in issue #967; the quantization/on-disk decision itself is gated on a 1M-vector measurement in issue #966.
 - SQL index parameters (`USING DISKANN(max_neighbors = 64, query_list_size = 200)`) are read, validated and persisted
   with the definition since #960, and since #961 a built graph survives a restart (the artifact carries the engine
   identity and the parameter map, and is discarded when either disagrees with the definition) — see
   [`DISKANN_SQL_DDL.md`](DISKANN_SQL_DDL.md).
-- Filtered vector queries currently scan; a predicated beam search is #965.
+- A filtered vector query uses the graph when its predicate is a key set (`Search(query, k, IVectorCandidateFilter)`,
+  since #965): the traversal is the unfiltered one, the beam widens until `k` accepted results or a drained frontier,
+  and `SearchDiagnosed` says which. Any other `WHERE` still scans.
 
 ## Roadmap
 
 Epic **#968 — DiskANN as a first-class engine**:
 #960 config · #961 persistence · #962 row resolution (k rows, not the table) · #963 write maintenance · #965 filtered
-search · #964 GraphRAG/hybrid use of the index · #967 contract pins + doc corrections · #966 quantization, gated.
+search · #964 GraphRAG/hybrid use of the index · #967 contract pins + doc corrections (`DiskAnnContractTests` pins the
+engine identity, the `1 - cos` sign convention, the `max(k, L_search)` beam floor and "empty = exhausted") · #966
+quantization, gated.
 
 Every one of those came from reading this checkout; the evidence per gap (file:line) lives in
 [`../../specs/016-diskann-in-the-engine/spec.md`](../../specs/016-diskann-in-the-engine/spec.md).

@@ -9,8 +9,9 @@ using SharpCoreDB.Services;
 
 /// <summary>
 /// Configuration for DiskANN-style vector index (munarium-inspired).
-/// Focuses on high-recall approximate nearest neighbor search with selective disk access.
-/// Parameters tuned for recall vs. latency/memory trade-off (crossover testing recommended).
+/// Tunes a high-recall approximate nearest-neighbour search over a graph that is held <b>in memory</b>: the engine
+/// has no disk-resident adjacency and no selective disk access (issue #967 corrected the earlier wording that claimed
+/// it), so these knobs trade recall against latency and memory, not against I/O.
 /// <para>
 /// The same knobs are the <c>USING DISKANN ( key = value, … )</c> DDL parameter list (issue #960): the bounds are
 /// checked by <see cref="DiskAnnParameters"/>, the one place that owns them, so a value the statement accepts can

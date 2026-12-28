@@ -120,10 +120,11 @@ the claims that are *not* true yet are listed under **Do not say**.
 ## Do not say (the claims that would be wrong today)
 
 - **Not** "on-disk", "memory-mapped", "SSD-resident" or "billion-scale": the engine is an in-memory Vamana graph. Issue
-  #967 corrects the source docs that overstated this; the on-disk decision is gated on a measurement in #966.
+  #967 corrected the source docs that overstated this; the on-disk decision is gated on a measurement in #966.
 - **Not** "recall 100%" — recall is measured against the exact index (80.6% at L_search=128, 94.9% at L_search=512 on the
   recorded corpus), and it is a tunable trade, not a guarantee.
-- **Not** "SQL-tunable parameters" or "persists across restarts" *for a DISKANN index* yet — that is #960 and #961.
-- **Not** "filtered vector search" — a `WHERE` currently scans (#965).
+- **Fine to say now** (they shipped): SQL knobs — `USING DISKANN (max_neighbors = 64, query_list_size = 200)` (#960);
+  a built graph survives a restart (#961); a `WHERE` that reduces to a key set is answered from the graph (#965). Still
+  **not** "any filter uses the index" — any other `WHERE` scans.
 - Do not compare against another product's benchmark number; quote the ratio against SharpCoreDB's own exact scan and
   link the notes file.
