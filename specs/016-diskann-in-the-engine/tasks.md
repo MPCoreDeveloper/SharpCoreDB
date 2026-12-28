@@ -116,14 +116,23 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 
 ## Phase 7 — E6 (#964): the graph libraries use the vector index — S/M
 
-- [ ] T035 `SqlIntegration/GraphRagSqlOptions.cs`: `UseVectorIndex` (default `false`).
-- [ ] T036 `GraphRAG/VectorSearchIntegration.cs`: `CreateEmbeddingTableAsync` declares a vector index instead of a plain
+- [x] T035 `SqlIntegration/GraphRagSqlOptions.cs`: `UseVectorIndex` (default `false`).
+- [x] T036 `GraphRAG/VectorSearchIntegration.cs`: `CreateEmbeddingTableAsync` declares a vector index instead of a plain
   index on the `VECTOR` column; `SemanticSimilaritySearchAsync` answers from a live `IVectorIndex` when the opt-in is
   set, and keeps today's cache/scan otherwise (same result shape).
-- [ ] T037 `Graph/HybridGraphVectorOptimizer.cs:143-157`: use `TableStatistics.HasVectorIndex` in the vector cost
+- [x] T037 `Graph/HybridGraphVectorOptimizer.cs:143-157`: use `TableStatistics.HasVectorIndex` in the vector cost
   estimate (index-shaped vs `rows × 0.01 ms`); keep the no-index behaviour byte-identical.
-- [ ] T038 `GraphRagVectorIndexTests` + `HybridGraphVectorOptimizerTests` (red first).
-- [ ] T039 `docs/CHANGELOG.md` entry; `docs/Vectors/GRAPHRAG_WITH_DISKANN_EXAMPLE.md` corrected to what now exists.
+- [x] T038 `GraphRagVectorIndexTests` + `HybridGraphVectorOptimizerTests` (red first).
+- [x] T039 `docs/CHANGELOG.md` entry; `docs/Vectors/GRAPHRAG_WITH_DISKANN_EXAMPLE.md` corrected to what now exists.
+
+> **E6 implementation notes (issue #964).** T036's index route goes through the planner
+> (`ORDER BY vec_distance_cosine(embedding, @q) LIMIT k`), gated on `information_schema.indexes` declaring a vector
+> index on the embedding column: the live graph lives in the database's own scoped `VectorIndexManager` and its
+> id → row-key map is internal to `SharpCoreDB.VectorSearch`, so the planner is the one supported way to ask the index
+> for a top-k. When the engine declines the index (`#1056` finding 2, `#962`) the same statement scans and the answer
+> stays correct. T037 leaves the selectivity rule untouched for `HasVectorIndex == false` and decides the order from the
+> two cost estimates when it is `true`. The index reports a hit's distance as a `float`, so the index leg and the cache
+> leg agree to ~1e-7, not byte for byte — the ranking is equal, the last bit is not.
 
 ## Phase 8 — E7 (#967): identity and documentation are a contract — S
 

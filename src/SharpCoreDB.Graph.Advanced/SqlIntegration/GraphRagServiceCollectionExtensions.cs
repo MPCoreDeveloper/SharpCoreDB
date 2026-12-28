@@ -48,7 +48,9 @@ public static class GraphRagServiceCollectionExtensions
             var db = sp.GetRequiredService<IDatabase>() as Database
                 ?? throw new InvalidOperationException("GRAPH_RAG SQL integration requires concrete Database registration.");
             var opts = sp.GetRequiredService<GraphRagSqlOptions>();
-            return new GraphRagEngine(db, opts.GraphTableName, opts.EmbeddingTableName, opts.EmbeddingDimensions);
+            // Issue #964: the engine carries the options, so the UseVectorIndex opt-in registered here reaches the
+            // semantic leg of every GRAPH_RAG query.
+            return new GraphRagEngine(db, opts.GraphTableName, opts.EmbeddingTableName, opts.EmbeddingDimensions, opts);
         });
 
         services.TryAddSingleton<IGraphRagProvider>(sp =>

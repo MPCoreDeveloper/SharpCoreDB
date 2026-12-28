@@ -9,6 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+
+- **GraphRAG and the hybrid optimizer use the vector index the table declares, instead of a full cosine scan (issue
+  #964, spec 016 G8/US6, epic DiskANN E6).** GraphRAG's semantic leg was an O(N) `CosineDistance` loop over a
+  process-wide `EmbeddingCache` or over every row of the embedding table; the table it created declared a plain
+  `CREATE INDEX … ON t(embedding)` on the `VECTOR` column — an index that cannot answer a similarity query at all; and
+  `HybridGraphVectorOptimizer.EstimateVectorSearchCost` took `TableStatistics.HasVectorIndex` and ignored it (its own
+  comment: "All rows must be scanned"), so graph-then-vector vs vector-then-graph was decided for a scan an index would
+  have answered in log time.
+  - **T035** — `GraphRagSqlOptions.UseVectorIndex`, an opt-in that defaults to **false**: no existing answer moves.
+  - **T036** — `CreateEmbeddingTableAsync` takes the index kind
+    (`CreateEmbeddingTableAsync(db, table, dims, VectorIndexType.DiskAnn)`) and declares
+    `CREATE VECTOR INDEX … USING HNSW|DISKANN|FLAT` (the HNSW spelling is what #984 restored; the kind is new).
+    `SemanticSimilaritySearchAsync(db, table, query, GraphRagSqlOptions, topK)` answers from the declared index when
+    the opt-in is set: the declaration is read from `information_schema.indexes` (`index_type` HNSW / DISKANN / FLAT on
+    the `embedding` column — a plain index there does not count) and the top-k comes from
+    `ORDER BY vec_distance_cosine(embedding, @q) LIMIT k`, the statement the planner resolves against the live
+    `IVectorIndex` and whose hits it turns into rows through the id → row-key map (#962). It is a statement and not a
+    handle because the live graph belongs to the database's own scoped `VectorIndexManager` and that map is internal to
+    `SharpCoreDB.VectorSearch`; when the engine declines the index (a graph that saw none of the rows, #1056 finding 2;
+    a hit that no longer resolves, #962; a host that never registered `AddVectorSupport`) the same statement scans and
+    the answer stays correct. Everything else is today's path, unchanged — the process cache when it holds the table,
+    the column scan otherwise, the same `(nodeId, similarityScore)` shape and the same `1 - distance` clamp to [0, 1].
+    `GraphRagEngine` accepts the options as an optional fifth constructor parameter, and `AddSharpCoreDBGraphRagSql`
+    hands the options it registered to it, so the switch reaches `GRAPH_RAG` queries too.
+  - **T037** — `HybridGraphVectorOptimizer.EstimateVectorSearchCost` reads `HasVectorIndex`: with an index the vector
+    leg costs `log2(rows) × L_search` distance computations (`L_search` 50) plus one keyed row fetch per hit; without
+    one it stays `rows × 0.01 ms`, byte for byte. With an index the recommended order is decided by the two estimates
+    (graph-then-vector pays a per-row distance computation for every row the traversal kept, vector-then-graph pays one
+    graph lookup per hit); without one the selectivity comparison is the rule it always was.
+  - **T038** — `tests/SharpCoreDB.Graph.Advanced.Tests/GraphRagVectorIndexTests.cs` (8 cases: `UseVectorIndex` defaults
+    to false, a DiskANN table declares `USING DISKANN`, the semantic leg answers the node the process cache cannot see,
+    the opt-in keeps today's answer when no index is declared and when the switch is off, the index leg matches the
+    exact top-k on a small corpus, a 120-vector DISKANN corpus holds the 0.9 recall gate, and `GraphRagEngine` carrying
+    the options ranks that same index-only node out of `SearchAsync`) plus four cases in
+    `tests/SharpCoreDB.Tests/Graph/HybridGraphVectorOptimizerTests.cs` (scan-shaped cost without an index, log-shaped
+    with one, the order flipping to vector-first on the same statistics, and the selectivity rule kept without an
+    index).
+  - **T039** — `docs/Vectors/GRAPHRAG_WITH_DISKANN_EXAMPLE.md` rewritten to the API that exists: it showed
+    `db.AddVectorSupport(…)`, `db.GetVectorIndex(…)`, `index.Manifest`, `GraphRagProjection`,
+    `PerformGraphRagSearchAsync` and a `result.Manifest`, none of which exist.
+  Totals: `GraphRagVectorIndexTests` 8/8, `GraphRag*` (vector-index + hybrid + GraphRag classes) 25/25, the whole
+  `SharpCoreDB.Graph.Advanced.Tests` suite **77/77**, `HybridGraphVectorOptimizerTests` 12/12,
+  `HybridGraphVectorOptimizerTests` + `VectorSearchIntegrationTests` 13/13, and `SharpCoreDB.VectorSearch.Tests`
+  (`SqlVectorQueryTests` + `VectorQueryOptimizerTests` + `VectorQueryRowFetchTests` + `VectorIndexManagerTests`)
+  **53/53**; all builds 0 errors. Not done here: the index leg reaches the graph through the planner rather than
+  through an `IVectorIndex` handle (no public handle on a database's scoped manager exists); the fusion leg
+  (`HybridSemanticSimilaritySearchAsync`) stays a scan — only `SemanticSimilaritySearchAsync` honours the opt-in; the
+  index still does not see rows inserted after `CREATE VECTOR INDEX`, so a caller that wants the index must rebuild it
+  after ingesting (that is the engine's #1056 finding 2 fallback, not a GraphRAG choice); and the index reports a hit's
+  distance as a `float`, so the index leg agrees with the cache leg to ~1e-7, not byte for byte.
+
 - **Writes keep the live vector index in step — or drop it (issue #963, spec 016 G5/US4, epic #968).** An `INSERT`,
   `UPDATE` or `DELETE` of an embedding never told the index anything: `index.Add` was called from one place in
   production (the bulk build), `SharpCoreDB` held no reference to `IVectorIndex` at all, and a row inserted after
