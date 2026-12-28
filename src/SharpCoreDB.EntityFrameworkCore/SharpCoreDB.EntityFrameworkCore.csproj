@@ -68,8 +68,8 @@
   </ItemGroup>
 
   <!-- Allow the EF Core test project to reach the internal members it pins. FormatSqlValue is internal because
-       SharpCoreDBDatabaseProvider and SharpCoreDBRelationalDatabase each carry a copy of the SQL literal formatter
-       and only SqlValueFormattingTests exercises both (nothing instantiates SharpCoreDBRelationalDatabase). -->
+       SqlValueFormattingTests pins the SQL literal contract of the formatter directly (SharpCoreDBRelationalDatabase
+       now forwards to the provider's one copy). -->
   <ItemGroup>
     <InternalsVisibleTo Include="SharpCoreDB.EntityFrameworkCore.Tests" />
   </ItemGroup>

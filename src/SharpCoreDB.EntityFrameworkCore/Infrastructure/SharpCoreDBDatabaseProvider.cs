@@ -133,6 +133,15 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
                 cols.Add(col);
                 vals.Add(FormatSqlValue(val));
             }
+
+            // Issue #1082: a complex type mapped to JSON (ToJson()) is the one `json` column its document lives in
+            // and has no flattened properties, so the document is written here.
+            foreach (var jsonComplexProperty in entry.EntityType.EnumerateJsonComplexProperties())
+            {
+                cols.Add(jsonComplexProperty.ComplexType.GetContainerColumnName()!);
+                vals.Add(FormatSqlValue(SharpCoreDBJsonColumns.Serialize(entry, jsonComplexProperty)));
+            }
+
             if (cols.Count == 0) return;
 
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
@@ -177,6 +186,16 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
                 else if (entry.IsModified(prop))
                     setClauses.Add($"{col} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
             }
+
+            // Issue #1082: the JSON document of a complex type mapped with ToJson(). The whole document is rewritten
+            // from the entry's current state, so a change to any member of the complex type lands in the column.
+            foreach (var jsonComplexProperty in entry.EntityType.EnumerateJsonComplexProperties())
+            {
+                setClauses.Add(
+                    $"{jsonComplexProperty.ComplexType.GetContainerColumnName()} = " +
+                    FormatSqlValue(SharpCoreDBJsonColumns.Serialize(entry, jsonComplexProperty)));
+            }
+
             if (setClauses.Count == 0 || whereClauses.Count == 0) return;
 
             string? historySql = null;
@@ -264,6 +283,14 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             {
                 vals.Add(FormatSqlValue(entry.GetOriginalValue(prop)));
             }
+        }
+
+        // Issue #1082: a JSON-mapped complex type's document is a column of the history table too, copied from the
+        // row's original state like every other column here.
+        foreach (var jsonComplexProperty in entry.EntityType.EnumerateJsonComplexProperties())
+        {
+            cols.Add(jsonComplexProperty.ComplexType.GetContainerColumnName()!);
+            vals.Add(FormatSqlValue(SharpCoreDBJsonColumns.Serialize(entry, jsonComplexProperty, original: true)));
         }
 
         return $"INSERT INTO {tableName}{SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix} " +

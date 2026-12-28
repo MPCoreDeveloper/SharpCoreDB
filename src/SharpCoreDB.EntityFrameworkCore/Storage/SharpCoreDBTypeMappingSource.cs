@@ -25,6 +25,9 @@ public class SharpCoreDBTypeMappingSource : RelationalTypeMappingSource
     private static readonly RelationalTypeMapping _guidMapping =
         new StringTypeMapping("TEXT", System.Data.DbType.String);
 
+    /// <summary>Issue #1082: the mapping of the JSON column of a structural type mapped with <c>ToJson()</c>.</summary>
+    private static readonly SharpCoreDBJsonTypeMapping _jsonMapping = new();
+
     private static readonly Dictionary<Type, RelationalTypeMapping> _typeMappings = new()
     {
         [typeof(int)] = new IntTypeMapping("INTEGER"),
@@ -66,6 +69,20 @@ public class SharpCoreDBTypeMappingSource : RelationalTypeMappingSource
     protected override RelationalTypeMapping? FindMapping(in RelationalTypeMappingInfo mappingInfo)
     {
         var clrType = mappingInfo.ClrType;
+
+        // Issue #1082: a structural type mapped to JSON (ComplexProperty(..., b => b.ToJson())) is one column. EF Core
+        // asks for that column's mapping with JsonTypePlaceholder as the CLR type and the container's column type (when
+        // one is configured) as the store type; the engine's declared json column type of issue #957 is the answer
+        // unless the consumer named another store type.
+        if (clrType == typeof(JsonTypePlaceholder))
+        {
+            return mappingInfo.StoreTypeNameBase is null
+                || mappingInfo.StoreTypeNameBase.Equals(
+                    SharpCoreDBJsonTypeMapping.StoreTypeName, StringComparison.OrdinalIgnoreCase)
+                ? _jsonMapping
+                : null;
+        }
+
         if (clrType != null && _typeMappings.TryGetValue(clrType, out var mapping))
         {
             return mapping;

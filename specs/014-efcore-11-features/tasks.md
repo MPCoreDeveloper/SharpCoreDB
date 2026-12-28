@@ -71,10 +71,11 @@ GitHub issue and **not started** by this delivery.
   Done (#1079): `ComplexTypeTests.Migration_ToTheComplexTypeModel_CreatesTheFlattenedColumns_AndTheEngineRunsIt` on both
   layouts — the model differ → generator → engine sequence, the SQL (`"Address_PostalCode" TEXT NOT NULL`,
   `"Shipping_PostalCode" TEXT,`, `CREATE INDEX "IX_Customers_Address_PostalCode" …`) and a round-tripping row — and
-  `ComplexTypeTests.ComplexTypeMappedToJson_FailsWithTheNamedColumnNameMessage` holds the JSON row: the mapping fails
-  with "Property 'JsonCustomer.Address#Address.PostalCode' cannot have both a column name ('Address_PostalCode') and a
-  JSON property name ('PostalCode') configured", i.e. the provider's flattened-column naming (#945) is what stands in the
-  way now, not the engine (SQL/JSON shipped in #959/#1078).
+  the JSON row was then pinned as a failure (`ComplexTypeMappedToJson_FailsWithTheNamedColumnNameMessage`: "Property
+  'JsonCustomer.Address#Address.PostalCode' cannot have both a column name ('Address_PostalCode') and a JSON property
+  name ('PostalCode') configured", the provider's flattened-column naming of #945 standing in the way, not the engine).
+  Closed by #1082: a ToJson() complex type is now one json column with json_extract path reads (JsonColumnTests, 9 cases
+  on both layouts), and the #1079 pin became the positive `ComplexTypeTests.ComplexTypeMappedToJson_NowBuildsAsOneJsonColumn`.
 - [x] T013 [US2] Cover the EF 11 bug-fix scenarios (nested comparison, null complex `ReloadAsync`, TPT, TPH JSON note);
   red proof, EF suite green, `docs/CHANGELOG.md`.
   Done (#1079): nested comparison + nested `ExecuteUpdate` (`NestedProperty_Comparison_And_ExecuteUpdate_…`, already
@@ -165,6 +166,8 @@ GitHub issue and **not started** by this delivery.
   run of this issue. Still open: the SC-1..SC-7 measurement is the epic's close-out and waits for **#1078** (the JSON
   rows), and two rows of this issue stay recorded rather than pinned (TPT, and the split-query concurrency exception —
   see T013 and T008).
+
+- **#1082** - the JSON-column half of #1078 (ToJson() on a complex property): landed (SharpCoreDBJsonTypeMapping, VisitJsonScalar -> json_extract, the flattened naming skips a JSON-mapped complex type, SharpCoreDBJsonColumns on INSERT/UPDATE; JsonColumnTests 9 cases on both layouts). Open: an owned type mapped to JSON, a JSON column on TPT/TPC, ExecuteUpdate of a JSON member.
 
 ## Status (2026-12-28) - what closes the epic
 

@@ -277,6 +277,11 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
             columns.Add($"{columnName} {columnType}{collationClause}");
         }
 
+        foreach (var (jsonColumn, jsonColumnType, _) in JsonColumns(entityType))
+        {
+            columns.Add($"{jsonColumn} {jsonColumnType}");
+        }
+
         return $"CREATE TABLE {tableName}{SharpCoreDBTemporalPropertyExtensions.HistoryTableSuffix} ({string.Join(", ", columns)})";
     }
 
@@ -306,7 +311,32 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
             columns.Add($"{columnName} {columnType}{collationClause}{nullable}{primaryKey}{autoIncrement}");
         }
 
+        foreach (var (jsonColumn, jsonColumnType, jsonIsNullable) in JsonColumns(entityType))
+        {
+            columns.Add($"{jsonColumn} {jsonColumnType}{(jsonIsNullable ? "" : " NOT NULL")}");
+        }
+
         return $"CREATE TABLE {tableName} ({string.Join(", ", columns)})";
+    }
+
+    /// <summary>
+    /// Issue #1082: the JSON columns of one entity — one per complex property mapped with <c>ToJson()</c>. The
+    /// flattened property walk leaves the members of a JSON-mapped complex type out (they are JSON properties of this
+    /// one document), so the column itself is named here: its name is the container column
+    /// (<c>Contact</c>) and its type the engine's declared <c>json</c> column type of issue #957 unless the consumer
+    /// configured another one.
+    /// </summary>
+    /// <param name="entityType">The entity whose JSON columns are wanted.</param>
+    /// <returns>The column name, its store type and its nullability.</returns>
+    private static IEnumerable<(string ColumnName, string ColumnType, bool IsNullable)> JsonColumns(IEntityType entityType)
+    {
+        foreach (var complexProperty in entityType.EnumerateJsonComplexProperties())
+        {
+            yield return (
+                complexProperty.ComplexType.GetContainerColumnName()!,
+                complexProperty.ComplexType.GetContainerColumnType() ?? SharpCoreDBJsonTypeMapping.StoreTypeName,
+                complexProperty.IsNullable);
+        }
     }
 
     private string? GetPropertyCollation(IEntityType entityType, IProperty property)
@@ -333,6 +363,13 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
 
     private static string GetColumnType(IProperty property)
     {
+        // Issue #1082: a property inside a structural type mapped to JSON (ToJson()) shares the one column of that
+        // container — the engine's declared json column type of issue #957, which validates every write as JSON.
+        if (property.DeclaringType.GetContainerColumnName() is not null)
+        {
+            return property.DeclaringType.GetContainerColumnType() ?? SharpCoreDBJsonTypeMapping.StoreTypeName;
+        }
+
         // Period columns of a temporal entity (issue #802) are stored as ISO-like text
         // ("yyyy-MM-dd HH:mm:ss.fff"): ordered comparisons work as text and EF reads them back as strings for the
         // DateTime value converter.
