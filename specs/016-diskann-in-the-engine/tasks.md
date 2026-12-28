@@ -136,15 +136,29 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 
 ## Phase 8 — E7 (#967): identity and documentation are a contract — S
 
-- [ ] T040 `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnContractTests.cs`: `EngineId`, `EngineRevision`, `FeatureBit`,
+- [x] T040 `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnContractTests.cs`: `EngineId`, `EngineRevision`, `FeatureBit`,
   `1 - cosine` values, dimension check before allocation, non-finite refusal, `max(k, L_search)`, empty = exhausted; the
   class comment names Munarium.NET's `EngineId@EngineRevision` fingerprint as the reason the strings are pinned.
-- [ ] T041 Correct `Index/VectorIndexType.cs:26-32` (the on-disk/mmap/>10M claim), `Storage/VectorStorageFormat.cs:52`
+- [x] T041 Correct `Index/VectorIndexType.cs:26-32` (the on-disk/mmap/>10M claim), `Storage/VectorStorageFormat.cs:52`
   (`(FLAT or HNSW)`), `docs/Vectors/README.md`, `docs/Vectors/DISKANN_SQL_DDL.md` §"Integration Notes".
-- [ ] T042 `docs/CHANGELOG.md` entry naming the corrected claims (the constitution keeps unflattering corrections in the
+- [x] T042 `docs/CHANGELOG.md` entry naming the corrected claims (the constitution keeps unflattering corrections in the
   record).
-- [ ] T043 Re-read every "DiskANN" claim in `docs/Vectors/*` and `README.md` against the code; anything that cannot be
+- [x] T043 Re-read every "DiskANN" claim in `docs/Vectors/*` and `README.md` against the code; anything that cannot be
   shown is rewritten or gated by E8.
+
+> **E7 implementation notes (issue #967).** `DiskAnnContractTests` (14 cases, all green) pins the identity by value —
+> `diskann`, `1.0.0-csharp-vamana`, `vector.diskann.v1` — plus the manifest that carries it, the `1 - cos` sign
+> convention (parallel 0 / orthogonal 1 / antiparallel 2, through `DistanceMetrics`, through the norm-hoisted traversal
+> form and through what `Search` reports), the dimension check and the non-finite refusal *before* the store touches its
+> buffer (`EstimatedMemoryBytes` is unchanged, which is how "before allocation" is observable), the effective beam
+> `max(k, L_search)` as `SearchDiagnosed` reports it, "empty index = exhausted" and a narrow beam over 400 vectors as
+> the cut-not-exhausted counterpart. The wording pass found more than the three sites T041 named: `DiskAnnConfig`'s
+> summary claimed "selective disk access", `docs/Vectors/TECHNICAL_SPEC.md`'s scaling table still listed
+> `DiskANN (future Phase 5) … Disk-based`, `docs/Vectors/README.md` said the knobs were only settable from C#,
+> `docs/Vectors/DISKANN.md` claimed filtered queries scan and listed #960/#961/#965/#967 as open, and so did the root
+> `README.md` and `docs/promo/linkedin/POST.md`'s "Do not say" list. `DISKANN_SQL_DDL.md` has no "Integration Notes"
+> section any more (it was rewritten by #960/#961) — its open-work paragraph was the equivalent claim and was corrected
+> instead. No behaviour changed; the on-disk/quantization decision stays gated on E8's 1M-vector measurement (#966).
 
 ## Phase 9 — E8 (#966): quantization, then the on-disk decision (spike + decision, gated) — L, decision-gated
 

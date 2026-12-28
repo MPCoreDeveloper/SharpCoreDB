@@ -112,8 +112,12 @@ CREATE VECTOR INDEX vx ON docs(embedding) USING DISKANN;
 SELECT id FROM docs ORDER BY vec_distance_l2(embedding, '[...]') LIMIT 10;
 ```
 
-The rest of the DiskANN work (SQL index parameters, restart persistence, filtered search, GraphRAG using the index) is
-tracked openly in epic [#968](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/968).
+SQL knobs (`USING DISKANN (max_neighbors = 64, …)`), restart persistence without a rebuild, filtered queries answered
+from the graph when the predicate is a key set, and GraphRAG reading the index all landed since. The engine identity
+(`diskann`, `1.0.0-csharp-vamana`, `vector.diskann.v1`) is pinned by `DiskAnnContractTests`. The graph is in memory
+today — no memory-mapped adjacency and no product quantization on the search path; the remaining DiskANN work
+(quantization, the on-disk decision, gated on a 1M-vector measurement) is tracked openly in epic
+[#968](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/968).
 
 ## Optional extensions
 

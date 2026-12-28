@@ -27,7 +27,7 @@ Vector search in SharpCoreDB is **fully implemented and production-ready** with:
 
 ### Core Components
 - ✅ **HNSW Index** - Hierarchical Navigable Small World graphs
-- ✅ **DiskANN Index (Vamana graph)** - robust prune with α = 1.2, greedy beam search, incremental insert, tombstones + compaction, sealed graph artifact, diagnosed search — see [`DISKANN.md`](DISKANN.md) for the measured recall/latency curve and the SQL/C# usage
+- ✅ **DiskANN Index (Vamana graph)** - robust prune with α = 1.2, greedy beam search, incremental insert, tombstones + compaction, sealed graph artifact, diagnosed search — see [`DISKANN.md`](DISKANN.md) for the measured recall/latency curve and the SQL/C# usage. The graph is **RAM-resident**: no memory-mapped adjacency, no product quantization on the search path, so the SSD-resident billion-scale DiskANN design is not what ships today (issue #967 corrected the wording that claimed it; the on-disk/quantization decision is gated on the 1M-vector measurement in #966)
 - ✅ **Distance Metrics** - Cosine, Euclidean, Dot Product, Hamming
 - ✅ **Quantization** - Scalar and Binary quantization for memory efficiency
 - ✅ **Flat Index** - Brute-force search for small datasets
@@ -234,7 +234,9 @@ CREATE VECTOR INDEX idx_vectors_diskann ON table_name(vector_col)
 USING DISKANN;
 ```
 
-The SQL DDL selects the index kind. The graph parameters are set from C# through `DiskAnnConfig`:
+The statement selects the index kind, and the graph knobs are declared in it — `USING DISKANN (max_neighbors = 64,
+query_list_size = 200)` — or set from C# through `DiskAnnConfig` (both spellings are the same knob table; see
+[`DISKANN_SQL_DDL.md`](DISKANN_SQL_DDL.md)):
 
 ```csharp
 var index = new DiskAnnIndex(new DiskAnnConfig

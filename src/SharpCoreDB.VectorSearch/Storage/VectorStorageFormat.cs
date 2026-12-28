@@ -56,7 +56,7 @@ public static class VectorStorageFormat
     /// <summary>Metadata key suffix for the index name.</summary>
     public const string IndexNameSuffix = ":name";
 
-    /// <summary>Metadata key suffix for the index type (FLAT or HNSW).</summary>
+    /// <summary>Metadata key suffix for the index type (FLAT, HNSW or DISKANN — issue #967).</summary>
     public const string IndexTypeSuffix = ":type";
 
     /// <summary>Metadata key suffix for the original CREATE VECTOR INDEX SQL.</summary>

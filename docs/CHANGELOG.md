@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **DiskANN: the engine identity is a pinned contract, and the claims the code does not support are corrected (issue
+  #967, spec 016 §3 G9 / §5 US7, epic #968).** `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnContractTests.cs` (14 cases)
+  spells the three identity strings out by value — `EngineId = "diskann"`, `EngineRevision = "1.0.0-csharp-vamana"`,
+  `FeatureBit = ArtifactFeatures.DiskAnn` (`vector.diskann.v1`) — and checks the manifest that carries them and the
+  feature bit its reader requires, because **Munarium.NET** builds an index version's fingerprint as
+  `EngineId + "@" + EngineRevision`: a silent revision change here renames somebody else's stored index versions. The
+  same class pins the distance sign convention (`1 - cos`, so parallel 0, orthogonal 1, antiparallel 2 — through
+  `DistanceMetrics`, through the norm-hoisted traversal form and through what `Search` reports), the effective beam
+  `max(k, L_search)`, that a dimension mismatch and a non-finite coordinate are refused **before** the store touches its
+  buffer, and that an **empty index is exhausted, not cut** (with a narrow-beam search over 400 vectors as the
+  cut-not-exhausted counterpart). **The corrected claims** — documentation that overstated the engine, kept in the
+  record because a correction belongs there: `VectorIndexType.DiskAnn`'s XML doc said "on-disk hierarchical graph …
+  Combines memory-mapped layers with selective disk reads. Excellent for >10M vectors" and `DiskAnnConfig`'s summary
+  claimed "selective disk access" — the engine is a **RAM-resident Vamana graph** with no memory-mapped adjacency and no
+  product quantization on the search path; `VectorStorageFormat.IndexTypeSuffix` said the index type is
+  "(FLAT or HNSW)"; `docs/Vectors/TECHNICAL_SPEC.md`'s scaling table listed `DiskANN (future Phase 5) … Disk-based`
+  above 10M (nothing is measured past 100K); `docs/Vectors/README.md` claimed the graph knobs were only settable from C#
+  (the `USING DISKANN ( … )` knob list has existed since #960) and never said the graph is in memory; and
+  `docs/Vectors/DISKANN.md`, `docs/Vectors/DISKANN_SQL_DDL.md`, the root `README.md` and
+  `docs/promo/linkedin/POST.md`'s "Do not say" list still described #960/#961/#964/#965/#967 as open work. Nothing here
+  changes behaviour: it is a test class and a wording pass. The on-disk/quantization decision stays gated on the
+  1M-vector measurement in #966.
+
 - **ANSI SQL:2023 SQL/JSON spellings in the `Native` surface (issue #958, tier 3b of the SQL/JSON epic).** The standard
   spellings now answer beside SQLite's `json_*` ones: `JSON_VALUE(doc, path [RETURNING type] [{ERROR|NULL|DEFAULT e} ON
   EMPTY] [{ERROR|NULL|DEFAULT e} ON ERROR])`, `JSON_QUERY(doc, path [RETURNING type] [WITH|WITHOUT [ARRAY] WRAPPER]

@@ -25,9 +25,14 @@ public enum VectorIndexType
     Hnsw,
 
     /// <summary>
-    /// Munarium-inspired DiskANN-style graph index (on-disk hierarchical graph with high-recall ANN).
-    /// Combines memory-mapped layers with selective disk reads. Excellent for >10M vectors.
-    /// Added in v2.1 RC inspired by munarium-datastore/vector_diskann.rs.
+    /// DiskANN-style (Vamana) graph index — approximate nearest-neighbour search by greedy beam search over a
+    /// <b>RAM-resident</b> graph of the vectors themselves.
+    /// Vectors, ids and adjacency live in memory: nothing is memory-mapped and no product quantization sits on the
+    /// search path, so the SSD-resident, billion-scale DiskANN design is <b>not</b> what this type implements
+    /// (issue #967 corrected the earlier "on-disk hierarchical graph … excellent for > 10M vectors" wording here).
+    /// What is measured is recall against the exact <see cref="Flat"/> oracle: marginal below ~20K vectors, decisive at
+    /// 100K (see <c>docs/Vectors/PERFORMANCE_NOTES.md</c>). Added in 2.1, inspired by
+    /// munarium-datastore/vector_diskann.rs.
     /// </summary>
     DiskAnn,
 }
