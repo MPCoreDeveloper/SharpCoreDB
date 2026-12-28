@@ -143,6 +143,93 @@ public sealed class ComplexTypeTests : IDisposable
         Assert.Contains("Address_PostalCode", sql, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Issue #1079 (spec 014 T012): the migration from an empty database to the complex-type model runs. The model
+    /// differ derives the operations from the design-time model, the generator writes the flattened columns
+    /// (<c>Address_PostalCode</c>, <c>Shipping_Street</c>, ...) plus the index over <c>Address_PostalCode</c>, the engine
+    /// executes every command, and the table round-trips a row afterwards.
+    /// </summary>
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void Migration_ToTheComplexTypeModel_CreatesTheFlattenedColumns_AndTheEngineRunsIt(string mode)
+    {
+        using var context = CreateContext(NewPath(mode));
+        var designTimeModel = context.GetService<IDesignTimeModel>().Model;
+        var operations = context.GetService<IMigrationsModelDiffer>()
+            .GetDifferences(null, designTimeModel.GetRelationalModel());
+        var commands = context.GetService<IMigrationsSqlGenerator>().Generate(operations, designTimeModel);
+        string sql = string.Join("\n", commands.Select(command => command.CommandText));
+
+        Assert.Contains("\"Address_PostalCode\" TEXT NOT NULL", sql, StringComparison.Ordinal);
+        Assert.Contains("\"Address_Street\" TEXT NOT NULL", sql, StringComparison.Ordinal);
+        Assert.Contains("\"Shipping_PostalCode\" TEXT,", sql, StringComparison.Ordinal);
+        Assert.Contains(
+            "CREATE INDEX \"IX_Customers_Address_PostalCode\" ON \"Customers\" (\"Address_PostalCode\")",
+            sql,
+            StringComparison.Ordinal);
+
+        var connection =
+            (SharpCoreDB.EntityFrameworkCore.Storage.SharpCoreDBConnection)context.Database.GetDbConnection();
+        connection.Open();
+        foreach (var command in commands)
+        {
+            connection.DbInstance!.ExecuteSQL(command.CommandText.TrimEnd(';', '\r', '\n'));
+        }
+
+        Seed(context);
+
+        var ann = context.Customers.AsNoTracking().Single(customer => customer.Id == 1);
+        Assert.Equal("1000AA", ann.Address.PostalCode);
+        Assert.Equal("2000BB", ann.Shipping!.PostalCode);
+        Assert.Null(context.Customers.AsNoTracking().Single(customer => customer.Id == 2).Shipping);
+    }
+
+    /// <summary>
+    /// Issue #1079 (spec 014 T012): a complex type mapped to a JSON column
+    /// (<c>ComplexProperty(..., b =&gt; b.ToJson())</c>) fails while the model is built, with the message the matrix
+    /// quotes for the row: the provider's flattened-column naming (issue #945) writes a column name onto a JSON-mapped
+    /// complex type. That is the recorded state of the *Complex types and JSON columns* row — the provider still needs a
+    /// <c>StructuralJsonTypeMapping</c> and a <c>QuerySqlGenerator.VisitJsonScalar</c> (issue #1078).
+    /// </summary>
+    [Fact]
+    public void ComplexTypeMappedToJson_FailsWithTheNamedColumnNameMessage()
+    {
+        using var context = new JsonComplexContext(
+            new DbContextOptionsBuilder<JsonComplexContext>()
+                .UseSharpCoreDB($"Data Source={NewPath("directory")};Password=Complex123;Cache=Shared")
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+                .Options);
+
+        var error = Assert.Throws<InvalidOperationException>(
+            () => context.Model.FindEntityType(typeof(JsonCustomer)));
+
+        Assert.Contains("cannot have both a column name ('Address_PostalCode')", error.Message, StringComparison.Ordinal);
+        Assert.Contains("and a JSON property name ('PostalCode') configured", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Issue #1079 (spec 014 T013): EF Core 11's null-complex-property fix (dotnet/efcore#37559) — a row whose optional
+    /// complex property is NULL reloads through <c>ReloadAsync</c> and keeps it null, while the required complex
+    /// property beside it is read again.
+    /// </summary>
+    [Fact]
+    public async Task NullComplexProperty_SurvivesReloadAsync()
+    {
+        using var context = CreateContext(NewPath("directory"));
+        context.Database.EnsureCreated();
+        Seed(context);
+
+        var bob = context.Customers.Single(customer => customer.Id == 2);
+        Assert.Null(bob.Shipping);
+
+        await context.Entry(bob).ReloadAsync();
+
+        Assert.Null(bob.Shipping);
+        Assert.Equal("Side 2", bob.Address.Street);
+        Assert.Equal("3000CC", bob.Address.PostalCode);
+    }
+
     private sealed class PathResolver(ComplexContext context)
     {
         public string Path { get; } = context.Database.GetConnectionString()!
@@ -170,6 +257,32 @@ public sealed class Customer
     public Address Address { get; set; } = new();
 
     public Address? Shipping { get; set; }
+}
+
+public sealed class JsonCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+
+    public Address Address { get; set; } = new();
+}
+
+/// <summary>
+/// Issue #1079 (spec 014 T012): the same complex type mapped to a JSON column with <c>ToJson()</c> — the mapping the
+/// *Complex types and JSON columns* row records as blocked on provider work.
+/// </summary>
+public sealed class JsonComplexContext(DbContextOptions<JsonComplexContext> options) : DbContext(options)
+{
+    public DbSet<JsonCustomer> Customers => Set<JsonCustomer>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+        => modelBuilder.Entity<JsonCustomer>(b =>
+        {
+            b.ToTable("JsonCustomers");
+            b.HasKey(customer => customer.Id);
+            b.ComplexProperty(customer => customer.Address, address => address.ToJson());
+        });
 }
 
 public sealed class ComplexContext(DbContextOptions<ComplexContext> options) : DbContext(options)

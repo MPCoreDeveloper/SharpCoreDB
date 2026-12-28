@@ -28,6 +28,17 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
         // so that "HasKey + int property" produces a generated value on insert.
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
+            // Issue #1079: an owned type's key belongs to its owner (the ownership's FK, or the ordinal of a collection
+            // row), so the loop leaves owned types alone. It also writes the facet on the property's metadata instead
+            // of going through modelBuilder.Entity(entityType.ClrType): that call answers "cannot be configured as
+            // non-owned because it has already been configured as owned" (an owned collection item) or "cannot be
+            // added to the model because its CLR type has been configured as a shared type" (one CLR type owned by
+            // two navigations), which took every such model out of the provider.
+            if (entityType.FindOwnership() is not null)
+            {
+                continue;
+            }
+
             var pk = entityType.FindPrimaryKey();
             if (pk is null)
                 continue;
@@ -37,9 +48,7 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
                 if ((property.ClrType == typeof(int) || property.ClrType == typeof(long)) &&
                     property.ValueGenerated == ValueGenerated.Never)
                 {
-                    modelBuilder.Entity(entityType.ClrType)
-                        .Property(property.Name)
-                        .ValueGeneratedOnAdd();
+                    ((IMutableProperty)property).ValueGenerated = ValueGenerated.OnAdd;
                 }
             }
         }
@@ -80,10 +89,12 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
                     continue;
                 }
 
-                modelBuilder.Entity(entityType.ClrType)
-                    .Property(property.Name)
-                    .HasConversion(converter)
-                    .HasColumnType("TEXT"); // Reliable TEXT (ISO-8601) storage like SQLite
+                // Issue #1079: the converter is written on the property's metadata (the same facet HasConversion +
+                // HasColumnType fill in), so an owned type's property no longer goes through
+                // modelBuilder.Entity(entityType.ClrType) - the call that refused every owned model.
+                var mutable = (IMutableProperty)property;
+                mutable.SetValueConverter(converter);
+                mutable.SetColumnType("TEXT"); // Reliable TEXT (ISO-8601) storage like SQLite
             }
         }
 

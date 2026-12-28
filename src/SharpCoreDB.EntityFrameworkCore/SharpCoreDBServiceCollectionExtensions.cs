@@ -40,12 +40,17 @@ public static class SharpCoreDBServiceCollectionExtensions
             .TryAdd<IDatabaseProvider, SharpCoreDBDatabaseProviderService>()
             .TryAdd<Microsoft.EntityFrameworkCore.Storage.IDatabase, SharpCoreDBDatabaseProvider>() // ✅ Custom IDatabase with SaveChanges + simplified CompileQuery
             .TryAdd<IDatabaseCreator, SharpCoreDBDatabaseCreator>()
+            // Issue #1079: the history repository (Migrations/SharpCoreDBHistoryRepository) needs
+            // IRelationalDatabaseCreator; the provider registered only IDatabaseCreator, so Database.Migrate() could
+            // not be activated at all.
+            .TryAdd<IRelationalDatabaseCreator, SharpCoreDBDatabaseCreator>()
             .TryAdd<IRelationalConnection, SharpCoreDBRelationalConnection>()
             .TryAdd<IRelationalTypeMappingSource, SharpCoreDBTypeMappingSource>()
             .TryAdd<IModificationCommandBatchFactory, SharpCoreDBModificationCommandBatchFactory>()
             .TryAdd<IQuerySqlGeneratorFactory, SharpCoreDBQuerySqlGeneratorFactory>()
             .TryAdd<ISqlGenerationHelper, SharpCoreDBSqlGenerationHelper>()
             .TryAdd<IMigrationsSqlGenerator, SharpCoreDBMigrationsSqlGenerator>()
+            .TryAdd<IHistoryRepository, SharpCoreDBHistoryRepository>()
             .TryAdd<IUpdateSqlGenerator, SharpCoreDBUpdateSqlGenerator>()
             .TryAdd<IMethodCallTranslatorPlugin, SharpCoreDBMethodCallTranslatorPlugin>()
             .TryAdd<IAggregateMethodCallTranslatorPlugin, SharpCoreDBAggregateMethodCallTranslatorPlugin>()
