@@ -4,9 +4,11 @@
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-26 on `master` (Release build, CI filter): core suite **10 081 / 0 failed / 1 skipped**;
 > the package suites as last measured on 2026-12-25: server integration **999 / 0 / 0**, VectorSearch **372 / 0**,
-> EF Core **180 / 0**, linq2db **99 / 0**, plus nine further test projects (Analytics 393, CQRS 99, EventSourcing 90,
+> EF Core **328 / 0** (re-measured 2026-12-28 for issue #1079: the whole EF suite, 328 passed, 0 failed, 0 skipped),
+> linq2db **99 / 0**, plus nine further test projects (Analytics 393, CQRS 99, EventSourcing 90,
 > Functional 98, Functional.Dapper 3, Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44,
-> Provider.Sync 137, Search 272 — **1 159 / 0**): **12 890 tests, 0 failed**; `SharpCoreDB.CI.slnf` **0 errors** ·
+> Provider.Sync 137, Search 272 — **1 159 / 0**): **13 038 tests, 0 failed** with the EF count as re-measured
+> (**12 890** at the other suites' own measurement); `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
 > **2.3.21** makes a process kill during a transaction harmless on both layouts: single-file logs only the pages a
 > transaction changes to a reused undo log (`<db>.scdb.txn.bak`, one write and one flush per captured range), directory
@@ -149,7 +151,7 @@
 | Package | Purpose | Key capabilities in v2.0 |
 |---------|---------|--------------------------|
 | `SharpCoreDB.Data.Provider` | ADO.NET provider | `DbConnection`/`DbCommand`/`DbDataReader`, transactions, parameterized queries; v2.0 provider fast paths (span-based detection, `OPTIONALLY` check) |
-| `SharpCoreDB.EntityFrameworkCore` | EF Core provider | Provider services, query translation, Guid/ULID keyed entities, reliable two-query relationship materialization, temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, `<table>_History`, `TemporalAll`/`TemporalAsOf` (`TemporalPeriodMappingTests`) |
+| `SharpCoreDB.EntityFrameworkCore` | EF Core provider | Provider services, query translation, Guid/ULID keyed entities, reliable two-query relationship materialization, temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, `<table>_History`, `TemporalAll`/`TemporalAsOf` (`TemporalPeriodMappingTests`), migrations applied by `Database.Migrate()` (`SharpCoreDBHistoryRepository`, issue #1079; `EfCore11MigrationTests`) |
 | `SharpCoreDB.Extensions` | Productivity extensions | Dapper helpers, health checks, optional FluentMigrator integration |
 | `SharpCoreDB.Provider.YesSql` | YesSql integration | Storage provider components for YesSql/Orchard-style patterns |
 | `SharpCoreDB.Provider.Sync` | Dotmim.Sync provider | Sync adapter, tracking/tombstones, metadata/scope builders, cloud/offline sync |

@@ -177,6 +177,42 @@ public sealed class EfCore11CompatibilityTests : IDisposable
         Assert.DoesNotContain("CAST", sql, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Issue #1079 (spec 014 T006): the matrix row "More compact SQL for null handling (<c>NULLIF</c>, null-propagation
+    /// simplification)". EF Core 11 compacts a conditional that answers NULL for one value into
+    /// <c>NULLIF(column, value)</c>; the engine has the function (<c>SqlParser.DML.cs</c> <c>EvalNullIf</c>, with
+    /// SQLite's storage-class comparison), so this pin holds the three halves together: the SQL EF 11 prints, the rows
+    /// it answers, and the engine's own <c>NULLIF</c> over the provider's connection.
+    /// </summary>
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("single-file")]
+    public void NullIf_IsWhatEF11EmitsForAConditionalNull_AndTheEngineAnswersIt(string mode)
+    {
+        using var context = Seed(mode);
+
+        var query = context.Blogs.OrderBy(b => b.Id).Select(b => b.Name == "alpha" ? null : b.Name);
+        Assert.Contains("NULLIF(\"b\".\"Name\", 'alpha')", query.ToQueryString(), StringComparison.Ordinal);
+        Assert.Equal(new string?[] { null, "beta", "gamma" }, query.ToList());
+
+        var connection =
+            (SharpCoreDB.EntityFrameworkCore.Storage.SharpCoreDBConnection)context.Database.GetDbConnection();
+        connection.Open();
+
+        // The engine answers NULL when both arguments are equal and the first one otherwise.
+        object? equal = ScalarOf(connection.DbInstance!, "SELECT NULLIF(10, 10) AS v");
+        Assert.True(equal is null or DBNull, $"NULLIF(10, 10) answered '{equal ?? "null"}' instead of NULL.");
+        object? different = ScalarOf(connection.DbInstance!, "SELECT NULLIF(10, 20) AS v");
+        Assert.Equal(10L, Convert.ToInt64(different, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private static object? ScalarOf(SharpCoreDB.Interfaces.IDatabase instance, string sql)
+        => ((System.Collections.IEnumerable)instance.ExecuteQuery(sql))
+            .Cast<System.Collections.Generic.IDictionary<string, object>>()
+            .Single()
+            .Values
+            .Single();
+
     [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]

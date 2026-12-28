@@ -47,6 +47,43 @@ by `tests/SharpCoreDB.EntityFrameworkCore.Tests` only.
 dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.21
 ```
 
+## Migrations
+
+`Database.Migrate()` runs the migrations of the context's assembly: the provider keeps EF Core's history table
+(`__EFMigrationsHistory`) through its own `SharpCoreDBHistoryRepository` (issue #1079) and writes the DDL through
+`SharpCoreDBMigrationsSqlGenerator`.
+
+EF Core 11 changed three things a migrations project notices, and the provider's answer to each:
+
+- **The EF tools packages no longer reference `Microsoft.EntityFrameworkCore.Design`** (dotnet/efcore#37739). A project
+  that scaffolds migrations with `dotnet ef` must reference it directly — neither the tools nor this provider brings it
+  in transitively:
+
+  ```xml
+  <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1" PrivateAssets="all" />
+  ```
+
+- **Scaffolded migration class names include the migration ID** — the migration with id `20261118152232_AddBlog` becomes
+  the class `_20261118152232_AddBlog` (the underscores can trip CA1707 if that rule is an error in your project). The
+  provider applies such migrations unchanged; `EfCore11MigrationTests` pins one.
+- **The snapshot records the latest migration id** (`ModelSnapshot.LastMigrationId`) and EF Core warns
+  (`OldMigrationVersionWarning`) instead of throwing when the snapshot was created by an older EF major version;
+  `Migrate()` lets the warning through and applies the migration.
+
+Two limits worth knowing before you reach for the CLI:
+
+- `Migrate()` with no migrations in the assembly logs EF 11's `MigrationsNotFound` error and returns; EF Core 11.0.1
+  defines that event at `LogLevel.Error`, so the exception the docs describe needs
+  `options.ConfigureWarnings(w => w.Throw(RelationalEventId.MigrationsNotFound))`. Either way the call no longer silently
+  does nothing.
+- The idempotent script writer (`dotnet ef migrations script --idempotent`) is refused with a named
+  `NotSupportedException`: the engine has no `IF … END IF` block, so the provider cannot emit the guarded script. Use
+  `dotnet ef database update` (`Database.Migrate()`) instead.
+
+Not supported yet (issue #1079): `EnsureCreated` on a model with an owned type (`OwnsOne`) — the database creator writes
+one `CREATE TABLE` per entity type, so the owned type asks for the owner's table a second time and the engine answers
+"Table … already exists". Complex types mapped to columns (issue #945) are unaffected.
+
 ## DateTime Handling (Reliable Pattern)
 
 `SharpCoreDB.EntityFrameworkCore` handles the temporal CLR types using the same proven approach as the official SQLite provider and LiteDB:
