@@ -184,6 +184,39 @@ public static class SharpCoreDBDbFunctionsExtensions
     }
 
     /// <summary>
+    /// Issue #1078: whether the JSON search value is one of the nodes the JSON path selects — the counterpart of EF Core
+    /// 11's SQL Server <c>EF.Functions.JsonContains</c> (EF Core 11.0.1 ships no such method in the relational base, so
+    /// the provider carries its own, as it did for <c>DateTrunc</c>). Translated by
+    /// <see cref="SharpCoreDBJsonMethodCallTranslator"/> to the engine's <c>JSON_CONTAINS(doc, search[, path[, mode]])</c>
+    /// — a T-SQL profile spelling (SQL Server 2025, issue #1051) that the engine answers only while the connection runs
+    /// <c>Dialect=TSql</c>. On any other dialect the translation is refused by name instead of emitting SQL the engine
+    /// cannot run.
+    /// </summary>
+    /// <param name="functions">The DbFunctions instance.</param>
+    /// <param name="json">The JSON document.</param>
+    /// <param name="searchValue">The value to look for; its SQL type decides which JSON nodes it can match.</param>
+    /// <param name="path">The JSON path the search is restricted to (a wildcard names the elements to search).</param>
+    /// <param name="searchMode">The search mode: <c>1</c> compares strings as a <c>LIKE</c> pattern.</param>
+    /// <returns><c>1</c> when the search value is found, <c>0</c> when it is not, <c>NULL</c> when the path selects nothing.</returns>
+    /// <example>
+    /// <code>
+    /// // A connection whose connection string carries Dialect=TSql
+    /// context.Docs.Where(d =&gt; EF.Functions.JsonContains(d.Doc, "x", "$.tags[*]") == 1);
+    /// </code>
+    /// </example>
+    [Experimental(SharpCoreDBDiagnostics.ExperimentalJsonApi)]
+    public static int JsonContains(
+        this DbFunctions functions,
+        object json,
+        object searchValue,
+        string? path = null,
+        int? searchMode = null)
+    {
+        throw new InvalidOperationException(
+            $"{nameof(JsonContains)} is a database function and can only be used in LINQ to Entities queries.");
+    }
+
+    /// <summary>
     /// Translates to GRAPH_TRAVERSE(startNodeId, relationshipColumn, maxDepth, strategy).
     /// </summary>
     /// <param name="startNodeId">Starting node ID.</param>

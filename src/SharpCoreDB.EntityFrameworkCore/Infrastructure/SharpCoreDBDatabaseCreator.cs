@@ -244,6 +244,21 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
                 yield return $"CREATE VECTOR INDEX IX_{tableName}_{column} ON {tableName}({column}) USING {parts[1]}";
             }
         }
+
+        // Issue #1078: the JSON path indexes declared with HasJsonIndex(d => d.Doc, "$.Address.City") — the engine's
+        // CREATE JSON INDEX … FOR ('$.path') of issue #957, the same statement the migrations generator emits.
+        if (entityType.GetTableName() is { } jsonTable &&
+            entityType.FindAnnotation(SharpCoreDBJsonIndexExtensions.JsonIndexAnnotation)?.Value is string[] jsonIndexes)
+        {
+            foreach (var spec in jsonIndexes)
+            {
+                var parts = spec.Split('|', 2);
+                var column = entityType.FindProperty(parts[0])?.GetColumnName() ?? parts[0];
+                var name = SharpCoreDBJsonIndexExtensions.IndexName(jsonTable, column, parts[1]);
+                var literal = parts[1].Replace("'", "''", StringComparison.Ordinal);
+                yield return $"CREATE JSON INDEX {name} ON {jsonTable}({column}) FOR ('{literal}')";
+            }
+        }
     }
 
     private string BuildHistoryTableSql(IEntityType entityType)

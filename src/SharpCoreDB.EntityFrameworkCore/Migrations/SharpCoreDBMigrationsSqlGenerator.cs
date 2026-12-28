@@ -216,6 +216,12 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             return;
         }
 
+        if (JsonIndexPath(operation, model) is { } jsonPath)
+        {
+            GenerateCreateJsonIndex(operation, jsonPath, builder);
+            return;
+        }
+
         builder.Append("CREATE ");
 
         if (operation.IsUnique)
@@ -322,6 +328,84 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
 
         return FindIndex(operation.Table, operation.Name, model)?
             .FindAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation)?.Value as string;
+    }
+
+    /// <summary>
+    /// Generates the engine's <c>CREATE JSON INDEX name ON table(column) FOR ('$.path')</c> for a JSON path index
+    /// (issue #1078) — the statement <c>EnsureCreated</c> emits for <c>HasJsonIndex</c>, and the one the engine reads
+    /// for a path index (issue #957). A path index covers exactly one column and one path; an operation naming several
+    /// columns cannot be one and is refused by name instead of emitting DDL the engine would read as something else.
+    /// </summary>
+    /// <param name="operation">The create-index operation carrying the JSON path.</param>
+    /// <param name="path">The declared JSON path (<c>$.Address.City</c>).</param>
+    /// <param name="builder">The command list builder.</param>
+    /// <exception cref="InvalidOperationException">The operation names more than one column, or is unique.</exception>
+    protected virtual void GenerateCreateJsonIndex(
+        CreateIndexOperation operation, string path, MigrationCommandListBuilder builder)
+    {
+        if (operation.Columns.Length != 1)
+        {
+            throw new InvalidOperationException(
+                $"The JSON index '{operation.Name}' on table '{operation.Table}' covers " +
+                $"{operation.Columns.Length} columns: SharpCoreDB's CREATE JSON INDEX takes exactly one " +
+                "document column.");
+        }
+
+        AppendJsonIndexCommand(builder, operation.Name, operation.Table, operation.Schema, operation.Columns[0], path);
+    }
+
+    /// <summary>
+    /// Appends the engine's <c>CREATE JSON INDEX name ON table(column) FOR ('$.path')</c> command (issue #1078) — the
+    /// statement both the create and the rename path of a JSON path index emit.
+    /// </summary>
+    /// <param name="builder">The command list builder.</param>
+    /// <param name="name">The index name.</param>
+    /// <param name="table">The table the index is on.</param>
+    /// <param name="schema">The table's schema, when it has one.</param>
+    /// <param name="column">The single document column the index covers.</param>
+    /// <param name="path">The declared JSON path.</param>
+    private void AppendJsonIndexCommand(
+        MigrationCommandListBuilder builder,
+        string name,
+        string? table,
+        string? schema,
+        string column,
+        string path)
+    {
+        builder
+            .Append("CREATE JSON INDEX ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(name))
+            .Append(" ON ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(table, schema))
+            .Append("(")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(column))
+            .Append(") FOR ('")
+            .Append(path.Replace("'", "''", StringComparison.Ordinal))
+            .Append("')");
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Issue #1078: the JSON path a create-index operation declares, or <see langword="null"/> when the operation is
+    /// an ordinary index. The path is read from the operation itself when a hand-written migration puts it there, and
+    /// otherwise from the target model's index of the same table and name — the way the vector index's algorithm is
+    /// read (<see cref="VectorIndexAlgorithm"/>).
+    /// </summary>
+    /// <param name="operation">The create-index operation.</param>
+    /// <param name="model">The target model, when the caller has one.</param>
+    /// <returns>The JSON path, or <see langword="null"/>.</returns>
+    private static string? JsonIndexPath(CreateIndexOperation operation, IModel? model)
+    {
+        if (operation.FindAnnotation(SharpCoreDBJsonIndexExtensions.JsonIndexPathAnnotation)?.Value
+            is string declared)
+        {
+            return declared;
+        }
+
+        return FindIndex(operation.Table, operation.Name, model)?
+            .FindAnnotation(SharpCoreDBJsonIndexExtensions.JsonIndexPathAnnotation)?.Value as string;
     }
 
     /// <summary>
@@ -607,6 +691,16 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
         {
             AppendVectorIndexCommand(
                 builder, operation.NewName, operation.Table, operation.Schema, columns[0], algorithm);
+            return;
+        }
+
+        // Issue #1078: a renamed JSON path index is still a JSON path index — recreated with the path the model's
+        // index carries, not as a plain CREATE INDEX over a document column.
+        if (columns.Count == 1
+            && index.FindAnnotation(SharpCoreDBJsonIndexExtensions.JsonIndexPathAnnotation)?.Value is string jsonPath)
+        {
+            AppendJsonIndexCommand(
+                builder, operation.NewName, operation.Table, operation.Schema, columns[0], jsonPath);
             return;
         }
 
