@@ -66,6 +66,19 @@ public partial class Database
         }
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Issue #1056 finding 3: the only way into this field used to be the DI singleton, which is process-wide — a host
+    /// running several databases had no public way to give each one its own index registry. The optimizer installed
+    /// here wins over the registered one: <see cref="AttachOptionalProviders"/> and this class's artifact pass both
+    /// read this field, so the parser and the persisted graphs of one database always speak to the same optimizer.
+    /// </remarks>
+    public void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
+    {
+        _cachedVectorQueryOptimizer = optimizer;
+        _sharedSqlParser?.SetVectorQueryOptimizer(optimizer);
+    }
+
     /// <summary>
     /// Writes an artifact for every live vector index and clears the ones whose index no longer exists.
     /// </summary>

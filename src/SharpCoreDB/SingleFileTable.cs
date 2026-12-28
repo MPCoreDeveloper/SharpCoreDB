@@ -330,6 +330,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public string? CreateSql { get; set; }
 
     /// <inheritdoc />
+    public string? GetDeclaredColumnType(string columnName) => SqlPragma.DeclaredTypeOrNull(this, columnName);
+
+    /// <inheritdoc />
     public List<string?> ColumnCheckExpressions { get; set; } = [];
 
     /// <summary>

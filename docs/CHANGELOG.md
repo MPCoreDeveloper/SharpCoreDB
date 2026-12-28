@@ -590,6 +590,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Vector findings from the 2.3.21 report (issue #1056, findings 2 and 3).** `CREATE VECTOR INDEX` on an empty
+  `VECTOR(n)` column now uses the declared dimension instead of the 1536 “OpenAI embedding” fallback (new
+  `ITable.GetDeclaredColumnType(string_column)` reads the `CREATE TABLE` declaration, default-implemented so existing
+  tables and implementations keep compiling — an index on an empty `VECTOR(3)` column is built for 3 dimensions, so a
+  later insert and `ORDER BY vec_distance_*` no longer throws "Query vector has 3 dimensions, index requires 1536").
+  `CREATE VECTOR INDEX IF NOT EXISTS name ON t (col) USING …` is accepted as the idempotent form (creates when absent,
+  no-op when present). A multi-database host can now register one optimizer per database: the new default-implemented
+  `IDatabase.SetVectorQueryOptimizer(IVectorQueryOptimizer?)` installs a scoped optimizer
+  (`VectorQueryOptimizer.CreateScoped(database)`) on that database's parser, where the DI-registered optimizer is a
+  process-wide singleton. Tests: `VectorIndexEmptyColumnTests`, `CreateVectorIndexIfNotExistsTests`,
+  `ScopedVectorOptimizerRegistrationTests` — `SharpCoreDB.VectorSearch.Tests` Total 427, Failed 0. Finding 1
+  (`vec_distance_*` in a SELECT list) is already fixed on master by #1034.
 - **EF Core provider: complex types (`ComplexProperty`) map to flattened columns — `Address_Street`, `Address_PostalCode`
   (issue #945, spec 014 FR-2).** `entityType.GetProperties()` does not include a complex type's properties, so the
   provider never created, wrote or read their columns (`no such column: c.Address_PostalCode`): every column

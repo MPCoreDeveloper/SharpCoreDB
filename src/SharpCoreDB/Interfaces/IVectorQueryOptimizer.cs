@@ -37,8 +37,9 @@ public interface IVectorQueryOptimizer
     /// <returns>
     /// Pre-sorted results with a "distance" key included, ordered closest first — all <paramref name="limit"/> of them,
     /// or <see langword="null"/> when the optimizer cannot answer the query exactly (issue #962: a hit that cannot be
-    /// resolved to its row, or an index without a recorded row-key map). The caller then scans: a shorter answer, or one
-    /// guessed from a position, is never an acceptable substitute.
+    /// resolved to its row, or an index without a recorded row-key map; issue #1056: an index built over an empty
+    /// column, which holds no vector and therefore knows none of the rows). The caller then scans: a shorter answer, or
+    /// one guessed from a position, is never an acceptable substitute.
     /// </returns>
     List<Dictionary<string, object>>? ExecuteOptimized(
         ITable table,

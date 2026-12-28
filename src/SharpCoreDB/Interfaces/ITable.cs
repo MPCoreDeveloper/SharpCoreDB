@@ -164,6 +164,21 @@ public interface ITable
     List<string?> DefaultExpressions { get => []; set { /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>
+    /// Gets the declared SQL type text of a column as the table's <c>CREATE TABLE</c> wrote it, its size argument
+    /// included (<c>VECTOR(3)</c>, <c>VARCHAR(20)</c>), or <see langword="null"/> when the table keeps no declaration
+    /// for that column.
+    /// <para>
+    /// The declaration is the only place a <c>VECTOR(n)</c> column's dimension survives when the column holds no row
+    /// yet: <see cref="ColumnTypes"/> carries <see cref="DataType.Vector"/> without a dimension. Issue #1056 finding
+    /// 2 — an index created on an empty <c>VECTOR(3)</c> column was built for a guessed 1536 dimensions because
+    /// nothing asked the DDL what the column declared.
+    /// </para>
+    /// </summary>
+    /// <param name="columnName">The column name.</param>
+    /// <returns>The declared type text (for example <c>VECTOR(3)</c>), or <see langword="null"/>.</returns>
+    string? GetDeclaredColumnType(string columnName) => null;
+
+    /// <summary>
     /// Gets or sets the table's <c>CREATE TABLE</c> text as SQLite stores it in <c>sqlite_schema.sql</c> (see
     /// <see cref="Services.SqliteSchemaText.Normalize"/>), kept up to date by <c>ALTER TABLE</c>. <c>sqlite_master</c>
     /// reports it, and <c>PRAGMA table_info</c> reads each column's declared type, NOT NULL, default text and key position
