@@ -181,6 +181,15 @@ internal static class TsqlTableHints
                 continue;
             }
 
+            // Issue #1029: `OPENJSON(doc) WITH (col type '$.x', …)` declares the columns of the T-SQL JSON row source.
+            // The clause is not a table hint, so the whole call is copied through untouched for the parser.
+            if (IsKeywordAt(sql, i, TsqlOpenJson.FunctionName) && TryFindOpenJsonWithClauseEnd(sql, i, out int withEnd))
+            {
+                builder.Append(sql, i, withEnd - i);
+                i = withEnd;
+                continue;
+            }
+
             if (IsKeywordAt(sql, i, "WITH"))
             {
                 int open = SkipWhitespace(sql, i + "WITH".Length);
@@ -219,6 +228,51 @@ internal static class TsqlTableHints
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// The end of an <c>OPENJSON( … ) WITH ( … )</c> call that starts at <paramref name="index"/> (issue #1029), so the
+    /// hint stripper copies the call through untouched: its <c>WITH</c> clause declares columns, not hints.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <param name="index">Where the <c>OPENJSON</c> keyword stands.</param>
+    /// <param name="end">The index just past the <c>WITH</c> clause's closing parenthesis.</param>
+    /// <returns><see langword="true"/> when the call carries a <c>WITH</c> clause.</returns>
+    private static bool TryFindOpenJsonWithClauseEnd(string sql, int index, out int end)
+    {
+        end = index;
+        int open = SkipWhitespace(sql, index + TsqlOpenJson.FunctionName.Length);
+        if (open >= sql.Length || sql[open] != '(')
+        {
+            return false;
+        }
+
+        int close = FindMatchingParen(sql, open);
+        if (close < 0)
+        {
+            return false;
+        }
+
+        int with = SkipWhitespace(sql, close + 1);
+        if (!IsKeywordAt(sql, with, "WITH"))
+        {
+            return false;
+        }
+
+        int list = SkipWhitespace(sql, with + "WITH".Length);
+        if (list >= sql.Length || sql[list] != '(')
+        {
+            return false;
+        }
+
+        int listEnd = FindMatchingParen(sql, list);
+        if (listEnd < 0)
+        {
+            return false;
+        }
+
+        end = listEnd + 1;
+        return true;
     }
 
     /// <summary>Validates one hint list against the allow-list, the refusal list and the table's indexes.</summary>

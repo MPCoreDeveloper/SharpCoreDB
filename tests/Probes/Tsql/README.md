@@ -13,11 +13,13 @@ Server answers; `scripts/run-tsql-probe.ps1` re-runs the same files against a di
 | `02-ddl-constraints.json` | 11 | `IDENTITY(seed, step)`, `SET IDENTITY_INSERT` (on, off, counter continues), composite primary key, `DEFAULT`, `ALTER TABLE ADD`, `UNIQUE NONCLUSTERED`, `DROP TABLE` |
 | `03-query-syntax.json` | 20 | `TOP n` / `TOP (n)` / `TOP n PERCENT` / `TOP n WITH TIES`, `TOP` in a subquery, `UPDATE`/`DELETE TOP`, `SELECT … INTO`, `CROSS`/`OUTER APPLY`, `N'…'`, `WITH (NOLOCK)` and the legacy `(NOLOCK)`, `OPTION (RECOMPILE)` / `(MAXDOP 1)`, `WITH (INDEX(ix))`, `OFFSET … FETCH` |
 | `04-functions.json` | 35 | `LEN` (trailing blanks), `CHARINDEX`, `PATINDEX` (anchored), `STUFF`, `REPLICATE`, `SPACE`, `LEFT`/`RIGHT`, `DATALENGTH`, `QUOTENAME`, `ISNULL`, `CONVERT` + styles `120`/`112`/`23`, `TRY_CAST`/`TRY_CONVERT`, `DATEPART`/`DATENAME`, `DATEFROMPARTS`, `EOMONTH`, `ISDATE`, `DATEADD`/`DATEDIFF`, `@@TRANCOUNT`/`@@VERSION`/`@@SPID` |
-| `05-errors-and-refusals.json` | 11 | SQL Server's error wording: `Invalid object name 'nope'.` (SELECT/INSERT/UPDATE/DELETE), `Invalid column name 'nope'.` (list, WHERE, ORDER BY, qualified), Msg 8107 (`IDENTITY_INSERT is already ON for table …`), Msg 8101 (a value needs a column list), Msg 911 (`Database 'other_db' does not exist.`) |
+| `05-errors-and-refusals.json` | 16 | SQL Server's error wording: `Invalid object name 'nope'.` (SELECT/INSERT/UPDATE/DELETE), `Invalid column name 'nope'.` (list, WHERE, ORDER BY, qualified), Msg 8107 (`IDENTITY_INSERT is already ON for table …`), Msg 8101 (a value needs a column list), Msg 911 (`Database 'other_db' does not exist.`), and Msg 13609 (`JSON text is not properly formatted`) for `JSON_VALUE`/`JSON_QUERY`/`JSON_MODIFY`/`OPENJSON` |
+| `07-json.json` | 44 | SQL Server's JSON surface: `JSON_VALUE`, `JSON_QUERY`, `ISJSON` (with `VALUE`/`SCALAR`/`ARRAY`/`OBJECT`), `JSON_PATH_EXISTS`, `JSON_MODIFY`, and `OPENJSON( … )` as a row-producing FROM source — the default `key`/`value`/`type` schema on an object and on an array, `WITH ( … )` typed columns with paths, `AS JSON`, the path second argument, a missing path (no rows), a NULL document (no rows), type conversions and `decimal(p, s)` scale |
 
-93 cases in total; **every `expected` row and every `error` substring was produced by a live SQL Server 2022 run** of
-the same batch (`scripts/run-tsql-probe.ps1`) — and the same corpus passes unchanged against SQL Server 2025
-(`-Instance '(localdb)\MSSQLLocalDB'`, see below).
+142 cases in total; **every `expected` row and every `error` substring was produced by a live SQL Server run** of
+the same batch (`scripts/run-tsql-probe.ps1`, or `sqlcmd -S '(localdb)\MSSQLLocalDB' -E -h -1 -W -s '|'` for a
+corpus file on a machine with SQL Server LocalDB) — and the corpus passes unchanged against SQL Server 2022 and
+SQL Server 2025 (`-Instance '(localdb)\MSSQLLocalDB'`, see below).
 
 ## Adding a case
 

@@ -139,8 +139,9 @@ internal sealed partial class AstExecutor
     {
         if (from.JsonTableFunction is not null)
         {
-            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is.
-            sources.Add(new ScopeSource(from.TableName, from.Alias, JsonTableFunctions.Columns));
+            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is; SQL Server's
+            // OPENJSON declares key/value/type or the columns of its WITH clause (issue #1029).
+            sources.Add(new ScopeSource(from.TableName, from.Alias, from.JsonTableColumnNames));
             return;
         }
 

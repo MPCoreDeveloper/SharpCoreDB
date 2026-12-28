@@ -1362,17 +1362,20 @@ public partial class EnhancedSqlParser
     }
 
     /// <summary>
-    /// Parses SQLite's table-valued JSON functions <c>json_each(document[, path])</c> and
-    /// <c>json_tree(document[, path])</c> as a FROM source (issue #956). The arguments are expressions: a literal, a
-    /// parameter, or a column of another source, which the executor evaluates for each row.
+    /// Parses a table-valued JSON function as a FROM source: SQLite's <c>json_each(document[, path])</c> and
+    /// <c>json_tree(document[, path])</c> (issue #956) and SQL Server's <c>OPENJSON(document[, path]) [WITH ( … )]</c>
+    /// (issue #1029), whose <c>WITH</c> clause declares the columns the rows project. The arguments are expressions: a
+    /// literal, a parameter, or a column of another source, which the executor evaluates for each row. Only the T-SQL
+    /// profile answers <c>OPENJSON</c> — the executor refuses it elsewhere — so the parse is dialect-neutral here.
     /// </summary>
     /// <param name="node">The source being built.</param>
-    /// <returns><see langword="true"/> when the source is one of the two functions.</returns>
+    /// <returns><see langword="true"/> when the source is one of the functions.</returns>
     private bool TryParseJsonTableFunction(FromNode node)
     {
         int saved = _position;
         var name = ConsumeIdentifier();
-        if (!JsonTableFunctions.IsTableFunction(name) || !MatchToken("("))
+        bool openJson = TsqlOpenJson.IsTableFunction(name);
+        if ((!openJson && !JsonTableFunctions.IsTableFunction(name)) || !MatchToken("("))
         {
             _position = saved;
             return false;
@@ -1394,7 +1397,146 @@ public partial class EnhancedSqlParser
             }
         }
 
+        if (openJson)
+        {
+            ParseOpenJsonColumns(node);
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// Parses the optional <c>WITH ( col type [ '$.path' ] [ AS JSON ], … )</c> clause of an <c>OPENJSON</c> source
+    /// (issue #1029). SQL Server writes the path as a bare string literal after the type; the <c>PATH</c> word its
+    /// grammar documents is accepted here too.
+    /// </summary>
+    /// <param name="node">The source being built.</param>
+    private void ParseOpenJsonColumns(FromNode node)
+    {
+        int saved = _position;
+        if (!MatchKeyword("WITH") || !MatchToken("("))
+        {
+            _position = saved;
+            return;
+        }
+
+        do
+        {
+            var column = ParseOpenJsonColumn();
+            if (column is null)
+            {
+                break;
+            }
+
+            node.OpenJsonColumns.Add(column);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+        {
+            RecordError("Expected ) after the column list of OPENJSON");
+        }
+    }
+
+    /// <summary>Parses one <c>col type [ '$.path' ] [ AS JSON ]</c> column definition of an <c>OPENJSON</c> clause.</summary>
+    /// <returns>The column, or <see langword="null"/> when the definition could not be read.</returns>
+    private OpenJsonColumnNode? ParseOpenJsonColumn()
+    {
+        string? name = ConsumeIdentifier();
+        if (name is null)
+        {
+            RecordError("Expected a column name in the OPENJSON column list");
+            return null;
+        }
+
+        string type = ConsumeOpenJsonType();
+        if (type.Length == 0)
+        {
+            RecordError($"Expected a type for the OPENJSON column '{name}'");
+            return null;
+        }
+
+        var column = new OpenJsonColumnNode { Name = name, TypeName = type };
+        bool pathWord = MatchKeyword("PATH");
+        column.Path = ConsumeOpenJsonPath();
+        if (pathWord && column.Path is null)
+        {
+            RecordError($"Expected a JSON path after PATH for the OPENJSON column '{name}'");
+            return null;
+        }
+
+        if (MatchKeyword("AS"))
+        {
+            if (!MatchKeyword("JSON"))
+            {
+                RecordError($"Expected JSON after AS for the OPENJSON column '{name}'");
+                return null;
+            }
+
+            column.AsJson = true;
+        }
+
+        return column;
+    }
+
+    /// <summary>
+    /// Parses the type of an <c>OPENJSON</c> column: a type name and its optional argument list
+    /// (<c>nvarchar(50)</c>, <c>nvarchar(max)</c>, <c>decimal(10, 2)</c>).
+    /// </summary>
+    /// <returns>The type as written, or an empty string when there is none.</returns>
+    private string ConsumeOpenJsonType()
+    {
+        string? type = ConsumeIdentifier();
+        if (type is null)
+        {
+            return string.Empty;
+        }
+
+        int saved = _position;
+        if (!MatchToken("("))
+        {
+            return type;
+        }
+
+        var arguments = new List<string>();
+        do
+        {
+            string? argument = ConsumeIdentifier();
+            if (argument is null)
+            {
+                _position = saved;
+                return type;
+            }
+
+            arguments.Add(argument);
+        }
+        while (MatchToken(","));
+
+        if (!MatchToken(")"))
+        {
+            _position = saved;
+            return type;
+        }
+
+        return $"{type}({string.Join(", ", arguments)})";
+    }
+
+    /// <summary>Parses the JSON path of an <c>OPENJSON</c> column: a string literal, in either quoting.</summary>
+    /// <returns>The path text, or <see langword="null"/> when no string literal follows.</returns>
+    private string? ConsumeOpenJsonPath()
+    {
+        var match = Regex.Match(
+            _sql.Substring(_position),
+            @"^\s*N?'((?:[^']|'')*)'",
+            RegexOptions.IgnoreCase,
+            TimeSpan.FromSeconds(1));
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        _position += match.Length;
+        return match.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
     }
 
     /// <summary>Parses the optional alias of a table reference (<c>AS name</c> or a bare word that is not a clause keyword).</summary>

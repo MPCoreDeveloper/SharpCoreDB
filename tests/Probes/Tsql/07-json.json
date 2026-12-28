@@ -154,5 +154,113 @@
     "setup": [],
     "query": "SELECT JSON_MODIFY(NULL, '$.a', 1)",
     "expected": ["NULL"]
+  },
+  {
+    "name": "openjson-default-object",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1,\"b\":\"x\",\"c\":true,\"d\":null,\"e\":[1,2],\"f\":{\"g\":1}}')",
+    "expected": ["a|1|2", "b|x|1", "c|true|3", "d|NULL|0", "e|[1,2]|4", "f|{\"g\":1}|5"]
+  },
+  {
+    "name": "openjson-default-array",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('[10,\"x\",true,null,[1],{\"k\":2}]')",
+    "expected": ["0|10|2", "1|x|1", "2|true|3", "3|NULL|0", "4|[1]|4", "5|{\"k\":2}|5"]
+  },
+  {
+    "name": "openjson-with-typed-columns",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"id\":7,\"name\":\"ada\",\"tags\":[\"a\",\"b\"],\"meta\":{\"k\":\"v\"}}') WITH (id int '$.id', name nvarchar(50) '$.name', tags nvarchar(max) '$.tags' AS JSON, meta nvarchar(100) '$.meta')",
+    "expected": ["7|ada|[\"a\",\"b\"]|NULL"]
+  },
+  {
+    "name": "openjson-with-default-path",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"id\":7,\"name\":\"ada\"}') WITH (id int, name nvarchar(50))",
+    "expected": ["7|ada"]
+  },
+  {
+    "name": "openjson-with-path-second-argument",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"items\":[10,20]}', '$.items')",
+    "expected": ["0|10|2", "1|20|2"]
+  },
+  {
+    "name": "openjson-with-nested-path-and-with",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"o\":{\"inner\":[1,2]}}', '$.o.inner') WITH (v int '$')",
+    "expected": ["1", "2"]
+  },
+  {
+    "name": "openjson-missing-path",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1}', '$.b')",
+    "expected": []
+  },
+  {
+    "name": "openjson-missing-path-with",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1}', '$.b') WITH (v int '$')",
+    "expected": []
+  },
+  {
+    "name": "openjson-null-document",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON(NULL)",
+    "expected": []
+  },
+  {
+    "name": "openjson-null-document-with",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON(NULL) WITH (id int '$.id')",
+    "expected": []
+  },
+  {
+    "name": "openjson-with-missing-paths-are-null",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1}') WITH (id int '$.id', name nvarchar(50) '$.name')",
+    "expected": ["NULL|NULL"]
+  },
+  {
+    "name": "openjson-conversions",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"i\":42,\"big\":9223372036854775807,\"f\":1.5,\"b\":true,\"b2\":false,\"g\":\"6f9619ff-8b86-d011-b42d-00c04fc964ff\",\"s\":\"12\"}') WITH (i int '$.i', big bigint '$.big', f float '$.f', b bit '$.b', b2 bit '$.b2', g uniqueidentifier '$.g', s int '$.s')",
+    "expected": ["42|9223372036854775807|1.5|1|0|6F9619FF-8B86-D011-B42D-00C04FC964FF|12"]
+  },
+  {
+    "name": "openjson-as-json",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":[1,2],\"o\":{\"k\":1},\"s\":\"txt\"}') WITH (a nvarchar(max) '$.a' AS JSON, o nvarchar(max) '$.o' AS JSON, s nvarchar(max) '$.s' AS JSON, m nvarchar(max) '$.m' AS JSON)",
+    "expected": ["[1,2]|{\"k\":1}|NULL|NULL"]
+  },
+  {
+    "name": "openjson-decimal-scale",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"d\":12.5}') WITH (d decimal(10,2) '$.d')",
+    "expected": ["12.50"]
+  },
+  {
+    "name": "openjson-nvarchar-truncates",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"s\":\"abcdef\"}') WITH (s nvarchar(3) '$.s')",
+    "expected": ["abc"]
+  },
+  {
+    "name": "openjson-number-lexemes",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1.50,\"b\":1e3,\"c\":-0.0}')",
+    "expected": ["a|1.50|2", "b|1e3|2", "c|-0.0|2"]
+  },
+  {
+    "name": "openjson-duplicated-keys",
+    "setup": [],
+    "query": "SELECT * FROM OPENJSON('{\"a\":1,\"a\":2}')",
+    "expected": ["a|1|2", "a|2|2"]
+  },
+  {
+    "name": "openjson-alias-and-where",
+    "setup": [],
+    "query": "SELECT j.value FROM OPENJSON('[1,2,3]') AS j WHERE j.value > '1'",
+    "expected": ["2", "3"]
   }
 ]

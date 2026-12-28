@@ -105,6 +105,41 @@ public sealed class TsqlJsonProfileScopeTests
     }
 
     [Theory]
+    [InlineData(SqlDialectKind.Native, "SELECT * FROM OPENJSON('{\"a\":1}')")]
+    [InlineData(SqlDialectKind.Native, "SELECT * FROM OPENJSON('{\"a\":1}', '$.a')")]
+    [InlineData(SqlDialectKind.Native, "SELECT * FROM OPENJSON('{\"a\":1}') WITH (a int '$.a')")]
+    [InlineData(SqlDialectKind.Postgres, "SELECT * FROM OPENJSON('{\"a\":1}')")]
+    [InlineData(SqlDialectKind.Postgres, "SELECT * FROM OPENJSON('{\"a\":1}') WITH (a int '$.a')")]
+    public void OpenJsonFromSource_OutsideTsqlProfile_IsUnknownFunction(SqlDialectKind dialect, string sql)
+    {
+        var ex = Assert.ThrowsAny<Exception>(() => RunQuery(dialect, singleFile: false, sql));
+
+        // SQL Server's row source is not SQLite's json_each and not PostgreSQL's jsonb functions: outside the T-SQL
+        // profile the spelling is an unknown function, never a row set (issue #1029).
+        Assert.Contains("no such function", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("OPENJSON", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void OpenJsonFromSource_UnderTsqlProfile_AnswersRows()
+    {
+        using var host = new DialectProfileTestHost("SCDB_TsqlOpenJson", "openjson");
+        var db = host.Open(SqlDialectKind.TSql, singleFile: false);
+        try
+        {
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT value FROM OPENJSON('{\"a\":1}')"), "value"));
+            Assert.Equal(
+                ["7"],
+                Text(db.ExecuteQuery("SELECT id FROM OPENJSON('{\"id\":7}') WITH (id int '$.id')"), "id"));
+            Assert.Empty(db.ExecuteQuery("SELECT * FROM OPENJSON('{\"a\":1}', '$.b')"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
     [InlineData(SqlDialectKind.Native, "SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH")]
     [InlineData(SqlDialectKind.Native, "SELECT [id] FROM [t] FOR JSON AUTO", "FOR JSON AUTO")]
     [InlineData(SqlDialectKind.Postgres, "SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH")]

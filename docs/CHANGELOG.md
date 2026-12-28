@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`OPENJSON(expr[, path]) [WITH (col type [ '$.path' ] [ AS JSON ], …)]` as a row-producing FROM source under the
+  T-SQL profile (issue #1029, spec 015 FR-5).** It rides on the table-valued FROM machinery of #956
+  (`FromNode.JsonTableFunction`/`JsonTableArguments`, `EnhancedSqlParser.TryParseJsonTableFunction`, the executor's
+  per-row source resolution) with three additions: `FromNode.OpenJsonColumns` carries the declared columns,
+  `Services/TsqlOpenJson.cs` answers the rows and the type conversions, and `TsqlTableHints` leaves the `WITH ( … )`
+  of an `OPENJSON` call alone (it declares columns, not table hints — the hint stripper used to refuse `id` as an
+  unknown hint). The default schema answers SQL Server's `key`, `value`, `type` columns (type 0 null, 1 string,
+  2 number, 3 boolean, 4 array, 5 object; numbers keep their lexemes, `NULL` for a JSON null, the fragment as written
+  for an array or an object); `WITH` projects typed columns (`int`/`bigint`/`bit`/`float`/`decimal(p, s)`/
+  `nvarchar(n)`/`nvarchar(max)`/`datetime2`/`uniqueidentifier`, with SQL Server's truncation to n and its decimal
+  scale), each read through its path — the column name when the clause gives none — in lax mode, and `AS JSON`
+  answers an array or an object as its JSON text (NULL for a scalar). The second argument is the path
+  (`OPENJSON(doc, '$.items')`); a path that selects nothing yields no rows, a NULL document yields no rows, and
+  malformed input raises SQL Server's `JSON text is not properly formatted.` Only the T-SQL profile routes the
+  spelling: under `Native` and `Postgres` it stays `no such function: OPENJSON`.
+  `tests/Probes/Tsql/07-json.json` adds 18 oracle cases and `05-errors-and-refusals.json` two malformed-JSON cases,
+  every `expected` row from a live SQL Server 2025 LocalDB run: `TsqlDifferentialProbeTests` Total 1, Failed 0
+  (before the implementation: every new case failed — `Invalid object name 'OPENJSON'.` and, for the `WITH` cases,
+  `Table hint 'id' is not supported under the T-SQL profile`).
 - **SQLite's table-valued JSON functions `json_each(doc[, path])` and `json_tree(doc[, path])` as FROM sources
   (issue #956, spec 015 FR-4).** They are real FROM sources of the AST executor rather than a text rewrite
   (`FromNode.JsonTableFunction` / `JsonTableArguments`, parsed by `EnhancedSqlParser.TryParseJsonTableFunction`), so
