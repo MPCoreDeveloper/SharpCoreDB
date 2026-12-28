@@ -56,10 +56,19 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
         // Issue #945: a complex type's properties answer their bare name from GetColumnName() (two complex properties
         // with a same-named member collide: Address.PostalCode and Shipping.PostalCode both asked for "PostalCode"),
         // so the provider names the flattened way - Address_PostalCode, Shipping_PostalCode.
+        // Issue #1082: a complex type mapped to JSON (ToJson()) is one column and its members are JSON properties of
+        // that document - a flattened column name on them collides with the JSON property name EF refuses to share
+        // ("cannot have both a column name ('Address_City') and a JSON property name ('City') configured"), so the
+        // flattened naming skips them.
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
         {
             foreach (var complexProperty in entityType.GetComplexProperties())
             {
+                if (complexProperty.ComplexType.IsMappedToJson())
+                {
+                    continue;
+                }
+
                 NameComplexTypeColumns(complexProperty.ComplexType, complexProperty.Name);
             }
         }
@@ -282,7 +291,8 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
     /// <summary>
     /// Issue #945: names a complex type's columns the flattened way (<c>Address_PostalCode</c>, and nested levels
     /// joined with <c>_</c>), because <c>GetColumnName()</c> answers the bare property name for them and two complex
-    /// properties with a same-named member would share one column.
+    /// properties with a same-named member would share one column. A nested complex type that is mapped to JSON
+    /// (<c>ToJson()</c>, issue #1082) is skipped: it is one column whose members are JSON properties.
     /// </summary>
     /// <param name="complexType">The complex type whose properties get the prefix.</param>
     /// <param name="prefix">The complex property's name (the flattened prefix).</param>
@@ -295,6 +305,11 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
 
         foreach (var nested in complexType.GetComplexProperties())
         {
+            if (nested.ComplexType.IsMappedToJson())
+            {
+                continue;
+            }
+
             NameComplexTypeColumns(nested.ComplexType, $"{prefix}_{nested.Name}");
         }
     }

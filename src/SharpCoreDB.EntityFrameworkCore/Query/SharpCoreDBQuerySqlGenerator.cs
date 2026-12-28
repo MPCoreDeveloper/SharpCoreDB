@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using System.Globalization;
 using System.Linq.Expressions;
+using System.Text;
 
 namespace SharpCoreDB.EntityFrameworkCore.Query;
 
@@ -152,6 +154,90 @@ public class SharpCoreDBQuerySqlGenerator : QuerySqlGenerator
         var converter = property.GetValueConverter();
         var providerValue = converter is null ? clrDefault : converter.ConvertToProvider(clrDefault);
         return columnExpression.TypeMapping?.GenerateSqlLiteral(providerValue) ?? "NULL";
+    }
+
+    /// <summary>
+    /// Issue #1082: every read of a property inside a structural type mapped to JSON (<c>ToJson()</c>) is a
+    /// <see cref="JsonScalarExpression"/> — a path into the one <c>json</c> column. The relational base refuses it
+    /// (<c>RelationalStrings.JsonNodeMustBeHandledByProviderSpecificVisitor</c>), so the provider answers it with the
+    /// engine's tier-0 <c>json_extract(doc, '$.path')</c> (issue #953), which selects the element as its SQL value:
+    /// text for a JSON string (unquoted), an integer or a real for a number, <c>1</c>/<c>0</c> for a boolean and the
+    /// JSON text for an object or array. That is the same value the SQLite provider's <c>-&gt;&gt;</c> answers, and
+    /// <c>json_extract</c> is the spelling the engine's own JSON path index serves (issue #957).
+    /// </summary>
+    /// <param name="jsonScalarExpression">The JSON path read to generate SQL for.</param>
+    /// <returns>The same expression, with its SQL generated.</returns>
+    protected override Expression VisitJsonScalar(JsonScalarExpression jsonScalarExpression)
+    {
+        if (jsonScalarExpression.Path.Count == 0)
+        {
+            // The whole document rather than a path into it (EF's SQLite provider also passes it through).
+            Visit(jsonScalarExpression.Json);
+            return jsonScalarExpression;
+        }
+
+        Sql.Append("json_extract(");
+        Visit(jsonScalarExpression.Json);
+        Sql.Append(", ");
+        GenerateJsonPath(jsonScalarExpression.Path);
+        Sql.Append(")");
+
+        return jsonScalarExpression;
+    }
+
+    /// <summary>
+    /// The JSON path argument of <see cref="VisitJsonScalar"/>: <c>'$.Address.City'</c> for a path of names and
+    /// constant indexes, and a <c>||</c> concatenation (<c>'$.Items[' || @p0 || ']'</c>) where a segment is not a
+    /// constant — <c>json_extract</c> takes the path as a value, so both forms are the same argument.
+    /// </summary>
+    /// <param name="path">The path segments EF built for the read.</param>
+    private void GenerateJsonPath(IReadOnlyList<PathSegment> path)
+    {
+        // Each entry is either a piece of the path literal or an expression spliced into it.
+        var parts = new List<(string? Literal, SqlExpression? Value)>();
+        var literal = new StringBuilder("$");
+
+        foreach (var segment in path)
+        {
+            if (segment.PropertyName is { } propertyName)
+            {
+                literal.Append('.').Append(propertyName);
+                continue;
+            }
+
+            if (segment.ArrayIndex is SqlConstantExpression constant)
+            {
+                literal.Append('[').Append(Convert.ToString(constant.Value, CultureInfo.InvariantCulture)).Append(']');
+                continue;
+            }
+
+            if (segment.ArrayIndex is { } arrayIndex)
+            {
+                literal.Append('[');
+                parts.Add((literal.ToString(), null));
+                literal.Clear();
+                parts.Add((null, arrayIndex));
+                literal.Append(']');
+            }
+        }
+
+        parts.Add((literal.ToString(), null));
+
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (i > 0)
+            {
+                Sql.Append(" || ");
+            }
+
+            if (parts[i].Literal is { } text)
+            {
+                Sql.Append("'").Append(text.Replace("'", "''", StringComparison.Ordinal)).Append("'");
+                continue;
+            }
+
+            Visit(parts[i].Value!);
+        }
     }
 
     /// <inheritdoc />

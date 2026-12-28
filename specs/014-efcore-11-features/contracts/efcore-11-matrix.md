@@ -15,7 +15,7 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 
 | EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
 |---|---|---|---|
-| Complex types and JSON columns on TPT/TPC inheritance | provider (columns) / provider (JSON) | columns: EF flattens to `Details_BirthDate`; no complex-type coverage exists yet. JSON mapping (`ToJson()` on a complex property): **not the engine's anymore** — SQL/JSON shipped (#958/#957) and the provider's half of #1078 landed (`EF.Functions.JsonPathExists`, `EF.Functions.JsonContains`, `HasJsonIndex`); what is left is the EF mapping itself: `ToJson()` fails while the model is built with "Property `Contact.Address#Address.City` cannot have both a column name (`Address_City`) and a JSON property name (`City`) configured" because the provider's flattened-column naming (#945) writes a column name onto a JSON-mapped complex type, and the provider still has no `StructuralJsonTypeMapping` nor a `QuerySqlGenerator.VisitJsonScalar` for the JSON path reads. That refusal is pinned (issue #1079) by `ComplexTypeTests.ComplexTypeMappedToJson_FailsWithTheNamedColumnNameMessage`: `ComplexProperty(c => c.Address, b => b.ToJson())` fails while the model is built with "Property 'JsonCustomer.Address#Address.PostalCode' cannot have both a column name ('Address_PostalCode') and a JSON property name ('PostalCode') configured" | #945, #1078, #1079 |
+| Complex types and JSON columns on TPT/TPC inheritance | provider (columns) / provider (JSON) | columns: EF flattens to `Details_BirthDate`; no complex-type coverage exists yet. JSON mapping (`ToJson()` on a complex property): **not the engine's anymore** — SQL/JSON shipped (#958/#957) and the provider's half of #1078 landed (`EF.Functions.JsonPathExists`, `EF.Functions.JsonContains`, `HasJsonIndex`); what was left was the EF mapping itself, which **#1082 closed**: `ToJson()` used to fail while the model was built ("Property `Contact.Address#Address.City` cannot have both a column name (`Address_City`) and a JSON property name (`City`) configured", the provider's flattened-column naming of #945 writing a column name onto a JSON-mapped complex type) and the provider had neither a `StructuralJsonTypeMapping` nor a `QuerySqlGenerator.VisitJsonScalar`. The flattened naming of #945 now skips a JSON-mapped complex type, `SharpCoreDBJsonTypeMapping` (a `StructuralJsonTypeMapping`) maps the whole type to the engine's declared `json` column of #957 (validated on write), `SharpCoreDBDatabaseCreator` emits that one column, and `SharpCoreDBQuerySqlGenerator.VisitJsonScalar` answers EF's `JsonScalarExpression` with the engine's tier-0 `json_extract(doc, '$.Member')` (#953), so an entity read selects the document and a projection or predicate over a member is a JSON path read. Pinned by `JsonColumnTests` (9 cases on both layouts: round trip with a nested JSON object, update, the one-column shape and `data_type = 'json'`, the `ToQueryString` pins, the refused malformed document). Not exercised here: a JSON column *on* TPT/TPC inheritance, an owned type mapped with `.OwnsOne(...).ToJson()`, `ExecuteUpdate` of a JSON member (would need `json_set`) | #945, #1078, #1082 |
 | Complex types in Azure Cosmos DB | n/a | Cosmos only | — |
 | Configuring complex type properties via lambda chaining (`Property(e => e.Details.Description)`) | free | EF-side model building | #944 |
 | Keys and indexes on complex type properties (`HasKey(c => c.CustomerId.Value)`, `HasIndex(c => c.Address.PostalCode)`, `HasIndex("Address.PostalCode")`) | provider | index/PK over flattened columns must create DDL and be usable | #945 |
@@ -136,10 +136,13 @@ A blocked row may only change status when the engine gains the capability (its o
 The SQL/JSON row left this table in #1078: the engine half shipped in #959 and the provider half landed —
 `EF.Functions.JsonPathExists` → ANSI `JSON_EXISTS`, `EF.Functions.JsonContains` → `JSON_CONTAINS` on a `Dialect=TSql`
 connection (refused by name on the Native surface), and `HasJsonIndex` → `CREATE JSON INDEX … FOR ('$.path')` from
-`EnsureCreated` and from a migration. What is left of that row is provider work, not an engine gap: mapping a complex
-property (or an owned type) to a JSON column with `ToJson()` — it needs a `StructuralJsonTypeMapping` for the `json`
-column type, a `QuerySqlGenerator.VisitJsonScalar` for the JSON path reads, and the provider's flattened-column naming
-(#945) to leave a JSON-mapped complex type's properties alone.
+`EnsureCreated` and from a migration. The other half of #1078 — mapping a complex property to a JSON column with
+`ToJson()` — closed in #1082: `SharpCoreDBJsonTypeMapping` (a `StructuralJsonTypeMapping`) maps the container to the
+engine's declared `json` column type (#957), `SharpCoreDBQuerySqlGenerator.VisitJsonScalar` answers the JSON path reads
+with the engine's tier-0 `json_extract(doc, '$.Member')` (#953), and the provider's flattened-column naming (#945) now
+leaves a JSON-mapped complex type's properties alone, so the column stays one column. What that mapping does not cover
+yet is named on the *Complex types* row: an owned type mapped to JSON (`.OwnsOne(...).ToJson()`), a JSON column on
+TPT/TPC inheritance, and `ExecuteUpdate` of a JSON member (the engine has no `json_set`).
 
 
 ## Provider findings of issue #1079

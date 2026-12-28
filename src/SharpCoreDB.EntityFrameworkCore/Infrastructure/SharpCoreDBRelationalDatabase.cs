@@ -91,6 +91,15 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
                 cols.Add(col);
                 vals.Add(FormatSqlValue(val));
             }
+
+            // Issue #1082: the JSON document of a complex type mapped with ToJson() — this path has no flattened
+            // property for it, so the column is written from the complex property itself.
+            foreach (var jsonComplexProperty in entry.EntityType.EnumerateJsonComplexProperties())
+            {
+                cols.Add(jsonComplexProperty.ComplexType.GetContainerColumnName()!);
+                vals.Add(FormatSqlValue(SharpCoreDBJsonColumns.Serialize(entry, jsonComplexProperty)));
+            }
+
             if (cols.Count == 0) return;
 
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
@@ -139,6 +148,15 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
                 else if (entry.IsModified(prop))
                     setClauses.Add($"{col} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
             }
+
+            // Issue #1082: the JSON document of a complex type mapped with ToJson().
+            foreach (var jsonComplexProperty in entry.EntityType.EnumerateJsonComplexProperties())
+            {
+                setClauses.Add(
+                    $"{jsonComplexProperty.ComplexType.GetContainerColumnName()} = " +
+                    FormatSqlValue(SharpCoreDBJsonColumns.Serialize(entry, jsonComplexProperty)));
+            }
+
             if (setClauses.Count == 0 || whereClauses.Count == 0) return;
 
             // ✅ FIX: Remove quotes from table name - SharpCoreDB parser doesn't handle them
