@@ -295,8 +295,8 @@ Median of 3 runs, range in brackets:
 
 ## 8. Scalar-quantized traversal (issue #966, spec 016 §3 G9 / FR-016, plan §E8 step 1, task T044)
 
-**Status: spike measured at 2 000 vectors, the 1M-vector measurement is still pending (T045), the decision is still
-open (T046).** Nothing on-disk is built, and no documentation claims an SSD/mmap engine.
+**Status: spike measured at 2 000 vectors; the 1M-vector measurement is still pending (T045); the decision (T046) is
+recorded at the end of this section.** Nothing on-disk is built, and no documentation claims an SSD/mmap engine.
 
 **What was wired.** `DiskAnnConfig.Quantization = none|sq8` and `DiskAnnConfig.RescoreDepth`: with `sq8` the graph
 calibrates the existing `ScalarQuantizer` over its vectors, keeps one byte per dimension beside the float32 store and
@@ -328,3 +328,19 @@ corpus `n = 2 000`, `dims = 16`, `R = 32`, `L_build = 64`, 2 passes, 40 queries,
 **Not measured here:** 1M vectors (memory, build time, qps, both encryption arms) — T045; SQL/DDL exposure of the two
 knobs (no `USING DISKANN ( quantization = sq8 )` key yet); the v1 graph component cannot carry a quantized graph
 (`ToGraphBytes` refuses it, so a quantized index is rebuilt on reopen rather than restored).
+
+### Decision (T046, spec 016 plan §E8 step 2)
+
+**Recorded 2026-12-28 in issue #966, on the spike's numbers; the owner can reverse it.**
+
+- **The shipped engine stays the in-memory Vamana graph.** No SSD-resident (mmap + PQ) engine is built on this
+  evidence: nothing measured so far shows a memory wall (the 100 000-vector operating points in §1 hold in RAM with
+  `R = 32`), and an on-disk engine is a project of its own, not a knob.
+- **`quantization = sq8` with `rescore_depth` ships as an opt-in traversal knob, default `none`.** At 2 000 vectors it
+  holds recall@10 at 100 % with `rescore_depth = k` (99.5 % with no re-score) and the traversal codes are 4× smaller
+  than the float32 store, at the price of both stores being resident (see the measurement above). The manifest records
+  the two fields, so a quantized index is its own artifact and every pre-#966 artifact keeps its id.
+- **What would reopen the decision:** T045's 1M-vector number (memory, build time, qps; encrypted and
+  `NoEncryptMode=true` beside each other). If it shows the memory wall the plan predicts (1M × 1 536 dims ≈ 6 GB of
+  raw floats), the on-disk engine is written up in its own spec, with the sq8 work of this section as its starting
+  point.<br>The docs keep saying what the engine is - "in-memory Vamana graph" - until that number exists.
