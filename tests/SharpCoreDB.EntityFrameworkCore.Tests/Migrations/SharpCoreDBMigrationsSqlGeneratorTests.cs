@@ -11,6 +11,9 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
+// Issue #1035: HasVectorIndex is marked experimental (SCDB9105) - this suite is the documented opt-in.
+#pragma warning disable SCDB9105
+
 public class SharpCoreDBMigrationsSqlGeneratorTests
 {
     private sealed class MigrationDbContext : DbContext
@@ -139,6 +142,38 @@ public class SharpCoreDBMigrationsSqlGeneratorTests
                 .HasDatabaseName("IX_Users_TotalScore")
                 .IsUnique();
         }
+    }
+
+    /// <summary>
+    /// Issue #1035: a model holding a vector index (<c>HasVectorIndex</c>) — the migrations model differ turns it into
+    /// a <c>CreateIndexOperation</c> carrying the algorithm, and the generator emits the engine's CREATE VECTOR INDEX.
+    /// </summary>
+    private sealed class VectorDbContext : DbContext
+    {
+        public DbSet<VectorRow> VectorRows => Set<VectorRow>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder
+                .UseSharpCoreDB("Data Source=ef_migrations_vector_test.db;Password=TestPassword123")
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<VectorRow>(b =>
+            {
+                b.HasKey(row => row.Id);
+                b.HasVectorIndex(row => row.Embedding, "HNSW");
+            });
+        }
+    }
+
+    private sealed class VectorRow
+    {
+        public int Id { get; set; }
+
+        public float[] Embedding { get; set; } = [];
     }
 
     [Fact]
@@ -672,6 +707,120 @@ public class SharpCoreDBMigrationsSqlGeneratorTests
         Assert.False(foreignKey.IsConstrained);
         Assert.Contains("CREATE TABLE \"Posts\"", script, StringComparison.Ordinal);
         Assert.DoesNotContain("FOREIGN KEY", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_WithAVectorIndexModel_EmitsCreateVectorIndex()
+    {
+        // Arrange
+        using var context = new VectorDbContext();
+
+        // Act
+        var script = GenerateCreateScript(context);
+
+        // Assert
+        Assert.Contains(
+            "CREATE VECTOR INDEX \"IX_VectorRows_Embedding\" ON \"VectorRows\"(\"Embedding\") USING HNSW",
+            script,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE INDEX", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_WithAVectorIndexCreateIndexOperation_EmitsCreateVectorIndex()
+    {
+        // Arrange
+        using var context = new MigrationDbContext();
+        var operation = new CreateIndexOperation
+        {
+            Name = "IX_Docs_Embedding",
+            Table = "Docs",
+            Columns = ["Embedding"],
+        };
+        operation.AddAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation, "DISKANN");
+
+        // Act
+        var sql = Generate(context, operation);
+
+        // Assert
+        Assert.Contains(
+            "CREATE VECTOR INDEX \"IX_Docs_Embedding\" ON \"Docs\"(\"Embedding\") USING DISKANN",
+            sql,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE INDEX", sql, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Issue #1035: a model whose vector index is named explicitly, so a <c>RenameIndexOperation</c> can be pointed at
+    /// the target model's index the way EF scaffolds one.
+    /// </summary>
+    private sealed class NamedVectorIndexDbContext : DbContext
+    {
+        public DbSet<VectorRow> VectorRows => Set<VectorRow>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder
+                .UseSharpCoreDB("Data Source=ef_migrations_vector_rename_test.db;Password=TestPassword123")
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<VectorRow>(b =>
+            {
+                b.HasKey(row => row.Id);
+                b.HasIndex(row => row.Embedding)
+                    .HasDatabaseName("IX_VectorRows_Embedding_Renamed")
+                    .HasAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation, "FLAT");
+            });
+        }
+    }
+
+    [Fact]
+    public void Generate_WithARenamedVectorIndex_RecreatesItAsAVectorIndex()
+    {
+        // Arrange
+        using var context = new NamedVectorIndexDbContext();
+
+        var operation = new RenameIndexOperation
+        {
+            Table = "VectorRows",
+            Name = "IX_VectorRows_Embedding",
+            NewName = "IX_VectorRows_Embedding_Renamed",
+        };
+
+        // Act
+        var sql = Generate(context, operation);
+
+        // Assert
+        Assert.Contains("DROP INDEX IF EXISTS \"IX_VectorRows_Embedding\"", sql, StringComparison.Ordinal);
+        Assert.Contains(
+            "CREATE VECTOR INDEX \"IX_VectorRows_Embedding_Renamed\" ON \"VectorRows\"(\"Embedding\") USING FLAT",
+            sql,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("CREATE INDEX", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Generate_WithAVectorIndexOverTwoColumns_IsRefusedByName()
+    {
+        // Arrange
+        using var context = new MigrationDbContext();
+        var operation = new CreateIndexOperation
+        {
+            Name = "IX_Docs_Embedding",
+            Table = "Docs",
+            Columns = ["Embedding", "Title"],
+        };
+        operation.AddAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation, "HNSW");
+
+        // Act
+        var error = Assert.Throws<InvalidOperationException>(
+            () => Generate(context, operation));
+
+        // Assert
+        Assert.Contains("CREATE VECTOR INDEX takes exactly one VECTOR column", error.Message, StringComparison.Ordinal);
     }
 
     /// <summary>

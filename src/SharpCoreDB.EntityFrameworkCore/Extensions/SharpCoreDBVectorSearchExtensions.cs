@@ -7,15 +7,19 @@ namespace SharpCoreDB.EntityFrameworkCore;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
+using SharpCoreDB.EntityFrameworkCore.Diagnostics;
 using SharpCoreDB.EntityFrameworkCore.Query;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 
 /// <summary>
 /// Issue #946 (spec 014 FR-3): <c>VectorSearch(d =&gt; d.Embedding, queryVector, k)</c> orders the queryable by the
 /// vector distance and keeps the k nearest rows — the engine's <c>ORDER BY vec_distance_*(col, @v) LIMIT k</c>, which
-/// its planner answers through a vector index when one exists.
+/// its planner answers through a vector index when one exists. Issue #1035: the API is experimental
+/// (<c>SCDB9105</c>), the provider's counterpart of EF Core 11's <c>EF9105</c> SQL Server vector API.
 /// </summary>
+[Experimental(SharpCoreDBDiagnostics.ExperimentalVectorApi)]
 public static class SharpCoreDBVectorSearchExtensions
 {
     private static readonly MethodInfo VectorDistanceMethod = typeof(SharpCoreDBDbFunctionsExtensions)

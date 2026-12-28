@@ -103,6 +103,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `JSON_QUERY`, `JSON_PATH_EXISTS`, `JSON_MODIFY`, `OPENJSON`) stay unrouted outside the T-SQL profile, where they
   answer `no such function: …` — pinned by `TsqlJsonProfileScopeTests` (24 tests, both storage layouts). `OPENJSON`
   itself still waits for #956's table-valued FROM machinery and `JSON_CONTAINS` for a SQL Server 2025 oracle.
+- **EF Core provider: the vector remainder of #946 — not loaded by default, a named experimental diagnostic, the
+  migrations path and the matrix rows (issue #1035, spec 014 FR-3).** EF Core 11.0.1 already carries the facet
+  (`IMutableProperty.IsAutoLoaded`), so the provider sets it to `false` for every `float[]`/`VECTOR` property
+  (`SharpCoreDBModelCustomizer.ApplyVectorAutoLoad`; a consumer's own `IsAutoLoaded = true` wins because the facet's
+  configuration source is checked first) and EF's own query pipeline leaves the column out of the default entity
+  `SELECT` while `Select(d => new { d.Id, d.Embedding })` loads it and `WHERE`/`ORDER BY` still reference it —
+  `ToQueryString()` pinned for both shapes. The vector API (`HasVectorIndex`, `EF.Functions.VectorDistance`,
+  `VectorSearch(...).WithApproximate()`, `FloatArrayVectorTypeMapping`) carries
+  `[Experimental("SCDB9105")]`, the provider's counterpart of EF Core 11's `EF9105` SQL Server vector id: a named
+  warning with a named opt-in (`#pragma warning disable SCDB9105` / `NoWarn`), the id published as
+  `SharpCoreDBDiagnostics.ExperimentalVectorApi`. `HasVectorIndex` is now also a real EF index annotated with the
+  algorithm, so the migrations model differ emits a `CreateIndexOperation` for it and
+  `SharpCoreDBMigrationsSqlGenerator` writes the same `CREATE VECTOR INDEX … USING <algorithm>` statement
+  `EnsureCreated` emits (the algorithm is read from the operation or the target model's index — EF's relational model
+  carries no `IIndex` annotation — and a multi-column operation is refused by name); a renamed vector index is
+  recreated as a vector index too, and the generated statement is executed against the engine and reported in
+  `information_schema.indexes`. `contracts/efcore-11-matrix.md`: the vector rows now read shipped (#946/#1034/#1035)
+  and hybrid search is recorded as **blocked** — the engine has no full-text SQL (`IIndexKey.FullText` and nothing
+  else). `VectorProviderTests` Total 14, Failed 0; `ComplexTypeTests` Total 5, Failed 0;
+  `SharpCoreDBMigrationsSqlGeneratorTests` Total 25, Failed 0.
 - **EF Core provider: `float[]` maps to the engine's `VECTOR` column and `HasVectorIndex(p => p.Embedding, "HNSW")`
   creates the HNSW index (issue #946, spec 014 FR-3, part 1).** `FloatArrayVectorTypeMapping` maps the CLR vector to
   `VECTOR` with the engine's bracketed literal (`[0.5, 0.25]`), both `FormatSqlValue` paths write it and

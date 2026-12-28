@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using SharpCoreDB.EntityFrameworkCore.Diagnostics;
 using SharpCoreDB.Interfaces;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 
@@ -113,6 +115,7 @@ public static class SharpCoreDBDbFunctionsExtensions
     /// <param name="left">The first vector.</param>
     /// <param name="right">The second vector.</param>
     /// <returns>The distance; smaller is closer for cosine and l2.</returns>
+    [Experimental(SharpCoreDBDiagnostics.ExperimentalVectorApi)]
     public static double VectorDistance(
         this DbFunctions functions,
         string metric,
