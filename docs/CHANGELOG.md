@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **T-SQL JSON: `FOR JSON PATH` / `FOR JSON AUTO` is refused by name, and the T-SQL JSON spellings stay invalid
+  outside the T-SQL profile (issue #1029, the part of #955 that needs no table-valued FROM source).**
+  `Services/ForJsonClause` refuses a `FOR JSON` clause on both statement sinks (`SqlParser.ExecuteInternal` and
+  `SqlParser.ExecuteQueryInternal`) by name, naming the clause as written and the active profile: under the T-SQL
+  profile `FOR JSON PATH is not supported under the T-SQL profile yet: …` (the clause used to reach the parser and
+  answer parse noise), and under `Native`/`Postgres` `FOR JSON PATH is a T-SQL spelling and is not supported by this
+  engine: …` — the SELECT path used to read the unknown trailing clause as nothing and answer the plain rows, which
+  made it impossible to see that the clause was dropped. The scan is quote-aware, so a literal or a
+  quoted/bracketed name that spells the phrase is data. The six T-SQL JSON function names (`ISJSON`, `JSON_VALUE`,
+  `JSON_QUERY`, `JSON_PATH_EXISTS`, `JSON_MODIFY`, `OPENJSON`) stay unrouted outside the T-SQL profile, where they
+  answer `no such function: …` — pinned by `TsqlJsonProfileScopeTests` (24 tests, both storage layouts). `OPENJSON`
+  itself still waits for #956's table-valued FROM machinery and `JSON_CONTAINS` for a SQL Server 2025 oracle.
 - **EF Core provider: `float[]` maps to the engine's `VECTOR` column and `HasVectorIndex(p => p.Embedding, "HNSW")`
   creates the HNSW index (issue #946, spec 014 FR-3, part 1).** `FloatArrayVectorTypeMapping` maps the CLR vector to
   `VECTOR` with the engine's bracketed literal (`[0.5, 0.25]`), both `FormatSqlValue` paths write it and

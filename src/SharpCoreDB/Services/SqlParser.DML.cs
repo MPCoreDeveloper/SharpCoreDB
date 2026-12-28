@@ -303,6 +303,10 @@ public partial class SqlParser
         if (parts.Length == 0)
             throw new InvalidOperationException("SQL statement is empty");
 
+        // Issue #1029: `FOR JSON PATH|AUTO` has no serializer in any profile — refused by name here for every route,
+        // so the SELECT path cannot read the clause as nothing and answer the plain rows.
+        ForJsonClause.Refuse(sql, IsTSqlProfile);
+
         if (IsParenthesizedQuery(sql) ||
             parts[0].TrimEnd(';').Equals(SqlConstants.VALUES, StringComparison.OrdinalIgnoreCase))
         {
@@ -560,6 +564,11 @@ public partial class SqlParser
         string sql, string[] parts, bool noEncrypt = false, Dictionary<string, object?>? parameters = null, IWAL? wal = null)
     {
         if (parts.Length == 0) return [];
+
+        // Issue #1029: `FOR JSON PATH|AUTO` is refused by name on every query route and in every profile (the T-SQL
+        // profile words it as "not supported yet"; Native/Postgres as a T-SQL spelling this engine does not answer).
+        ForJsonClause.Refuse(sql, IsTSqlProfile);
+
         if (IsTSqlProfile && TryExecuteTsqlDeclaration(sql, null))
         {
             return [];
