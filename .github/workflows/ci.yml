@@ -496,7 +496,7 @@ jobs:
       if: ${{ !cancelled() }}
       # Pinned to a commit SHA rather than the moving `v5` tag (Sonar S7637): a tag can be repointed at a
       # different commit, a SHA cannot. Bump deliberately, with the release notes of the new version.
-      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: artifacts/coverage/*.cobertura.xml
