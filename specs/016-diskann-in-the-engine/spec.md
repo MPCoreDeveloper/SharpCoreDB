@@ -253,6 +253,12 @@ whole optimizer path assumes.
 - A table with no primary key (`_rowid` locator) — the id → row mapping must still resolve.
 - `DELETE` that shifts the `Select()` order — the index ids must not be ordinals.
 - A filtered query whose predicate matches fewer than `k` rows, and one that matches none.
+- A filtered query on each engine — **decided in issue #965**: `DiskAnnIndex` widens the beam (`max(k, L_search)`, ×2
+  per refill, ceiling `64 * k` or the live count, stopping at `k` accepted or a drained frontier) and
+  `FlatIndex` applies the filter during its exact scan; `HnswIndex` **refuses** a filter with
+  `NotSupportedException` rather than post-filtering its top-k (one greedy list per layer has no refill loop), so the
+  SQL route scans — a shorter answer is never silent. `IVectorIndex`'s filtered `Search` is a default interface member
+  that throws, so an index written before #965 keeps compiling and the caller scans.
 - Two databases with the same table/column names (the existing `CreateScoped` mechanism must keep them apart).
 
 ## 6. Requirements

@@ -274,6 +274,20 @@ public sealed class HnswIndex : IVerifiableIndex, IVectorDiagnosable
     public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k)
         => SearchCore(query, k, counters: null, out _, out _);
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Decided in issue #965: HNSW refuses a filtered search explicitly. Its descent is one greedy list per layer —
+    /// there is no refill loop that could widen the beam, so dropping the rejected ids out of the top-k would return
+    /// a shorter answer than k without saying so, which is the rule this epic refuses. The caller takes the scan path
+    /// (recorded in the spec's edge cases) until a predicated HNSW beam exists.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">A filter was given: HNSW cannot evaluate one (issue #965).</exception>
+    public IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, IVectorCandidateFilter? filter)
+        => filter is null
+            ? Search(query, k)
+            : throw new NotSupportedException(
+                "HnswIndex does not support a filtered vector search (issue #965); the caller must scan.");
+
     /// <summary>
     /// The graph search, with the diagnostics that explain its answer: the ef it used, the nodes it
     /// visited, the distances it computed, and whether layer 0 drained or the beam cut the list.

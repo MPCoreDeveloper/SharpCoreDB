@@ -315,6 +315,46 @@ public sealed class VectorIndexManager : IDisposable
     }
 
     /// <summary>
+    /// Resolves the index ids whose recorded row key is one of <paramref name="rowKeys"/> (issue #965) — the id ↔
+    /// row-key map read in the other direction, so a SQL predicate reduced to a key set can be handed to the index as
+    /// the id predicate its filter is written over.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column.</param>
+    /// <param name="rowKeys">The row keys the predicate matched.</param>
+    /// <param name="ids">The index ids of those keys, when the index carries a map.</param>
+    /// <returns>
+    /// <see langword="true"/> when the index has a row-key map; <see langword="false"/> when it has none — a table
+    /// without a key, or an index this manager did not build or restore — and the caller then scans rather than
+    /// guess an id space.
+    /// </returns>
+    internal bool TryMapRowKeysToIds(
+        string tableName, string columnName, IReadOnlyCollection<object> rowKeys, out HashSet<long> ids)
+    {
+        ids = [];
+        if (!_rowKeys.TryGetValue(MakeKey(tableName, columnName), out var keys))
+        {
+            return false;
+        }
+
+        if (rowKeys.Count == 0)
+        {
+            return true;
+        }
+
+        var wanted = new HashSet<object>(rowKeys);
+        for (int id = 0; id < keys.LongLength; id++)
+        {
+            if (wanted.Contains(keys[id]))
+            {
+                ids.Add(id);
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Adds every vector of <paramref name="rows"/> whose length matches the index's dimensionality, with the row's
     /// position as its index id.
     /// </summary>

@@ -58,14 +58,7 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
                 $"No vector index found for {tableName}.{vectorColumnName}. Run CREATE VECTOR INDEX first.");
 
         // Coerce query vector to float[]
-        float[] query = queryVector switch
-        {
-            float[] arr => arr,
-            byte[] bytes => VectorSerializer.Deserialize(bytes),
-            string json => VectorSerializer.FromJson(json),
-            null => throw new ArgumentException("Query vector cannot be null"),
-            _ => throw new ArgumentException($"Unsupported query vector type: {queryVector.GetType().Name}"),
-        };
+        float[] query = CoerceQueryVector(queryVector);
 
         // Execute index search — returns pre-sorted top-k by distance
         if (index.Count == 0)
@@ -78,9 +71,119 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
         }
 
         var searchResults = index.Search(query, limit);
+        return ResolveHits(table, tableName, vectorColumnName, searchResults);
+    }
 
-        // Resolve the k hits by row key (issue #962): an id is the row's position when the index was built, and the key
-        // recorded at build time turns a hit into that row — k point lookups instead of materialising the whole table.
+    /// <inheritdoc />
+    /// <remarks>
+    /// The filter is a key set (issue #965): the index's id → row-key map (issue #962) turns it into the id predicate
+    /// the index's own filter is written over, so the graph can evaluate it without reading a row. An index that
+    /// cannot evaluate a predicate — HNSW, or any implementation that predates the member — declines here and the
+    /// caller scans, exactly as it did before the filter route existed.
+    /// </remarks>
+    public List<Dictionary<string, object>>? ExecuteOptimized(
+        ITable table,
+        string tableName,
+        string vectorColumnName,
+        string distanceFunctionName,
+        object? queryVector,
+        int limit,
+        bool noEncrypt,
+        VectorKeySetFilter filter)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(filter);
+
+        var index = _indexManager.GetIndex(tableName, vectorColumnName)
+            ?? throw new InvalidOperationException(
+                $"No vector index found for {tableName}.{vectorColumnName}. Run CREATE VECTOR INDEX first.");
+
+        float[] query = CoerceQueryVector(queryVector);
+
+        if (index.Count == 0)
+        {
+            // The empty-index rule of the unfiltered path (issue #1056 finding 2) applies unchanged: a graph that has
+            // seen none of the rows cannot answer, and the caller scans.
+            return null;
+        }
+
+        if (!_indexManager.TryMapRowKeysToIds(tableName, vectorColumnName, filter.RowKeys, out var acceptedIds))
+        {
+            // No id → row-key map: the filter cannot be expressed in the index's id space, so the caller scans.
+            return null;
+        }
+
+        if (acceptedIds.Count == 0)
+        {
+            // The predicate matches no row. The scan would return nothing, and searching the graph for rows that are
+            // known not to exist would only spend the whole traversal to answer the same empty list.
+            return [];
+        }
+
+        IReadOnlyList<VectorSearchResult> searchResults;
+        try
+        {
+            searchResults = index.Search(query, limit, new IdSetCandidateFilter(acceptedIds));
+        }
+        catch (NotSupportedException)
+        {
+            // The index refuses a filtered search (HNSW — issue #965): the caller takes the scan path.
+            return null;
+        }
+
+        return ResolveHits(table, tableName, vectorColumnName, searchResults);
+    }
+
+    /// <summary>
+    /// Removes the hidden storage columns (<c>_rowid</c>, <c>__scdb_vrowid</c>) from a row read by key: a scan strips
+    /// them, so an optimized row must not carry them either — <c>SELECT *</c> would otherwise show a different column
+    /// set with an index than without one (issue #962).
+    /// </summary>
+    /// <param name="row">The row to clean.</param>
+    private static void StripHiddenColumns(Dictionary<string, object> row)
+    {
+        if (row.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var column in row.Keys.Where(PersistenceConstants.IsHiddenInternalColumnName).ToList())
+        {
+            row.Remove(column);
+        }
+    }
+
+    /// <summary>
+    /// Turns the query vector a caller passed (<c>float[]</c>, serialized bytes, or JSON text) into the array the
+    /// index searches with.
+    /// </summary>
+    /// <param name="queryVector">The query vector as the plan found it.</param>
+    /// <returns>The query vector.</returns>
+    /// <exception cref="ArgumentException">The value is null or of a type no vector reader understands.</exception>
+    private static float[] CoerceQueryVector(object? queryVector) => queryVector switch
+    {
+        float[] arr => arr,
+        byte[] bytes => VectorSerializer.Deserialize(bytes),
+        string json => VectorSerializer.FromJson(json),
+        null => throw new ArgumentException("Query vector cannot be null"),
+        _ => throw new ArgumentException($"Unsupported query vector type: {queryVector.GetType().Name}"),
+    };
+
+    /// <summary>
+    /// Resolves the k hits by row key (issue #962): an id is the row's position when the index was built, and the key
+    /// recorded at build time turns a hit into that row — k point lookups instead of materialising the whole table.
+    /// </summary>
+    /// <param name="table">The table to read the rows from.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="vectorColumnName">The vector column.</param>
+    /// <param name="searchResults">The hits, nearest first.</param>
+    /// <returns>The rows with their <c>distance</c>, or <see langword="null"/> when one cannot be resolved.</returns>
+    private List<Dictionary<string, object>>? ResolveHits(
+        ITable table,
+        string tableName,
+        string vectorColumnName,
+        IReadOnlyList<VectorSearchResult> searchResults)
+    {
         var results = new List<Dictionary<string, object>>(searchResults.Count);
         foreach (var sr in searchResults)
         {
@@ -108,22 +211,14 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
     }
 
     /// <summary>
-    /// Removes the hidden storage columns (<c>_rowid</c>, <c>__scdb_vrowid</c>) from a row read by key: a scan strips
-    /// them, so an optimized row must not carry them either — <c>SELECT *</c> would otherwise show a different column
-    /// set with an index than without one (issue #962).
+    /// The id-set filter a key-set predicate becomes (issue #965): it accepts exactly the index ids whose row key the
+    /// predicate matched, and tests no other id — the predicate is fully resolved before the search starts.
     /// </summary>
-    /// <param name="row">The row to clean.</param>
-    private static void StripHiddenColumns(Dictionary<string, object> row)
+    /// <param name="acceptedIds">The index ids the predicate matched.</param>
+    private sealed class IdSetCandidateFilter(HashSet<long> acceptedIds) : IVectorCandidateFilter
     {
-        if (row.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var column in row.Keys.Where(PersistenceConstants.IsHiddenInternalColumnName).ToList())
-        {
-            row.Remove(column);
-        }
+        /// <inheritdoc />
+        public bool Accept(long id) => acceptedIds.Contains(id);
     }
 
     /// <inheritdoc />
@@ -144,6 +239,42 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
                 $"L_build={graph.Config.ConstructionSearchListSize}, L_search={graph.Config.QuerySearchListSize}, " +
                 $"{DiskAnnIndex.EngineId}@{DiskAnnIndex.EngineRevision})",
             _ => $"Vector Index Scan ({index.IndexType})",
+        };
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The filtered plan names the filter and the beam it will run with (issue #965), because those are the two facts
+    /// that explain a filtered answer shorter than k: the key set says how many rows the predicate matched, and the
+    /// beam says how far the graph was allowed to widen for them. An index that cannot evaluate a filter says so —
+    /// its plan is the scan.
+    /// </remarks>
+    public string GetExplainPlan(string tableName, string columnName, VectorKeySetFilter? filter)
+    {
+        string plan = this.GetExplainPlan(tableName, columnName);
+        if (filter is null)
+        {
+            return plan;
+        }
+
+        var index = _indexManager.GetIndex(tableName, columnName);
+        if (index is null)
+        {
+            return $"{plan}, filter={filter.ColumnName} key-set({filter.RowKeys.Count} keys)";
+        }
+
+        int keys = filter.RowKeys.Count;
+        return index.IndexType switch
+        {
+            // The beam the predicated search starts at and the ceiling it may widen to (DiskAnnIndex.Search.cs).
+            VectorIndexType.DiskAnn when index is DiskAnnIndex graph =>
+                $"{plan}, filter={filter.ColumnName} key-set({keys} keys), " +
+                $"beam=max(k, {graph.Config.QuerySearchListSize}) widening x2 to " +
+                $"{DiskAnnIndex.FilteredBeamCeilingFactor}*k",
+            VectorIndexType.Flat =>
+                $"{plan}, filter={filter.ColumnName} key-set({keys} keys), applied during the exact scan",
+            // HNSW refuses a filter (issue #965): the plan is honest about the scan it will take instead.
+            _ => $"{plan}, filter={filter.ColumnName} key-set({keys} keys) unsupported — full scan",
         };
     }
 

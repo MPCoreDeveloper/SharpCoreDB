@@ -45,6 +45,34 @@ public interface IVectorIndex : IDisposable
     IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k);
 
     /// <summary>
+    /// Searches for the k nearest neighbors whose id <paramref name="filter"/> accepts (issue #965) — the filtered
+    /// form of <see cref="Search(ReadOnlySpan{float}, int)"/>.
+    /// </summary>
+    /// <param name="query">The query vector. Length must equal <see cref="Dimensions"/>.</param>
+    /// <param name="k">Maximum number of results to return.</param>
+    /// <param name="filter">
+    /// The predicate over index ids, or <see langword="null"/> for an unfiltered search — which answers exactly as
+    /// <see cref="Search(ReadOnlySpan{float}, int)"/> does.
+    /// </param>
+    /// <returns>
+    /// Results ordered by ascending distance (closest first), all of them accepted by <paramref name="filter"/>. Fewer
+    /// than <paramref name="k"/> when the predicate matches fewer rows: a filtered search says so through its
+    /// diagnostics rather than post-filtering a limited top-k, which would drop matching rows.
+    /// </returns>
+    /// <remarks>
+    /// A default interface member, so an index written before issue #965 keeps compiling: it answers an unfiltered
+    /// search as before and refuses a filter with <see cref="NotSupportedException"/>, which the caller reads as
+    /// "take the scan path". Post-filtering an already limited top-k is <b>not</b> an acceptable fallback: it returns
+    /// fewer rows than asked for without saying so.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">This index cannot evaluate a filter.</exception>
+    IReadOnlyList<VectorSearchResult> Search(ReadOnlySpan<float> query, int k, IVectorCandidateFilter? filter)
+        => filter is null
+            ? Search(query, k)
+            : throw new NotSupportedException(
+                $"{GetType().Name} does not support a filtered vector search (issue #965); the caller must scan.");
+
+    /// <summary>
     /// Removes all vectors from the index.
     /// </summary>
     void Clear();
@@ -53,6 +81,44 @@ public interface IVectorIndex : IDisposable
     /// Gets estimated memory usage in bytes.
     /// </summary>
     long EstimatedMemoryBytes { get; }
+}
+
+/// <summary>
+/// The predicate a filtered vector search applies while it traverses (issue #965): a decision per index id, not per
+/// row.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The predicate is expressed in the index's own id space, so the caller resolves its SQL predicate to ids once,
+/// before the search — the index never sees a column or a row. That is what lets a graph search evaluate the
+/// predicate without reading a row: <c>WHERE collection_id = 7</c> becomes "the ids of collection 7".
+/// </para>
+/// <para>
+/// The kernel contract is <see cref="Accept"/>: a candidate it rejects is not emitted, but the traversal still
+/// expands through it — a selective predicate is only reachable through the nodes it rejects.
+/// <see cref="MaxCandidates"/> is the optional work bound: the most ids a search may test, after which it stops and
+/// reports what it accepted.
+/// </para>
+/// </remarks>
+public interface IVectorCandidateFilter
+{
+    /// <summary>
+    /// Gets the most candidate ids a search may test through <see cref="Accept"/>, or <see langword="null"/> for no
+    /// bound.
+    /// </summary>
+    /// <remarks>
+    /// Optional: the default is <see langword="null"/> (no bound), so an implementation only has to state the
+    /// predicate. A bound is a work limit, not a correctness one — an answer cut by it is shorter than it could be,
+    /// and the diagnostics report the limit (<see cref="SharpCoreDB.Diagnostics.CandidateDiagnostics.WorkLimit"/>).
+    /// </remarks>
+    int? MaxCandidates => null;
+
+    /// <summary>
+    /// Decides whether a candidate may be emitted by the search.
+    /// </summary>
+    /// <param name="id">The index id of the candidate vector.</param>
+    /// <returns><see langword="true"/> when the candidate matches the predicate.</returns>
+    bool Accept(long id);
 }
 
 /// <summary>
