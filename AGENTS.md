@@ -171,10 +171,12 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
   (`# | statement, with the state it runs in | reference result | test name`), the reference being live SQLite 3.x,
   PostgreSQL 18 or SQL Server where they apply — and the **state checklist** for anything that keeps state outside the
   rows (an index, a cache, a counter). A row without a test name is not done; a test that contradicts a row is a defect
-  in the test. A **fresh session** that did not write the change receives the acceptance block, the design and the
-  public API — not the code — and tries to make an invariant fail before the work is called done. The reference
-  comparison sits beside the Sonar gate in `.clinerules/40-definition-of-done.md`; the sibling checklist is answered in
-  the commit message (`.clinerules/00-bug-fix-duty.md`).
+  in the test. The loop runs in order: the invariant and the state checklist are written in the issue **before** the
+  code; the sequence oracle (`SqliteSequenceOracleTests`, #983) runs for a minute with the new feature's statements;
+  then a **fresh session** that did not write the change receives the acceptance block, the design and the public API —
+  not the code — and tries to make an invariant fail before the work is called done. The reference comparison sits
+  beside the Sonar gate in `.clinerules/40-definition-of-done.md`; the sibling checklist is answered in the commit
+  message (`.clinerules/00-bug-fix-duty.md`).
 
 ## Measurement environment — closed, never re-litigate (owner directive, 2026-09-26)
 

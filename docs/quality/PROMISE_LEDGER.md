@@ -77,6 +77,8 @@ with a runtime check and we would have no failing test to show.
 ## Adding a row
 
 1. Copy the sentence from the source document **verbatim** into `Quote` (single line; escape `|` as `\|`).
-2. Name the test class(es) in `Proof` that would fail if the promise stopped being true.
+2. Name the test **method** in `Proof` that would fail if the promise stopped being true, as `Class.Method` — the
+   method name carries the case it fails on (issue #986; the class-only form is kept for the rows that predate the
+   rule).
 3. If no such test exists yet, add the row with `Status = Unproven` and an empty `Proof` — that row is the
    ticket for the missing test. Never leave a promise out of the ledger.
