@@ -295,8 +295,9 @@ Median of 3 runs, range in brackets:
 
 ## 8. Scalar-quantized traversal (issue #966, spec 016 §3 G9 / FR-016, plan §E8 step 1, task T044)
 
-**Status: spike measured at 2 000 vectors; the 1M-vector measurement is still pending (T045); the decision (T046) is
-recorded at the end of this section.** Nothing on-disk is built, and no documentation claims an SSD/mmap engine.
+**Status: measured at 2 000 vectors (spike, T044) and at 1 000 000 vectors (T045, issue #1080, below); the decision
+(T046) is recorded at the end of this section.** Nothing on-disk is built, and no documentation claims an SSD/mmap
+engine.
 
 **What was wired.** `DiskAnnConfig.Quantization = none|sq8` and `DiskAnnConfig.RescoreDepth`: with `sq8` the graph
 calibrates the existing `ScalarQuantizer` over its vectors, keeps one byte per dimension beside the float32 store and
@@ -325,22 +326,73 @@ corpus `n = 2 000`, `dims = 16`, `R = 32`, `L_build = 64`, 2 passes, 40 queries,
 - At 1 536 dimensions the same arithmetic is 1 536 B/vector of codes against 6 144 B/vector of floats: ~1.5 GB against
   ~6.1 GB for 1M vectors. **That is arithmetic, not a measurement** — T045 is what has to confirm it.
 
-**Not measured here:** 1M vectors (memory, build time, qps, both encryption arms) — T045; SQL/DDL exposure of the two
-knobs (no `USING DISKANN ( quantization = sq8 )` key yet); the v1 graph component cannot carry a quantized graph
-(`ToGraphBytes` refuses it, so a quantized index is rebuilt on reopen rather than restored).
+**Measured at 1 000 000 vectors (T045, issue #1080, 2026-12-28; `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnScaleMeasurement.cs`,
+run with `SCDB_DISKANN_MEASURE=1 SCDB_DISKANN_MEASURE_ROWS=1000000 SCDB_DISKANN_MEASURE_QUERIES=50`):**
+
+- Machine: POSSETHSOFTWARE · 12 logical cores · .NET 11.0.1 · 32 479 MB available to the process (one dev machine,
+  Release build).
+- Corpus: 1 000 000 rows · 128 dims · uniform random · k = 10 · cosine · DISKANN `R = 32`, `L_build = 64`,
+  `L_search = 128`, 2 passes · 20 warm-up + 50 measured queries per loop.
+- Query cache off (`EnableQueryCache=false`); directory (multi-file) layout; every other setting at its product default.
+- Run time: 4 723 s (78.7 min) for the four arms, ~72 min of it the four lazy graph builds.
+
+| arm | traversal | EstimatedMemoryBytes | bytes/vector | float32 store | sq8 codes | calibration | GC heap MB | working set MB | peak WS MB | WS delta MB | insert ms | index read+publish ms | graph build ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| encrypted (default) | none | 645,935,700 | 646 | 512,000,000 | 0 | 0 | 1788.1 | 3071.4 | 3295.8 | 2205.8 | 14157 | 5018 | 768095 |
+| encrypted (default) | sq8 (rescore 64) | 773,883,892 | 774 | 512,000,000 | 128,000,000 | 1,540 | 1918.7 | 3433.7 | 3619.9 | 2568.1 | 14157 | 2705 | 1518665 |
+| NoEncryptMode=true | none | 645,935,700 | 646 | 512,000,000 | 0 | 0 | 1788.1 | 3153.6 | 3619.9 | 2137.3 | 8870 | 2352 | 727131 |
+| NoEncryptMode=true | sq8 (rescore 64) | 773,883,892 | 774 | 512,000,000 | 128,000,000 | 1,540 | 1918.6 | 3702.5 | 3906.3 | 2686.3 | 8870 | 1680 | 1663199 |
+
+| arm | traversal | index-only median ms | index-only qps | optimizer median ms | optimizer qps | unresolved answers | short answers |
+|---|---|---|---|---|---|---|---|
+| encrypted (default) | none | 0.685 | 1444 | 0.867 | 1135 | 0 | 0 |
+| encrypted (default) | sq8 | 1.493 | 665 | 1.556 | 635 | 0 | 0 |
+| NoEncryptMode=true | none | 0.594 | 1652 | 0.687 | 1450 | 0 | 0 |
+| NoEncryptMode=true | sq8 | 1.188 | 830 | 1.259 | 784 | 0 | 0 |
+
+Reading the numbers:
+
+- **Memory scales linearly and stays in RAM.** 1M × 128 dims is **646 B/vector** unquantized (`EstimatedMemoryBytes`
+  645,935,700 = the 512 MB float32 store plus ids, adjacency and the 256 B header; 3.07–3.15 GB working set) and
+  **774 B/vector** with `sq8` (the same 512 MB of floats plus 128 MB of codes and 1.5 KB of calibration; 3.43–3.70 GB
+  working set, peak 3.9 GB). The index's own estimate is identical in the encrypted and the plaintext arm — the
+  encryption layer does not change what the graph holds.
+- **Build time is the cost, not memory.** The Vamana graph is built lazily in the first `Search` and is single-threaded:
+  **727–768 s (12–13 min)** for `none` and **1 519–1 663 s (25–28 min)** for `sq8` over 1M vectors. The quantized build
+  roughly doubles because every insert re-measures its `rescore_depth` candidates against the float32 vectors.
+  Seeding 1M rows is 8.9 s plaintext / 14.2 s encrypted; index read+publish 2.4 s vs 5.0 s (the encrypted arm decrypts
+  every row).
+- **Query throughput.** Single-query medians at `L_search = 128`: **0.59–0.69 ms index-only (1 444–1 652 qps)** and
+  0.69–0.87 ms through the optimizer (the k row lookups included, 1 135–1 450 qps). `sq8` is slower in wall time
+  (1.19–1.49 ms, 665–830 qps) because of the re-score against the float32 vectors: its win is footprint, not speed.
+- **Encryption only costs at the row layer.** `NoEncryptMode=true` is faster where rows are touched (seeding,
+  read+publish) and the in-memory index and the query loop are the same as the encrypted arm within noise.
+
+**Not measured here:** a 1 536-dimension corpus at 1M rows (this run is 128 dims — at 1 536 dims the arithmetic above
+is ~6.1 GB of floats / ~1.5 GB of sq8 codes, still arithmetic, not a measurement); recall@10 at 1M vectors (the scale
+run measures memory, build time and qps; recall is pinned at 2 000 vectors above); SQL/DDL exposure of the two knobs (no
+`USING DISKANN ( quantization = sq8 )` key yet); the v1 graph component cannot carry a quantized graph (`ToGraphBytes`
+refuses it, so a quantized index is rebuilt on reopen rather than restored).
 
 ### Decision (T046, spec 016 plan §E8 step 2)
 
-**Recorded 2026-12-28 in issue #966, on the spike's numbers; the owner can reverse it.**
+**Recorded 2026-12-28 in issue #966 on the spike's numbers; confirmed the same day on the T045 1M-vector run (issue
+#1080); the owner can reverse it.**
 
 - **The shipped engine stays the in-memory Vamana graph.** No SSD-resident (mmap + PQ) engine is built on this
-  evidence: nothing measured so far shows a memory wall (the 100 000-vector operating points in §1 hold in RAM with
-  `R = 32`), and an on-disk engine is a project of its own, not a knob.
+  evidence: the 1M-vector measurement does **not** show the memory wall — 1M × 128 dims is 646 MB estimated (774 MB
+  with `sq8`) and a 3.1–3.7 GB working set, and queries answer in 0.6–1.5 ms (665–1 652 qps index-only), so nothing
+  measured so far no longer fits in RAM with `R = 32` (see §1's 100 000-vector points and the 1M table above). An
+  on-disk engine is a project of its own, not a knob, and this measurement is what would have to justify it.
 - **`quantization = sq8` with `rescore_depth` ships as an opt-in traversal knob, default `none`.** At 2 000 vectors it
   holds recall@10 at 100 % with `rescore_depth = k` (99.5 % with no re-score) and the traversal codes are 4× smaller
-  than the float32 store, at the price of both stores being resident (see the measurement above). The manifest records
-  the two fields, so a quantized index is its own artifact and every pre-#966 artifact keeps its id.
-- **What would reopen the decision:** T045's 1M-vector number (memory, build time, qps; encrypted and
-  `NoEncryptMode=true` beside each other). If it shows the memory wall the plan predicts (1M × 1 536 dims ≈ 6 GB of
-  raw floats), the on-disk engine is written up in its own spec, with the sq8 work of this section as its starting
-  point.<br>The docs keep saying what the engine is - "in-memory Vamana graph" - until that number exists.
+  than the float32 store, at the price of both stores being resident (see the measurement above). At 1M vectors the
+  same trade shows plainly: 774 B/vector against 646 (128 MB of codes beside the 512 MB float32 store), the graph build
+  doubles (25–28 min against 12–13 min) and the query loop is ~2× slower (665–830 qps against 1 444–1 652) — a
+  footprint knob, not a speed knob. The manifest records the two fields, so a quantized index is its own artifact and
+  every pre-#966 artifact keeps its id.
+- **What would reopen the decision:** a corpus at the plan's 1 536-dimension shape (1M × 1 536 dims ≈ 6.1 GB of raw
+  floats, ~1.5 GB of sq8 codes — arithmetic, not measured; the 1M run is 128 dims) or any measured working set that no
+  longer fits the host. If that shows the memory wall, the on-disk engine is written up in its own spec, with the sq8
+  work of this section as its starting point.<br>The docs keep saying what the engine is - "in-memory Vamana graph" -
+  and they now have the 1M-vector number behind that sentence.

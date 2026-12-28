@@ -165,8 +165,16 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 - [x] T044 Spike (time-boxed): wire `ScalarQuantizer` into the graph as an optional traversal index with a full-precision
   rescore depth; record `quantization`/`rescore_depth` in the manifest; measure recall at the same `L_search` and the
   memory saved.
-- [ ] T045 Measure 1M vectors (memory, build time, qps) with the encrypted and `NoEncryptMode=true` arms side by side —
+- [x] T045 Measure 1M vectors (memory, build time, qps) with the encrypted and `NoEncryptMode=true` arms side by side —
   the number that decides whether an SSD-resident engine is justified at all.
+  Done (#1080): `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnScaleMeasurement.cs` (env-gated, `SCDB_DISKANN_MEASURE=1`),
+  full run 2026-12-28, 1 000 000 rows × 128 dims, k = 10, cosine, R = 32 / L_build = 64 / L_search = 128, 2 passes;
+  4 723 s for the four arms. Memory: 646 B/vector (EstimatedMemoryBytes 645,935,700) unquantized, 774 B/vector with
+  sq8; working set 3.07–3.70 GB, peak 3.91 GB. Build: graph 727–768 s (none) and 1 519–1 663 s (sq8); seeding 8.9 s
+  plaintext / 14.2 s encrypted. Queries: 0.59–1.49 ms index-only (665–1 652 qps), 0.69–1.56 ms through the optimizer
+  (635–1 450 qps); the `NoEncryptMode=true` arm only wins at the row layer. Numbers, both arms and both traversals, in
+  `docs/Vectors/PERFORMANCE_NOTES.md` §8; the T046 decision stands (no memory wall at 1M × 128 dims, the on-disk engine
+  stays unbuilt).
 - [x] T046 Decision note in `docs/Vectors/PERFORMANCE_NOTES.md` + an owner decision: build the on-disk engine (its own
   spec) or keep the docs saying "in-memory Vamana graph".
 
