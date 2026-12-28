@@ -89,14 +89,25 @@ public sealed partial class DiskAnnIndex : IVerifiableIndex, IVectorDiagnosable
     public DiskAnnConfig Config => _config;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Issue #966: a quantized index also holds its traversal codes and the quantizer calibration, and this
+    /// estimate counts them — an in-memory quantized graph is <i>larger</i> than an unquantized one, because the
+    /// float32 vectors stay for the re-score. <see cref="TraversalCodeBytes"/> and
+    /// <see cref="FullPrecisionVectorBytes"/> are the two halves an outside-the-graph measurement needs.
+    /// </remarks>
     public long EstimatedMemoryBytes
     {
         get
         {
             long vectors = (long)_length * ((_config.Dimensions * sizeof(float)) + sizeof(long));
             Graph? graph = _graph;
-            long edges = graph is null ? 0 : graph.NeighborSlots.Sum(static n => (long)n.Count) * sizeof(int);
-            return vectors + edges + 256;
+
+            // The adjacency array is capacity-sized and only the slots that were ever appended have a list, so the tail
+            // past `length` is null — the sum used to throw on it the moment the index had grown (issue #966).
+            long edges = graph is null
+                ? 0
+                : graph.NeighborSlots.Sum(static neighbors => (long)(neighbors?.Count ?? 0)) * sizeof(int);
+            return vectors + TraversalCodeBytes + QuantizerCalibrationBytes + edges + 256;
         }
     }
 

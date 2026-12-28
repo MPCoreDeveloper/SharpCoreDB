@@ -222,6 +222,7 @@ public sealed partial class DiskAnnIndex
             int rejectedByTombstone = 0;
 
             List<(int Slot, float Distance)> hits = GreedySearchCore(query, beam, graph, excludeSlot: -1, traversal);
+            ApplyRescore(query, hits, traversal);
             var accepted = new List<VectorSearchResult>(Math.Min(k, hits.Count));
 
             foreach ((int slot, float distance) in hits)
@@ -335,6 +336,10 @@ public sealed partial class DiskAnnIndex
         int beam = Math.Max(k, searchListSize);
         List<(int Slot, float Distance)> hits = GreedySearchCore(query, beam, graph, excludeSlot: -1, counters);
 
+        // Issue #966: a quantized traversal ordered these candidates by their approximate distance, so the best
+        // rescore_depth of them are re-measured at full precision before the answer is cut to k.
+        ApplyRescore(query, hits, counters);
+
         int take = Math.Min(k, hits.Count);
         var results = new VectorSearchResult[take];
         int produced = 0;
@@ -429,7 +434,13 @@ public sealed partial class DiskAnnIndex
         bool cosine = _config.DistanceFunction == DistanceFunction.Cosine;
         float querySquaredNorm = cosine ? DistanceMetrics.SquaredNorm(query) : 0f;
 
-        float entryDistance = DistanceTo(query, graph.EntrySlot, cosine, querySquaredNorm);
+        // Issue #966: a quantized index traverses the byte codes instead of the float32 vectors. The snapshot is
+        // read once, so one traversal never mixes the two — and an unquantized index pays one null check.
+        QuantizedVectors? quantized = _quantized;
+
+        float entryDistance = quantized is null
+            ? DistanceTo(query, graph.EntrySlot, cosine, querySquaredNorm)
+            : QuantizedDistanceTo(query, graph.EntrySlot, quantized);
         counters?.CountDistance();
         frontier.Enqueue(graph.EntrySlot, entryDistance);
         best.Enqueue(graph.EntrySlot, -entryDistance);
@@ -454,7 +465,9 @@ public sealed partial class DiskAnnIndex
                 visitedStamp[neighbor] = stamp;
                 counters?.Visit();
 
-                float distance = DistanceTo(query, neighbor, cosine, querySquaredNorm);
+                float distance = quantized is null
+                    ? DistanceTo(query, neighbor, cosine, querySquaredNorm)
+                    : QuantizedDistanceTo(query, neighbor, quantized);
                 counters?.CountDistance();
                 if (best.Count < beam)
                 {

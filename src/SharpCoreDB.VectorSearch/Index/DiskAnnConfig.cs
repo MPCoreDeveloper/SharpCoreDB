@@ -83,11 +83,38 @@ public sealed class DiskAnnConfig
     public int BuildPasses { get; init; } = 2;
 
     /// <summary>
-    /// Validates configuration parameters against the bound table the DDL uses (issue #960).
+    /// The traversal index the graph keeps over its vectors (issue #966). <see cref="DiskAnnQuantization.None"/>
+    /// — the default — traverses the exact float32 distances and is what every build before issue #966 did.
+    /// </summary>
+    public DiskAnnQuantization Quantization { get; init; } = DiskAnnQuantization.None;
+
+    /// <summary>
+    /// How many of the traversal's best candidates are re-scored against the full-precision vectors before the
+    /// answer is cut to k (issue #966). <c>0</c> — the default — re-scores nothing and is the only legal value
+    /// when <see cref="Quantization"/> is <see cref="DiskAnnQuantization.None"/>, because an exact traversal has
+    /// nothing to re-score. A query whose k exceeds the depth gets exact distances for the first
+    /// <see cref="RescoreDepth"/> results and approximate ones after them.
+    /// </summary>
+    public int RescoreDepth { get; init; }
+
+    /// <summary>The smallest <see cref="RescoreDepth"/>: no re-scoring at all.</summary>
+    public const int MinRescoreDepth = 0;
+
+    /// <summary>
+    /// The largest <see cref="RescoreDepth"/>: the same ceiling a search list has
+    /// (<see cref="DiskAnnParameters.MaxListSize"/>), since a depth past the beam can never be reached.
+    /// </summary>
+    public const int MaxRescoreDepth = DiskAnnParameters.MaxListSize;
+
+    /// <summary>
+    /// Validates configuration parameters against the bound table the DDL uses (issue #960), and the quantization
+    /// knobs of issue #966, which have no DDL key yet.
     /// </summary>
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Dimensions);
+
+        ValidateQuantization(Quantization, RescoreDepth);
 
         // One bound table for the statement and the graph: DiskAnnParameters owns the numbers, so the two refusals
         // cannot drift apart.
@@ -99,6 +126,38 @@ public sealed class DiskAnnConfig
         DiskAnnParameters.Validate(DiskAnnParameters.BuildPasses, BuildPasses);
     }
 
+    /// <summary>
+    /// Refuses a quantization setting the graph has no code for, a rescore depth outside
+    /// <see cref="MinRescoreDepth"/>..<see cref="MaxRescoreDepth"/>, and a rescore depth with no quantizer to
+    /// re-score (issue #966): the knob re-scores an approximate traversal, and an exact one has nothing to re-score,
+    /// so accepting the value would silently promise a behaviour that does not exist.
+    /// </summary>
+    private static void ValidateQuantization(DiskAnnQuantization quantization, int rescoreDepth)
+    {
+        if (!Enum.IsDefined(quantization))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(quantization),
+                quantization,
+                "quantization must be none or sq8");
+        }
+
+        if (rescoreDepth < MinRescoreDepth || rescoreDepth > MaxRescoreDepth)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(rescoreDepth),
+                rescoreDepth,
+                $"rescore_depth must be between {MinRescoreDepth} and {MaxRescoreDepth}");
+        }
+
+        if (quantization == DiskAnnQuantization.None && rescoreDepth != MinRescoreDepth)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(rescoreDepth),
+                rescoreDepth,
+                "rescore_depth needs quantization = sq8: an exact traversal has no approximate distance to re-score");
+        }
+    }
     /// <summary>Default high-recall configuration (matches munarium diskann defaults).</summary>
     public static DiskAnnConfig Default(int dimensions) => new()
     {

@@ -944,6 +944,11 @@ public sealed class VectorIndexManager : IDisposable
             TargetRecall = source.TargetRecall,
             Alpha = source.Alpha,
             BuildPasses = source.BuildPasses,
+
+            // Issue #966: the quantized traversal is a knob of the graph, so a caller that hands the manager a
+            // quantized configuration gets a quantized index — the fields would otherwise be dropped silently.
+            Quantization = source.Quantization,
+            RescoreDepth = source.RescoreDepth,
         };
     }
 
@@ -1031,6 +1036,10 @@ public sealed class VectorIndexManager : IDisposable
     /// form (a FLAT index is a linear scan and needs none). HNSW stores its node graph and DISKANN its sealed Vamana graph
     /// (issue #961).
     /// </returns>
+    /// <exception cref="Artifacts.ArtifactException">
+    /// The index has no stored form that can carry it — a scalar-quantized DISKANN graph (issue #966), whose codes and
+    /// calibration the v1 graph component would drop. The caller rebuilds instead of restoring a lie.
+    /// </exception>
     public byte[]? TrySerialize(string tableName, string columnName)
     {
         var key = MakeKey(tableName, columnName);

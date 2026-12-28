@@ -30,6 +30,10 @@ public sealed partial class DiskAnnIndex
     {
         int length = _length;
 
+        // Issue #966: calibrate the quantizer and write the codes BEFORE anything traverses, because the build's own
+        // greedy searches read the same store a query does. An unquantized index clears the store and pays nothing.
+        EnsureQuantized();
+
         // Sized to the storage CAPACITY, not the current length: an incremental insert appends a slot
         // and must be able to link it without copying this array.
         var neighborSlots = new List<int>[_capacity];

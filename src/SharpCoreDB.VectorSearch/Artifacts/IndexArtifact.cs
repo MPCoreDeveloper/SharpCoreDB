@@ -14,7 +14,16 @@ using SharpCoreDB.VectorSearch;
 /// </summary>
 internal static class IndexArtifact
 {
-    /// <summary>Creates a v2 manifest whose logical spec is independent of the engine.</summary>
+    /// <summary>
+    /// Creates a v2 manifest whose logical spec is independent of the engine.
+    /// </summary>
+    /// <param name="quantization">
+    /// The traversal quantization the engine built with, or <see langword="null"/> for none (issue #966). Physical,
+    /// so it changes the artifact id and not the logical index version.
+    /// </param>
+    /// <param name="rescoreDepth">
+    /// The full-precision re-score depth, or <see langword="null"/> when there is nothing to re-score (issue #966).
+    /// </param>
     public static ArtifactManifest CreateManifest(
         VectorIndexType indexType,
         int dimensions,
@@ -25,7 +34,9 @@ internal static class IndexArtifact
         string engineFeatureBit,
         VectorKind vectorKind,
         IReadOnlyDictionary<string, CanonicalParam>? graphParameters,
-        IReadOnlyDictionary<string, CanonicalParam>? buildParameters)
+        IReadOnlyDictionary<string, CanonicalParam>? buildParameters,
+        string? quantization = null,
+        int? rescoreDepth = null)
     {
         var spec = new BuildSpec
         {
@@ -75,6 +86,12 @@ internal static class IndexArtifact
                 EngineRevision = engineRevision,
                 Kind = vectorKind,
                 Graph = graphParameters,
+
+                // Issue #966: both fields are part of the hashed plan, so two builds with different quantization — or
+                // the same quantization at a different re-score depth — are two artifacts. A null is emitted
+                // explicitly by the canonicalizer, so the unquantized default hashes exactly as it did before.
+                Quantization = quantization,
+                RescoreDepth = rescoreDepth,
             },
             Records = new RecordsFormat { Format = "in-memory" },
             Shaper = new Shaper

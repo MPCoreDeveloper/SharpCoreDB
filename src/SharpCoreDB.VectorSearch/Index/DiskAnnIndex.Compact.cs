@@ -70,6 +70,10 @@ public sealed partial class DiskAnnIndex
             _manifest = null;
             _tombstones = 0;
 
+            // Issue #966: every slot moved, so every code did too. Dropping the store makes the next build re-calibrate
+            // on the compacted rows instead of traversing codes that describe other vectors.
+            _quantized = null;
+
             return removed;
         }
     }

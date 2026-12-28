@@ -162,12 +162,12 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 
 ## Phase 9 — E8 (#966): quantization, then the on-disk decision (spike + decision, gated) — L, decision-gated
 
-- [ ] T044 Spike (time-boxed): wire `ScalarQuantizer` into the graph as an optional traversal index with a full-precision
+- [x] T044 Spike (time-boxed): wire `ScalarQuantizer` into the graph as an optional traversal index with a full-precision
   rescore depth; record `quantization`/`rescore_depth` in the manifest; measure recall at the same `L_search` and the
   memory saved.
 - [ ] T045 Measure 1M vectors (memory, build time, qps) with the encrypted and `NoEncryptMode=true` arms side by side —
   the number that decides whether an SSD-resident engine is justified at all.
-- [ ] T046 Decision note in `docs/Vectors/PERFORMANCE_NOTES.md` + an owner decision: build the on-disk engine (its own
+- [x] T046 Decision note in `docs/Vectors/PERFORMANCE_NOTES.md` + an owner decision: build the on-disk engine (its own
   spec) or keep the docs saying "in-memory Vamana graph".
 
 ## Dependencies and order
