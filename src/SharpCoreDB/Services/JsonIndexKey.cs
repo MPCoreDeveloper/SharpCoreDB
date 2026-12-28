@@ -106,7 +106,8 @@ internal static class JsonIndexKey
             return null;
         }
 
-        if (number == Math.Floor(number) && number >= long.MinValue && number <= long.MaxValue)
+        // Range check rather than an exact float equality (Sonar S1244): an integral value's fraction is below 1e-9.
+        if (number >= long.MinValue && number <= long.MaxValue && Math.Abs(number - Math.Floor(number)) < 1e-9)
         {
             return NumberPrefix + ((long)number).ToString(CultureInfo.InvariantCulture);
         }
