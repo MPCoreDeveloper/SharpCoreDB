@@ -173,5 +173,159 @@
     "name": "json_arrow_of_a_json_null_is_json_null_text",
     "setup": [],
     "query": "SELECT '{\"a\":null}' -> '$.a'"
+  },
+  {
+    "name": "json_each_scalar_document_issue_956",
+    "setup": [],
+    "query": "SELECT * FROM json_each('5')"
+  },
+  {
+    "name": "json_each_array_document_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, atom, id, parent, fullkey, path FROM json_each('[10,\"x\",null,true,2.5]')"
+  },
+  {
+    "name": "json_each_object_document_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, atom, id, parent, fullkey, path FROM json_each('{\"a\":1,\"b\":[2,3],\"c\":{\"d\":1},\"e\":null,\"f\":true,\"g\":\"t\"}')"
+  },
+  {
+    "name": "json_each_with_path_argument_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, atom, id, parent, fullkey, path FROM json_each('{\"items\":[10,20],\"other\":9}', '$.items')"
+  },
+  {
+    "name": "json_each_where_value_and_alias_issue_956",
+    "setup": [],
+    "query": "SELECT j.key, j.value FROM json_each('{\"a\":1,\"b\":2,\"c\":3}') AS j WHERE j.value >= 2 ORDER BY j.value DESC LIMIT 1"
+  },
+  {
+    "name": "json_tree_nested_document_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, atom, id, parent, fullkey, path FROM json_tree('{\"a\":{\"b\":[1,2]},\"c\":3}')"
+  },
+  {
+    "name": "json_tree_with_path_argument_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, id, parent, fullkey, path FROM json_tree('{\"a\":{\"b\":[1,2]}}', '$.a')"
+  },
+  {
+    "name": "json_tree_depth_first_over_arrays_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, id, parent, fullkey, path FROM json_tree('[1,[2,[3]],{\"k\":true}]')"
+  },
+  {
+    "name": "json_each_group_by_type_issue_956",
+    "setup": [],
+    "query": "SELECT type, COUNT(*) AS n FROM json_each('[1,2,\"x\",true,[3]]') GROUP BY type ORDER BY type"
+  },
+  {
+    "name": "json_each_correlated_column_argument_issue_956",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, tags TEXT)",
+      "INSERT INTO t VALUES (1, '[\"x\",\"y\"]')",
+      "INSERT INTO t VALUES (2, '[\"y\"]')",
+      "INSERT INTO t VALUES (3, '[]')"
+    ],
+    "query": "SELECT t.id, j.key, j.value, j.type, j.fullkey FROM t JOIN json_each(t.tags) j ORDER BY t.id, j.key"
+  },
+  {
+    "name": "json_each_correlated_two_argument_issue_956",
+    "setup": [
+      "CREATE TABLE docs(id INTEGER PRIMARY KEY, body TEXT)",
+      "INSERT INTO docs VALUES (1, '{\"items\":[\"a\",\"b\"],\"skip\":1}')",
+      "INSERT INTO docs VALUES (2, '{\"items\":[\"c\"]}')"
+    ],
+    "query": "SELECT d.id, j.value FROM docs d, json_each(d.body, '$.items') j ORDER BY d.id, j.value"
+  },
+  {
+    "name": "json_each_exists_correlated_issue_956",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, tags TEXT)",
+      "INSERT INTO t VALUES (1, '[\"x\",\"y\"]')",
+      "INSERT INTO t VALUES (2, '[\"y\"]')",
+      "INSERT INTO t VALUES (3, '[\"x\"]')",
+      "INSERT INTO t VALUES (4, NULL)"
+    ],
+    "query": "SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = 'x') ORDER BY t.id"
+  },
+  {
+    "name": "json_each_null_document_has_no_rows_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type FROM json_each(NULL)"
+  },
+  {
+    "name": "json_each_missing_path_has_no_rows_issue_956",
+    "setup": [],
+    "query": "SELECT key, value FROM json_each('{\"a\":1}', '$.zz')"
+  },
+  {
+    "name": "json_each_malformed_json_is_an_error_issue_956",
+    "setup": [],
+    "query": "SELECT * FROM json_each('{')"
+  },
+  {
+    "name": "json_each_labels_needing_quotes_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, fullkey FROM json_each('{\"a b\":1,\"1x\":2,\"\":3,\"ok_1\":4}')"
+  },
+  {
+    "name": "json_tree_non_ascii_label_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, fullkey, path FROM json_tree('{\"é\":1}')"
+  },
+  {
+    "name": "json_each_quoted_label_path_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, fullkey FROM json_each('{\"a b\":[7]}','$.\"a b\"')"
+  },
+  {
+    "name": "json_each_escaped_label_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, fullkey FROM json_each('{\"a\\nb\":1,\"t\\tq\":2}')"
+  },
+  {
+    "name": "json_each_unicode_escape_keeps_its_source_bytes_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, id, fullkey FROM json_each('[\"\\u00e9\",1]')"
+  },
+  {
+    "name": "json_each_bad_path_is_an_error_issue_956",
+    "setup": [],
+    "query": "SELECT * FROM json_each('[1]','x')"
+  },
+  {
+    "name": "json_each_wildcard_path_is_an_error_issue_956",
+    "setup": [],
+    "query": "SELECT * FROM json_each('{\"a\":[1,2]}','$.a[*]')"
+  },
+  {
+    "name": "json_each_left_join_over_null_document_issue_956",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, doc TEXT)",
+      "INSERT INTO t VALUES (1, '[10,20]')",
+      "INSERT INTO t VALUES (2, NULL)"
+    ],
+    "query": "SELECT t.id, j.key, j.value FROM t LEFT JOIN json_each(t.doc) j ORDER BY t.id, j.key"
+  },
+  {
+    "name": "json_tree_scalar_document_issue_956",
+    "setup": [],
+    "query": "SELECT key, value, type, atom, id, parent, fullkey, path FROM json_tree('42')"
+  },
+  {
+    "name": "json_each_in_derived_table_issue_956",
+    "setup": [],
+    "query": "SELECT value FROM (SELECT value FROM json_each('[3,1,2]') ORDER BY value DESC) LIMIT 2"
+  },
+  {
+    "name": "json_each_empty_array_document_issue_956",
+    "setup": [],
+    "query": "SELECT key, value FROM json_each('[]')"
+  },
+  {
+    "name": "json_each_where_key_equality_issue_956",
+    "setup": [],
+    "query": "SELECT key, value FROM json_each('{\"a\":1,\"b\":2}') WHERE key = 'b'"
   }
 ]

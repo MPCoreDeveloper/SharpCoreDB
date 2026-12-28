@@ -137,6 +137,13 @@ internal sealed partial class AstExecutor
 
     private void AddSource(FromNode from, List<ScopeSource> sources)
     {
+        if (from.JsonTableFunction is not null)
+        {
+            // Issue #956: json_each and json_tree declare the same eight columns whatever the document is.
+            sources.Add(new ScopeSource(from.TableName, from.Alias, JsonTableFunctions.Columns));
+            return;
+        }
+
         if (from.Subquery is { } derived)
         {
             IReadOnlyList<string>? derivedColumns = from.ColumnAliases.Count > 0

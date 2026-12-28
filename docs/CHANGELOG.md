@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SQLite's table-valued JSON functions `json_each(doc[, path])` and `json_tree(doc[, path])` as FROM sources
+  (issue #956, spec 015 FR-4).** They are real FROM sources of the AST executor rather than a text rewrite
+  (`FromNode.JsonTableFunction` / `JsonTableArguments`, parsed by `EnhancedSqlParser.TryParseJsonTableFunction`), so
+  the argument is an expression — a literal, a parameter or a column of another source — evaluated for each row of the
+  sources to its left, and the statement takes the AST path (joins, GROUP BY, ORDER BY, LIMIT, CTEs, views, set
+  operations, `INSERT ... SELECT` and the correlated `EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = 'x')` form
+  included). `Services/JsonTableFunctions.cs` answers the eight columns — `key`, `value`, `type`, `atom`, `id`,
+  `parent`, `fullkey`, `path` — with SQLite's exact semantics: `id`/`parent` are byte offsets of nodes in SQLite's
+  JSONB layout (which the class rebuilds: a number's payload is its lexeme, a string's its source bytes, a container's
+  the sum of its children, with SQLite's header sizes), `json_tree` emits the root row and descends depth first while
+  `json_each` walks the top level, array keys are integers and labels text, containers answer JSON text in `value` and
+  NULL in `atom`, and `fullkey`/`path` are `$`-paths with SQLite's quoting and escaping rules. A NULL document or a
+  path that selects nothing yields no rows, malformed input raises SQLite's `malformed JSON` and a path the functions
+  refuse its `bad JSON path: '<path>'`; the paths and the document model are reused from `JsonSqlFunctions`.
+  `tests/Probes/Sqlite/09-json.json` adds 27 oracle cases (scalar/array/object documents, nested `json_tree` depth,
+  the two-argument form, correlated joins over a column, `WHERE value = ...`, GROUP BY, LEFT JOIN, a derived table,
+  `EXISTS`, labels needing quotes, escapes, a non-ASCII label, NULL documents and both errors, each on directory and
+  single-file): `SqliteSyntaxOracleTests` Total 5, Failed 0.
 - **T-SQL JSON: `FOR JSON PATH` / `FOR JSON AUTO` is refused by name, and the T-SQL JSON spellings stay invalid
   outside the T-SQL profile (issue #1029, the part of #955 that needs no table-valued FROM source).**
   `Services/ForJsonClause` refuses a `FOR JSON` clause on both statement sinks (`SqlParser.ExecuteInternal` and
