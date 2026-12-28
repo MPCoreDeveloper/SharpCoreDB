@@ -42,7 +42,7 @@ Only the packages listed here are declared; every other optional package is outs
 | SQL/PSM procedures | CREATE PROCEDURE / EXEC stored procedures | Partial | DdlProcedureViewTriggerTests |
 | SQL/JSON | JSON query functions (JSON_VALUE, JSON_QUERY, JSON_TABLE, IS JSON) | Not supported | — |
 | SQL/XML | XML functions and XML type | Not supported | — |
-| System-versioned temporal tables | SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; the EF Core provider supports temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, the `<table>_History` table, the write path that versions UPDATE/DELETE, and the `TemporalAll`/`TemporalAsOf` query operators | Partial | TemporalPeriodMappingTests |
+| System-versioned temporal tables | SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; the EF Core provider supports temporal period mappings — `HasPeriodStart`/`HasPeriodEnd`, the `<table>_History` table, the write path that versions UPDATE/DELETE, and the `TemporalAll`/`TemporalAsOf` query operators. Period columns map to regular CLR properties through the EF Core 11 temporal table builder (`IsTemporal(t => t.HasPeriodStart(e => e.PeriodStart))`), and `TemporalPeriodPropertyBuilder.IsHidden(false)` makes them join the entity `SELECT` (hidden by default; the SQL Server `HIDDEN` DDL keyword itself has no engine flag) | Partial | TemporalPeriodMappingTests, TemporalPeriodClrPropertyTests |
 | MATCH_RECOGNIZE | Row pattern recognition | Not supported | — |
 
 ## Open Core gaps

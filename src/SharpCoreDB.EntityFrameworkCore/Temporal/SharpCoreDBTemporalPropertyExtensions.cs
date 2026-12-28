@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Microsoft.EntityFrameworkCore;
@@ -28,6 +29,27 @@ public static class SharpCoreDBTemporalPropertyExtensions
 
     /// <summary>The suffix of the history table that holds the closed row versions of a temporal entity.</summary>
     public const string HistoryTableSuffix = "_History";
+
+    /// <summary>
+    /// The property annotation that marks a period column as hidden from the entity <c>SELECT</c> (issue #947). EF Core
+    /// 11 spells this <c>TemporalPeriodPropertyBuilder.IsHidden</c>; a missing annotation (the <c>PropertyBuilder</c>
+    /// chain of issue #802) means the period column stays visible, and the EF Core 11 temporal builder writes
+    /// <see langword="true"/> unless <c>IsHidden(false)</c> is called.
+    /// </summary>
+    public const string IsHiddenAnnotation = "SharpCoreDB:IsHidden";
+
+    /// <summary>
+    /// Whether the period column of <paramref name="property"/> is hidden from the entity <c>SELECT</c> (issue #947): a
+    /// hidden period column is filtered and ordered by in SQL but never read out of the table, so the entity's CLR
+    /// property keeps the default value.
+    /// </summary>
+    /// <param name="property">The mapped property.</param>
+    /// <returns><see langword="true"/> when the column is hidden.</returns>
+    public static bool IsHidden(IReadOnlyProperty property)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        return property.FindAnnotation(IsHiddenAnnotation)?.Value is true;
+    }
 
     /// <summary>
     /// Maps the property to the period start column of a temporal entity.
