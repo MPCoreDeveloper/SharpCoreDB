@@ -363,13 +363,13 @@ public sealed class PromiseLedgerTests
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.sln")))
+            if ((File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.slnx")) || File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.sln"))))
             {
                 return directory.FullName;
             }
         }
 
-        throw new FileNotFoundException("SharpCoreDB.sln was not found in any directory above the test runner.");
+        throw new FileNotFoundException("SharpCoreDB.slnx was not found in any directory above the test runner.");
     }
 
     private sealed record LedgerRow(string Id, string Promise, string Source, string Quote, string[] Proof, string Status);
