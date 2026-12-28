@@ -15,7 +15,7 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 
 | EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
 |---|---|---|---|
-| Complex types and JSON columns on TPT/TPC inheritance | provider (columns) / blocked (JSON) | columns: EF flattens to `Details_BirthDate`; no complex-type coverage exists yet. JSON mapping: engine SQL/JSON absent | #945 |
+| Complex types and JSON columns on TPT/TPC inheritance | provider (columns) / blocked (JSON) | columns: EF flattens to `Details_BirthDate`; no complex-type coverage exists yet. JSON mapping: engine SQL/JSON shipped (#958/#957); the EF mapping is open (#1078) | #945, #1078 |
 | Complex types in Azure Cosmos DB | n/a | Cosmos only | — |
 | Configuring complex type properties via lambda chaining (`Property(e => e.Details.Description)`) | free | EF-side model building | #944 |
 | Keys and indexes on complex type properties (`HasKey(c => c.CustomerId.Value)`, `HasIndex(c => c.Address.PostalCode)`, `HasIndex("Address.PostalCode")`) | provider | index/PK over flattened columns must create DDL and be usable | #945 |
@@ -33,7 +33,7 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 | Support for the new .NET 11 `FullJoin` operator (`FULL JOIN`) | free (was a provider defect) | engine has `FULL OUTER JOIN` (`JoinExecutor.cs:34/132`) and answers the EF SQL (`SELECT "a"."Name" AS "Author", "p"."Title" AS "Post" FROM "Authors" AS "a" FULL JOIN "Posts" AS "p" ON …`) correctly — but the provider's projection dropped every column of an **aliased** select item (`ExtractRequestedColumns` kept `"a"."Name" AS "Author"` as the column name), so EF shaped `null`. Fixed in #944 (`TryGetSelectAlias`); pinned by `EfCore11CompatibilityTests.FullJoin_EmitsAFullJoinAndKeepsBothSides` | #944 |
 | Stripping of no-op `CAST`s | free | EF post-processing; assert no `CAST` for an already-matching column | #944 |
 | `MaxBy` / `MinBy` | free — pinned | EF 11 translates them to `ORDER BY … LIMIT @p` (the limit is parameterised, not the literal `1`); `EfCore11CompatibilityTests.MaxBy_And_MinBy_AnswerTheExtremeRow_ThroughOrderByLimitOne` | #944 |
-| `EF.Functions.JsonPathExists()` | **blocked** | needs `JSON_PATH_EXISTS`/JSON path SQL; engine SQL/JSON not supported | — |
+| `EF.Functions.JsonPathExists()` | **engine free, EF translation open** | engine: ANSI `JSON_EXISTS` (#958) and T-SQL `JSON_PATH_EXISTS` (#955); the EF translation is #1078 | #1078 |
 
 ### SQL Server provider features (mirrored or not)
 
@@ -43,9 +43,9 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 | Vector properties not loaded by default (`IsAutoLoaded = false`) | **shipped** (provider) | EF Core 11.0.1 already has the `IMutableProperty.IsAutoLoaded` facet and its query pipeline; the provider sets it to `false` for every `float[]`/`VECTOR` property (`SharpCoreDBModelCustomizer.ApplyVectorAutoLoad`, an explicit consumer configuration wins), so the default entity `SELECT` omits the column, `Select(d => new { d.Id, d.Embedding })` loads it, and the column stays usable in `WHERE`/`ORDER BY`. `ToQueryString()` asserted for both shapes by `VectorProviderTests` | #946, #1035 |
 | Full-text search improvements (`HasFullTextIndex`, `ContainsTable`/`FreeTextTable`) | **blocked** | engine has no full-text SQL surface (`IIndexKey.FullText` exists, nothing else) | — |
 | Hybrid search (vector + full-text rank fusion) | **blocked** | engine has no full-text SQL: `IIndexKey.FullText` exists and nothing else — no `CONTAINS`/`FREETEXT`/table-valued full-text surface to rank a vector result against, so a fusion query cannot be expressed. Not emulated in the provider | — |
-| Contains operations using `JSON_CONTAINS` | **blocked** | engine SQL/JSON absent | — |
-| `EF.Functions.JsonContains()` (experimental `EF9106`) | **blocked** | engine SQL/JSON absent | — |
-| JSON indexes (`CREATE JSON INDEX ... FOR (...)`) | **blocked** | engine SQL/JSON absent | — |
+| Contains operations using `JSON_CONTAINS` | **engine free, EF translation open** | SQL/JSON shipped (#958 ANSI, #1051 T-SQL, #957 indexes); the EF half is #1078 | #1078 |
+| `EF.Functions.JsonContains()` (experimental `EF9106`) | **engine free, EF translation open** | SQL/JSON shipped (#958 ANSI, #1051 T-SQL, #957 indexes); the EF half is #1078 | #1078 |
+| JSON indexes (`CREATE JSON INDEX ... FOR (...)`) | **engine free, EF translation open** | SQL/JSON shipped (#958 ANSI, #1051 T-SQL, #957 indexes); the EF half is #1078 | #1078 |
 | Temporal period properties mapped to CLR properties (`IsTemporal(t => t.HasPeriodStart(e => e.PeriodStart))`) | provider | the #802 mapping is a `PropertyBuilder` chain; add the EF 11 shape beside it | #947 |
 | Visible temporal period columns (`TemporalPeriodPropertyBuilder.IsHidden(false)`) | provider | period columns are hidden; add `IsHidden` | #947 |
 | Translation of `Parse` methods (`int.Parse(code) > 5` -> `CAST`) | provider | **translated** (issue #948): `SharpCoreDBParseMethodCallTranslator` maps the `Parse(string)` / `Parse(string, IFormatProvider)` overloads of `sbyte`/`byte`/`short`/`ushort`/`int`/`uint`/`long`/`ulong` to `CAST(x AS INTEGER)`, `decimal` to `CAST(x AS DECIMAL)` and `double`/`float` to `CAST(x AS REAL)`. Pinned by `TypeAndMemberTranslationParityTests.ParseFamily_TranslatesToCast` (`ToQueryString()` shows `CAST(… AS INTEGER)`, rows `int.Parse(e.Code) > 5` answers). The styles/culture overloads stay untranslated (the engine's `CAST` has no knob for them). **Divergence from SQL Server:** the engine's `CAST` follows SQLite — text that is not a number (`'x'`) converts to `0` instead of raising, so the pin asserts the invalid row converts to 0 rather than the SQL Server conversion error; SQLite's own provider behaves the same | #948 |
@@ -129,7 +129,7 @@ retries on transient failures - all **n/a**.
 
 | Row | Blocked by |
 |---|---|
-| JSON columns / complex types mapped to JSON (`ToJson`), JSON indexes, `EF.Functions.JsonPathExists`, `EF.Functions.JsonContains`, `JSON_CONTAINS` translations | Engine SQL/JSON: `CONFORMANCE.md` *Not supported*; 0 hits for `json_extract`/`JSON_VALUE`/`JSON_PATH_EXISTS`/`OPENJSON` in `src/SharpCoreDB` |
+| JSON columns / complex types mapped to JSON (`ToJson`), JSON indexes, `EF.Functions.JsonPathExists`, `EF.Functions.JsonContains`, `JSON_CONTAINS` translations | Engine SQL/JSON shipped in #959 (tiers 0-4, #957/#958/#1051); what is left is provider work: #1078 |
 | `HasFullTextIndex`, `FreeTextTable`, `ContainsTable`, hybrid vector + full-text search | Engine full-text SQL: `IIndexKey.FullText` exists, no `CONTAINS`/`FREETEXT`/TVF surface (1 hit in `src/SharpCoreDB`) |
 
 A blocked row may only change status when the engine gains the capability (its own spec), not inside this epic.

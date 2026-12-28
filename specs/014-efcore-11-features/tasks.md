@@ -100,3 +100,15 @@ GitHub issue and **not started** by this delivery.
 - [ ] T030 [US1-US7] Close-out: update `contracts/efcore-11-matrix.md` with every pinned test, `docs/FEATURE_MATRIX.md`
   EF row, measure SC-1..SC-7 (matrix coverage, EF suite count, SQL assertions, round-trips, suites green, Sonar gate).
 
+## Status (2026-12-28) - what closes the epic
+
+Audit of #951: every child (#944-#950) is closed and the delivered work is pinned - EfCore11CompatibilityTests (11
+pins), ComplexTypeTests (5), VectorProviderTests, TemporalPeriodClrPropertyTests + TemporalPeriodMappingTests (14),
+OrderedStringAggregationTests (16), SharpCoreDBMigrationsSqlGeneratorTests (25). The boxes above stay as they are until
+the two follow-ups close:
+
+- **#1078** - the JSON rows the SQL/JSON epic (#959) unblocked (EF.Functions.JsonPathExists / JsonContains, ToJson
+  columns, JSON indexes, JSON_CONTAINS); the matrix rows now read engine free, EF translation open.
+- **#1079** - the remaining pins and audits: T008 (seven breaking changes + the Design readme note), T007 (EF1004
+  note), T006 (NULLIF pin), T012/T013 (complex-type migration run + EF 11 bug-fix scenarios), T028/T029 (an EF
+  11-shaped migration applied by Migrate(), tooling rows) and T030 (the FEATURE_MATRIX EF count, still 180).
