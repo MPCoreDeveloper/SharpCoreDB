@@ -32,7 +32,9 @@ internal static class TsqlSqlFunctions
         // Issue #942: the forms the CONVERT / TRY_CAST rewrites emit.
         or "TSQLCONVERTSTYLE" or "TSQLTRYCAST"
         // Issue #955: the JSON spellings (spec 015 FR-5).
-        or "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY";
+        or "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY"
+        // Issue #1051: SQL Server 2025's JSON_CONTAINS.
+        or "JSON_CONTAINS";
 
     /// <summary>Evaluates a T-SQL profile scalar function.</summary>
     internal static object? Evaluate(string upperName, IReadOnlyList<object?> arguments, SqlParser? connection)

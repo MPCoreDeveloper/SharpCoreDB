@@ -262,5 +262,167 @@
     "setup": [],
     "query": "SELECT j.value FROM OPENJSON('[1,2,3]') AS j WHERE j.value > '1'",
     "expected": ["2", "3"]
+  },
+  {
+    "name": "json-contains-scalar-number-found",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1,\"b\":2}' AS json), 1, '$.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-scalar-number-not-equal",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1,\"b\":2}' AS json), 2, '$.a')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-missing-path-is-null",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, '$.zz')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-contains-string-found",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"dd\"}' AS json), 'dd', '$.s')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-string-never-matches-a-number",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), '1', '$.a')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-number-never-matches-a-string",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"1\"}' AS json), 1, '$.s')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-array-wildcard-string",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"ce\":[\"dd\",\"ee\"]}' AS json), 'dd', '$.ce[*]')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-array-needs-the-wildcard",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"ce\":[\"dd\"]}' AS json), 'dd', '$.ce')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-nested-array-wildcards",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"d\":[1,3,{\"df\":[89]}]}' AS json), 89, '$.d[*].df[*]')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-array-index",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('[10,20]' AS json), 20, '$[1]')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-root-array-is-not-searched",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('[10,20]' AS json), 20, '$')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-object-member-wildcard",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"o\":{\"a\":1,\"b\":2}}' AS json), 2, '$.o.*')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-like-mode",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"hello world\"}' AS json), 'hello%', '$.s', 1)",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-like-mode-no-match",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"hello world\"}' AS json), 'world%', '$.s', 1)",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-like-character-set",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"hello world\"}' AS json), 'h[a-z]llo world', '$.s', 1)",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-equal-mode-keeps-the-pattern-literal",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"hello world\"}' AS json), 'hello%', '$.s', 0)",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-mode-other-than-one-is-equality",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"s\":\"hello world\"}' AS json), 'hello%', '$.s', 2)",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-two-arguments-is-null",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1)",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-contains-null-document-is-null",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST(NULL AS json), 1, '$.a')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-contains-number-never-matches-true",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"f\":true}' AS json), 1, '$.f')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-decimal-search-value",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"h\":1.5}' AS json), 1.5, '$.h')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-int-matches-an-integral-real",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1.0}' AS json), 1, '$.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-json-null-never-matches",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"e\":null}' AS json), 1, '$.e')",
+    "expected": ["0"]
+  },
+  {
+    "name": "json-contains-lax-prefix",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, 'lax $.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-strict-prefix",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, 'strict $.a')",
+    "expected": ["1"]
+  },
+  {
+    "name": "json-contains-strict-missing-path-is-null",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, 'strict $.zz')",
+    "expected": ["NULL"]
+  },
+  {
+    "name": "json-contains-found-and-not-found-in-one-row",
+    "setup": [],
+    "query": "SELECT JSON_CONTAINS(CAST('{\"a\":1}' AS json), 1, '$.a'), JSON_CONTAINS(CAST('{\"a\":1}' AS json), 9, '$.a')",
+    "expected": ["1|0"]
   }
 ]

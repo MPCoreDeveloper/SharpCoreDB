@@ -7,13 +7,15 @@ namespace SharpCoreDB.Services;
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 
 /// <summary>
 /// The T-SQL profile's JSON spellings (issue #955, spec 015 FR-5): SQL Server's <c>JSON_VALUE</c>, <c>JSON_QUERY</c>,
 /// <c>ISJSON</c> and <c>JSON_PATH_EXISTS</c> over the JSON value model and path evaluator of the SQL/JSON epic
 /// (<see cref="JsonSqlFunctions"/>), in SQL Server's lax mode: a path that selects nothing answers NULL, and a selected
-/// value of the wrong shape answers NULL rather than an error.
+/// value of the wrong shape answers NULL rather than an error. <c>JSON_CONTAINS</c> (issue #1051) is SQL Server 2025's
+/// search predicate over the same model.
 /// </summary>
 internal static class TsqlJsonFunctions
 {
@@ -24,7 +26,7 @@ internal static class TsqlJsonFunctions
     /// <param name="upperName">The upper-case function name.</param>
     /// <returns><see langword="true"/> for the T-SQL JSON spellings.</returns>
     internal static bool IsTsqlJsonFunction(string upperName) => upperName is
-        "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY";
+        "ISJSON" or "JSON_VALUE" or "JSON_QUERY" or "JSON_PATH_EXISTS" or "JSON_MODIFY" or "JSON_CONTAINS";
 
     /// <summary>Evaluates one of the T-SQL JSON functions.</summary>
     /// <param name="upperName">The upper-case function name.</param>
@@ -37,6 +39,7 @@ internal static class TsqlJsonFunctions
         "JSON_QUERY" => JsonQuery(arguments),
         "JSON_PATH_EXISTS" => JsonPathExists(arguments),
         "JSON_MODIFY" => JsonModify(arguments),
+        "JSON_CONTAINS" => JsonContains(arguments),
         _ => throw new ArgumentOutOfRangeException(nameof(upperName), upperName, "not a T-SQL JSON function"),
     };
 
@@ -187,6 +190,130 @@ internal static class TsqlJsonFunctions
     }
 
     /// <summary>
+    /// <c>JSON_CONTAINS(target, search [, path] [, mode])</c> (issue #1051, SQL Server 2025): 1 when the search value is
+    /// one of the nodes the path selects, 0 when it is not, NULL when the target is NULL or the path selects nothing.
+    /// <para>
+    /// Verified against a live SQL Server 2025 (RTM-CU3, 17.0.4025.3): the path is required in practice (the
+    /// two-argument form answers NULL), a path that selects nothing answers NULL, and the comparison uses the search
+    /// value's SQL type — a character value matches JSON strings only (equality, or LIKE with <c>mode</c> 1), a
+    /// numeric value matches JSON numbers by value, and a bit matches JSON true/false; anything else (a string against a
+    /// number, a number against true) answers 0. A selected array or object is not searched: a wildcard has to name the
+    /// elements (<c>$.arr[*]</c>), because SQL Server 2025 does not unwrap a selected array.
+    /// </para>
+    /// <para>
+    /// Two differences follow from this engine having no json data type: the document may be given as text instead of
+    /// <c>CAST(… AS json)</c> (which SQL Server 2025 requires, and which the corpus writes), and strings are compared
+    /// ordinally, as the engine compares them everywhere, rather than under SQL Server's default case-insensitive
+    /// collation.
+    /// </para>
+    /// </summary>
+    /// <param name="arguments">The document, the search value, and optionally the path and the search mode.</param>
+    /// <returns>1, 0 or NULL.</returns>
+    private static object? JsonContains(IReadOnlyList<object?> arguments)
+    {
+        RequireCount("JSON_CONTAINS", arguments, 2, 4);
+        if (arguments[0] is null)
+        {
+            return null;
+        }
+
+        // SQL Server 2025 answers NULL for the two-argument form, for a NULL path and for a path that selects nothing
+        // (the path is listed as currently required; a NULL path kills the session in RTM-CU3 — the documented answer
+        // is NULL).
+        if (arguments.Count < 3 || arguments[2] is null)
+        {
+            return null;
+        }
+
+        using var document = Parse(arguments[0]);
+        var matches = SelectLaxAll(document.RootElement, StripStrictPrefix(JsonSqlFunctions.Text(arguments[2])));
+        if (matches.Count == 0)
+        {
+            return null;
+        }
+
+        // A typed NULL search value answers 0 on SQL Server 2025 — never NULL, never found.
+        if (arguments[1] is null)
+        {
+            return 0;
+        }
+
+        bool likeMode = arguments.Count == 4 && IsLikeMode(arguments[3]);
+        foreach (var match in matches)
+        {
+            if (ContainsValue(match.Element, arguments[1]!, likeMode))
+            {
+                return 1;
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Drops a <c>strict</c> path prefix: SQL Server 2025 answers NULL for a strict path that selects nothing in
+    /// <c>JSON_CONTAINS</c> (verified live), which is the lax answer this engine gives.
+    /// </summary>
+    /// <param name="path">The path text.</param>
+    /// <returns>The path without its mode word.</returns>
+    private static string StripStrictPrefix(string path)
+    {
+        var trimmed = path.Trim();
+        return trimmed.StartsWith("strict", StringComparison.OrdinalIgnoreCase) ? trimmed[6..].Trim() : trimmed;
+    }
+
+    /// <summary>
+    /// Whether the fourth argument of <c>JSON_CONTAINS</c> asks for LIKE semantics: SQL Server 2025 uses LIKE for 1 and
+    /// equality for 0, for 2, for a negative value and for NULL (all verified live).
+    /// </summary>
+    /// <param name="mode">The mode argument.</param>
+    /// <returns><see langword="true"/> for LIKE semantics.</returns>
+    private static bool IsLikeMode(object? mode) => mode is not null && JsonSqlFunctions.Text(mode).Trim() == "1";
+
+    /// <summary>
+    /// Whether one selected JSON node contains the search value: the search value's SQL type decides which JSON nodes
+    /// it can match (SQL Server 2025's rule — a string never matches a number, a number never matches true).
+    /// </summary>
+    /// <param name="element">The node the path selected.</param>
+    /// <param name="search">The search value.</param>
+    /// <param name="likeMode">Whether a character search value is a LIKE pattern.</param>
+    /// <returns><see langword="true"/> when the node matches.</returns>
+    private static bool ContainsValue(JsonElement element, object search, bool likeMode) => search switch
+    {
+        string text => element.ValueKind == JsonValueKind.String &&
+            (likeMode
+                ? LikeMatch(element.GetString() ?? string.Empty, text)
+                : string.Equals(element.GetString(), text, StringComparison.Ordinal)),
+        bool flag => element.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+            (element.ValueKind == JsonValueKind.True) == flag,
+        byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal =>
+            element.ValueKind == JsonValueKind.Number && NumbersEqual(element.GetRawText(), search),
+        _ => false,
+    };
+
+    /// <summary>
+    /// Whether a JSON number and a SQL number are the same value (<c>1</c> equals <c>1.0</c>, as SQL Server compares
+    /// them).
+    /// </summary>
+    /// <param name="jsonLexeme">The JSON number as the document writes it.</param>
+    /// <param name="sqlValue">The SQL value being searched for.</param>
+    /// <returns><see langword="true"/> when they are numerically equal.</returns>
+    private static bool NumbersEqual(string jsonLexeme, object sqlValue)
+    {
+        var sqlText = JsonSqlFunctions.Text(sqlValue);
+        if (decimal.TryParse(jsonLexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out var jsonDecimal) &&
+            decimal.TryParse(sqlText, NumberStyles.Float, CultureInfo.InvariantCulture, out var sqlDecimal))
+        {
+            return jsonDecimal == sqlDecimal;
+        }
+
+        // Outside decimal's range (a 30-digit integer, an exponent): fall back to a double comparison.
+        return double.TryParse(jsonLexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out var jsonDouble) &&
+            double.TryParse(sqlText, NumberStyles.Float, CultureInfo.InvariantCulture, out var sqlDouble) &&
+            jsonDouble == sqlDouble;
+    }
+
+    /// <summary>
     /// The one element a path selects in lax mode: the first match, or null when it selects nothing. Also the lookup
     /// <c>OPENJSON</c>'s <c>WITH</c> columns and path argument use (issue #1029).
     /// </summary>
@@ -196,16 +323,29 @@ internal static class TsqlJsonFunctions
     /// <exception cref="InvalidOperationException">SQL Server's message for a path it cannot read.</exception>
     internal static JsonElement? SelectLax(JsonElement root, string path)
     {
+        var matches = SelectLaxAll(root, path);
+        return matches.Count == 0 ? null : matches[0].Element;
+    }
+
+    /// <summary>
+    /// Every element a path selects in lax mode, in document order — what <c>JSON_CONTAINS</c> searches (issue
+    /// #1051): a wildcard in the path selects several nodes and any of them may hold the search value.
+    /// </summary>
+    /// <param name="root">The document root.</param>
+    /// <param name="path">The path text (a leading <c>lax</c> word is accepted and ignored).</param>
+    /// <returns>The selected elements; empty when the path selects nothing.</returns>
+    /// <exception cref="InvalidOperationException">SQL Server's message for a path it cannot read.</exception>
+    internal static List<JsonSqlFunctions.JsonSelection> SelectLaxAll(JsonElement root, string path)
+    {
         var trimmed = path.Trim();
         if (trimmed.StartsWith("lax", StringComparison.OrdinalIgnoreCase))
         {
             trimmed = trimmed[3..].Trim();
         }
 
-        List<JsonSqlFunctions.JsonSelection> matches;
         try
         {
-            matches = JsonSqlFunctions.Select(root, trimmed);
+            return JsonSqlFunctions.Select(root, trimmed);
         }
         catch (InvalidOperationException)
         {
@@ -213,8 +353,125 @@ internal static class TsqlJsonFunctions
             throw new InvalidOperationException(
                 $"JSON path is not properly formatted. Path '{path}' is not a JSON path.");
         }
+    }
 
-        return matches.Count == 0 ? null : matches[0].Element;
+    /// <summary>
+    /// SQL Server's LIKE pattern, used by <c>JSON_CONTAINS( … , 1)</c> (issue #1051): <c>%</c> is any sequence,
+    /// <c>_</c> one character and <c>[abc]</c> / <c>[a-z]</c> / <c>[^a-z]</c> a character set, anchored at both ends —
+    /// all verified live on SQL Server 2025. There is no default escape character. Characters are compared ordinally,
+    /// the engine's collation.
+    /// </summary>
+    /// <param name="value">The JSON string to test.</param>
+    /// <param name="pattern">The pattern.</param>
+    /// <returns><see langword="true"/> when the value matches the pattern.</returns>
+    private static bool LikeMatch(string value, string pattern) => LikeMatchFrom(value, 0, pattern, 0);
+
+    /// <summary>Matches the rest of a LIKE pattern from a position in the value.</summary>
+    /// <param name="value">The JSON string to test.</param>
+    /// <param name="at">The position in the value.</param>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="patternAt">The position in the pattern.</param>
+    /// <returns><see langword="true"/> when the rest matches.</returns>
+    private static bool LikeMatchFrom(string value, int at, string pattern, int patternAt)
+    {
+        while (patternAt < pattern.Length)
+        {
+            char token = pattern[patternAt];
+            if (token == '%')
+            {
+                // '%' either matches nothing here or swallows one more character; a tail of only '%' matches anything.
+                patternAt++;
+                while (patternAt < pattern.Length && pattern[patternAt] == '%')
+                {
+                    patternAt++;
+                }
+
+                if (patternAt == pattern.Length)
+                {
+                    return true;
+                }
+
+                for (int skip = at; skip <= value.Length; skip++)
+                {
+                    if (LikeMatchFrom(value, skip, pattern, patternAt))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            if (at >= value.Length)
+            {
+                return false;
+            }
+
+            if (token == '_')
+            {
+                at++;
+                patternAt++;
+                continue;
+            }
+
+            if (token == '[' && pattern.IndexOf(']', patternAt + 1) is var close and >= 0)
+            {
+                if (!InCharacterSet(value[at], pattern, patternAt + 1, close))
+                {
+                    return false;
+                }
+
+                at++;
+                patternAt = close + 1;
+                continue;
+            }
+
+            // Any other character — an unterminated '[' included — is itself.
+            if (value[at] != token)
+            {
+                return false;
+            }
+
+            at++;
+            patternAt++;
+        }
+
+        return at == value.Length;
+    }
+
+    /// <summary>Whether one character is in the LIKE set <c>[start..end)</c> of a pattern.</summary>
+    /// <param name="candidate">The character.</param>
+    /// <param name="pattern">The pattern holding the set.</param>
+    /// <param name="start">The index of the set's first character.</param>
+    /// <param name="end">The index of the set's closing bracket.</param>
+    /// <returns><see langword="true"/> when the set holds the character (or, negated, does not).</returns>
+    private static bool InCharacterSet(char candidate, string pattern, int start, int end)
+    {
+        bool negated = start < end && pattern[start] == '^';
+        int i = negated ? start + 1 : start;
+        bool found = false;
+        while (i < end)
+        {
+            if (i + 2 < end && pattern[i + 1] == '-')
+            {
+                if (candidate >= pattern[i] && candidate <= pattern[i + 2])
+                {
+                    found = true;
+                }
+
+                i += 3;
+                continue;
+            }
+
+            if (pattern[i] == candidate)
+            {
+                found = true;
+            }
+
+            i++;
+        }
+
+        return negated ? !found : found;
     }
 
     /// <summary>Parses the JSON argument, raising the profile's malformed-JSON message.</summary>

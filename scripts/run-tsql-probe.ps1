@@ -10,7 +10,8 @@ results. An <c>error</c> case asserts that SQL Server failed with a message cont
 expectations are also asserted against SharpCoreDB by TsqlDifferentialProbeTests (both storage layouts).
 
 .PARAMETER Image
-SQL Server container image. Defaults to mcr.microsoft.com/mssql/server:2022-latest.
+SQL Server container image. Defaults to mcr.microsoft.com/mssql/server:2025-latest: the corpus carries the
+`JSON_CONTAINS` cases of SQL Server 2025 (issue #1051), which the 2022 image does not have.
 
 .PARAMETER ContainerName
 Name of the disposable container. Defaults to scdb-tsql-probe.
@@ -22,7 +23,7 @@ container — `(localdb)\MSSQLLocalDB` on a machine with SQL Server LocalDB, say
 #>
 [CmdletBinding()]
 param(
-    [string]$Image = 'mcr.microsoft.com/mssql/server:2022-latest',
+    [string]$Image = 'mcr.microsoft.com/mssql/server:2025-latest',
     [string]$ContainerName = 'scdb-tsql-probe',
     [string]$Instance,
     [string]$ScratchDatabase = 'scdb_tsql_probe'
