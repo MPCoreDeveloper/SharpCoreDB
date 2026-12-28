@@ -196,4 +196,67 @@ public interface IVectorQueryOptimizer
     void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact)
     {
     }
+
+    /// <summary>
+    /// Reports a row that was just written — inserted, or updated to a new image — to the live vector index, so an
+    /// optimised query keeps answering the table as it is now instead of the table as it was at build time (issue #963).
+    /// </summary>
+    /// <param name="table">The table the row belongs to.</param>
+    /// <param name="tableName">The table name (for index registry lookup).</param>
+    /// <param name="rowKey">
+    /// The row's key — the primary-key value, or the hidden row id — or <see langword="null"/> when the table has no key
+    /// to name the row by (in which case an implementation that cannot address the row must not guess one).
+    /// </param>
+    /// <param name="vectorOrNull">
+    /// The row's value for one of the vector-indexed columns, or <see langword="null"/> when the row holds none — the
+    /// vector the index should now hold for that row. A table declares one call per vector-indexed column.
+    /// </param>
+    /// <remarks>
+    /// <para>
+    /// Called <b>after</b> the row is durable (from <c>Table.Insert</c> / <c>Update</c> / <c>Delete</c> and their batch
+    /// forms), and it is <b>best-effort by design</b>: a failure never fails the write, and an implementation that cannot
+    /// apply the change must <b>drop</b> its live index so the next query scans. A graph that has fallen behind the table
+    /// answers a question nobody asked, which is worse than the scan it replaces.
+    /// </para>
+    /// <para>
+    /// A default interface member, so an optimizer written before issue #963 keeps compiling: the default does nothing,
+    /// which is exactly what it did before — and such an optimizer's live index goes stale silently, so a host that wants
+    /// writes to keep up installs one that implements this member.
+    /// </para>
+    /// </remarks>
+    void OnRowChanged(ITable table, string tableName, object? rowKey, object? vectorOrNull)
+    {
+    }
+
+    /// <summary>
+    /// Reports a row that was just deleted to the live vector index, so the index stops answering with it (issue #963).
+    /// </summary>
+    /// <param name="table">The table the row belonged to.</param>
+    /// <param name="tableName">The table name (for index registry lookup).</param>
+    /// <param name="rowKey">The key of the deleted row, or <see langword="null"/> when the table names no row by key.</param>
+    /// <remarks>
+    /// The companion of <see cref="OnRowChanged"/>: same call site (after the row is durable), same best-effort rule, and
+    /// the same answer to anything it cannot apply — drop the live index rather than keep answering from it.
+    /// </remarks>
+    void OnRowRemoved(ITable table, string tableName, object? rowKey)
+    {
+    }
+
+    /// <summary>
+    /// Reports whether the live index for a table and column still describes exactly the rows the table holds now, so a
+    /// close can persist a graph that writes have kept up to date (issue #963).
+    /// </summary>
+    /// <param name="table">The table the index belongs to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column.</param>
+    /// <returns>
+    /// <see langword="true"/> when the index was maintained by <see cref="OnRowChanged"/>/<see cref="OnRowRemoved"/> and
+    /// still holds the table's rows; <see langword="false"/> when it is absent, or when this implementation cannot tell.
+    /// </returns>
+    /// <remarks>
+    /// The engine persists a graph only when the fingerprint recorded at build time still matches the table, or when this
+    /// member says the graph has been kept in step since — so a write the index never heard about keeps its artifact from
+    /// being written. The default is <see langword="false"/> ("I cannot tell"), which leaves the fingerprint rule alone.
+    /// </remarks>
+    bool IsIndexInStep(ITable table, string tableName, string columnName) => false;
 }

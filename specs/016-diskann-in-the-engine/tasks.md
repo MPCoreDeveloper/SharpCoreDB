@@ -83,18 +83,18 @@ Sizes: **S** = one focused session, **M** = one long session or two, **L** = nee
 
 ## Phase 5 — E4 (#963): writes keep the index in step (or drop it) — M
 
-- [ ] T023 `Interfaces/IVectorQueryOptimizer.cs`: two default-member hooks (`OnRowChanged`, `OnRowRemoved`) called
+- [x] T023 `Interfaces/IVectorQueryOptimizer.cs`: two default-member hooks (`OnRowChanged`, `OnRowRemoved`) called
   **after** the row is durable from `Table.Insert`/`Update`/`Delete` and their batch forms; the core assembly gains no
   reference to `SharpCoreDB.VectorSearch`.
-- [ ] T024 `VectorIndexManager`: translate the row key to the index id (T017's map) and call `Add`/`Remove`; on anything
+- [x] T024 `VectorIndexManager`: translate the row key to the index id (T017's map) and call `Add`/`Remove`; on anything
   it cannot apply, drop the live index (the query scans) — never answer from a stale graph.
-- [ ] T025 `VectorIndexConsistencyTests` (red first): insert, update, delete of an embedding → optimized answer equals
+- [x] T025 `VectorIndexConsistencyTests` (red first): insert, update, delete of an embedding → optimized answer equals
   the scan answer in the same session, for Flat/HNSW/DiskANN, both layouts.
-- [ ] T026 DiskANN incremental path: `GraphBuildCount` unchanged over 50 inserts (reuse `DiskAnnIncrementalTests`), recall
+- [x] T026 DiskANN incremental path: `GraphBuildCount` unchanged over 50 inserts (reuse `DiskAnnIncrementalTests`), recall
   gate after deletes, compaction past the threshold.
-- [ ] T027 Persistence rule: a close after incremental writes re-serializes the current graph (E2's artifact) and the
+- [x] T027 Persistence rule: a close after incremental writes re-serializes the current graph (E2's artifact) and the
   stale-vector discard test still guards the other side.
-- [ ] T028 Canaries green after the write-path change: `ReopenRoundTripMatrixTests`, `SingleFileDirectoryParityTests`,
+- [x] T028 Canaries green after the write-path change: `ReopenRoundTripMatrixTests`, `SingleFileDirectoryParityTests`,
   `FixedWidthBulkUpdateTests`, `FixedWidthBulkDeleteTests`, `FixedWidthPatchTests`; `docs/CHANGELOG.md` entry.
 
 ## Phase 6 — E5 (#965): filtered vector search — M/L

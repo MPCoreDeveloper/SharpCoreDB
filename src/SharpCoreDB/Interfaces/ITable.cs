@@ -228,6 +228,24 @@ public interface ITable
     IReadOnlyList<PersistedIndexDto> RegisteredIndexDefinitions { get => []; }
 
     /// <summary>
+    /// Gets or sets the vector query optimizer this table reports row changes to (issue #963), or <see langword="null"/>
+    /// when no optimizer drives this table.
+    /// <para>
+    /// Every write path reports the row it just made durable — the primary-key value and the value of each
+    /// vector-indexed column — through <see cref="IVectorQueryOptimizer.OnRowChanged"/> and
+    /// <see cref="IVectorQueryOptimizer.OnRowRemoved"/>, so a live vector index keeps answering the table as it is now
+    /// instead of as it was at build time. The engine's SQL parser attaches the optimizer to every table it drives, so
+    /// a table written without a SQL session (raw <see cref="ITable.Insert"/> on a handle opened without a parser) has
+    /// none and its index artifact is discarded on close rather than trusted.
+    /// </para>
+    /// <para>
+    /// A default member: an implementation that ignores it (or a decorator that wraps a table) keeps compiling, and a
+    /// write to it simply notifies nobody.
+    /// </para>
+    /// </summary>
+    IVectorQueryOptimizer? VectorQueryOptimizer { get => null; set { /* Intentionally ignored in this implementation. */ } }
+
+    /// <summary>
     /// Gets the in-memory usage counters of one catalogue index since the database was opened (issue #933):
     /// point lookups, range scans, the index positions they returned and the last UTC use.
     /// <para>

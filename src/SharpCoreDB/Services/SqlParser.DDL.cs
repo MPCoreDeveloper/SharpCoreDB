@@ -560,6 +560,10 @@ public partial class SqlParser
 
         this.tables[tableName] = table;
 
+        // Issue #963: a table created under a parser that carries a vector optimizer starts reporting its writes to it,
+        // so the vector index built over it keeps up with every INSERT/UPDATE/DELETE without a reopen.
+        this.AttachVectorOptimizer(table);
+
         // ✅ NEW: Wire database reference so Table.Insert can call SetLastInsertRowId / RecordBatchInsert
         // This enables correct generated-key propagation for EF Core and SQLite-compatible last_insert_rowid()
         (table as Table)?.SetDatabase(this.Database);

@@ -253,6 +253,10 @@ public partial class Table
         {
             this.rwLock.ExitWriteLock();
         }
+
+        // Issue #963: the row is durable, so a live vector index is told about it — best effort, after the commit, never
+        // inside the critical section, and a no-op for a table with no vector index.
+        NotifyVectorRowChanged(row);
     }
 
     /// <summary>
@@ -1009,6 +1013,9 @@ public partial class Table
                 Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Commit, commitStart);
             }
 
+            // Issue #963: the rows are durable now (the commit above), so a live vector index is told about each of them.
+            NotifyVectorRowsChanged(validatedRows);
+
             return positions;
         }
         catch
@@ -1130,6 +1137,9 @@ public partial class Table
                 engine.CommitAsync().GetAwaiter().GetResult();
                 Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Commit, commitStart);
             }
+
+            // Issue #963: the rows are durable now (the commit above), so a live vector index is told about each of them.
+            NotifyVectorRowsChanged(validatedRows);
 
             return positions;
         }
@@ -2116,6 +2126,13 @@ public partial class Table
         {
             UpdatePageBasedRow(row, engine, updates, oldPkValue, oldHashKeys, touchesIndex);
         }
+
+        // Issue #963: the new row image is durable, so a live vector index is told about it — only when the statement
+        // moved an indexed vector, because an update that leaves it alone leaves the index right as it is.
+        if (TouchesVectorIndexedColumn(updates))
+        {
+            NotifyVectorRowChanged(row);
+        }
     }
 
     /// <summary>
@@ -2967,7 +2984,8 @@ public partial class Table
                 bool fastPatch = structuralFastPatchAllowed &&
                     keyColumn is not null &&
                     !updates.ContainsKey(keyColumn) &&
-                    (primaryKeyColumn is null || !updates.ContainsKey(primaryKeyColumn));
+                    (primaryKeyColumn is null || !updates.ContainsKey(primaryKeyColumn)) &&
+                    !TouchesVectorIndexedColumn(updates);
 
                 // The raw-byte patch writes the record in place without re-pointing hash indexes, so
                 // when the update touches a hash-indexed column those entries must be re-pointed
@@ -3531,6 +3549,13 @@ public partial class Table
                                 }
                             }
                         }
+
+                        // Issue #963: the row image is durable, so a live vector index is told about it. The fast-patch
+                        // branch above never reaches here: its gate excludes a statement that assigns an indexed vector.
+                        if (TouchesVectorIndexedColumn(updates))
+                        {
+                            NotifyVectorRowChanged(row);
+                        }
                 }
             }
 
@@ -3618,6 +3643,16 @@ public partial class Table
         if (count < 2)
         {
             return false;
+        }
+
+        // Issue #963: an operation that moves a vector-indexed column goes through the per-row loop below, which reports
+        // the new row image to the live vector index — this raw in-place patch never deserializes a row.
+        for (int i = 0; i < count; i++)
+        {
+            if (TouchesVectorIndexedColumn(operations[i].Updates))
+            {
+                return false;
+            }
         }
 
         // Narrow, conservative gate: fixed-width columnar table with an explicit PK, no buffered
@@ -4099,6 +4134,16 @@ public partial class Table
         // Bound the deferred-DELETE staleness: once the tombstones are durable (outside a transaction)
         // and the pending count crossed the configured threshold, rebuild the PK B-tree now.
         RebuildPrimaryKeyIndexIfThresholdExceeded();
+
+        // Issue #963: the rows are gone now, so a live vector index stops answering with them — one notification per
+        // deleted row, after the tombstone is durable, and a no-op for a table with no vector index.
+        if (VectorQueryOptimizer is not null && VectorIndexColumns().Length > 0)
+        {
+            for (int i = 0; i < recordsToDelete.Count; i++)
+            {
+                NotifyVectorRowRemoved(recordsToDelete[i].row);
+            }
+        }
     }
 
     /// <summary>
@@ -6868,6 +6913,12 @@ public partial class Table
             if (StorageMode == StorageMode.Columnar)
             {
                 TryAutoCompact();
+            }
+
+            // Issue #963: the point update is durable, so a live vector index is told about the new row image.
+            if (TouchesVectorIndexedColumn(updates))
+            {
+                NotifyVectorRowChanged(row);
             }
 
             return true;

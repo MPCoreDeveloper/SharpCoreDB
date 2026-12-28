@@ -69,6 +69,7 @@ public partial class Table
                 string.Equals(existing.Name, definition.Name, StringComparison.OrdinalIgnoreCase));
             this.registeredIndexDefinitions.Add(definition);
             this.RebuildCompositeUniqueDefinitionColumns();
+            this.InvalidateVectorIndexColumns();
         }
 
         this.InvalidateIndexUsageMap();
@@ -93,6 +94,7 @@ public partial class Table
 
             this.registeredIndexDefinitions.Remove(removed);
             this.RebuildCompositeUniqueDefinitionColumns();
+            this.InvalidateVectorIndexColumns();
         }
 
         this.InvalidateIndexUsageMap();
