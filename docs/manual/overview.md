@@ -29,13 +29,15 @@ See [Data Modeling](data-modeling.md) and [`docs/serialization/README.md`](../se
 ## 2.3 Querying (SQL)
 
 - Full DML + DDL: `SELECT`, `INSERT` (multi-row, `INSERT … SELECT`), `UPDATE`, `DELETE`, `CREATE/DROP TABLE/INDEX/VIEW/TRIGGER/PROCEDURE`
-  — upserts are **not** in the dialect yet (`INSERT OR IGNORE`/`INSERT OR REPLACE` are refused, `ON CONFLICT` is parsed but
-  not honoured; see [Querying](query.md) §6.5)
+  — **upserts are supported**: `INSERT … ON CONFLICT … DO UPDATE` / `DO NOTHING`, `INSERT OR IGNORE` and
+  `INSERT OR REPLACE` (see [Querying](query.md) §6.5 and `CONFORMANCE.md`); inside `ExecuteBatchSQL` the single-file
+  batch path honours `ON CONFLICT` as well since issue #1059
 - `WHERE` with `=, <>, >, <, >=, <=, IN, NOT IN, BETWEEN, LIKE, GLOB, REGEXP`, `AND/OR`, `NOT <comparison>`, `IS NULL`
 - **ORDER BY, LIMIT, OFFSET, DISTINCT**, `COLLATE` clauses
-- **SQL aggregates:** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` / `STRING_AGG` with `GROUP BY` / `HAVING`
-  (the 100+ statistical aggregates — `STDDEV`, `VARIANCE`, `PERCENTILE`, `CORRELATION` — and the window functions are
-  the **`SharpCoreDB.Analytics` C# API**, not SQL; see [Querying](query.md) §6.3)
+- **SQL aggregates:** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` / `STRING_AGG` (with the in-aggregate
+  `ORDER BY`) with `GROUP BY` / `HAVING`, and **window functions** (`ROW_NUMBER`, `RANK`, `LAG`/`LEAD`, frames, named
+  `WINDOW`; `CONFORMANCE.md` T611); the 100+ statistical aggregates — `STDDEV`, `VARIANCE`, `PERCENTILE`,
+  `CORRELATION` — are the **`SharpCoreDB.Analytics` C# API**, not SQL; see [Querying](query.md) §6.3
 - **Joins** (INNER/LEFT/RIGHT/FULL/CROSS), **subqueries** (derived tables, a correlated scalar subquery, recursive CTEs
   with `WITH RECURSIVE`), **set operations** (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`)
 - **Parameterized queries** via `@name`, `:name`, or positional `?` placeholders
