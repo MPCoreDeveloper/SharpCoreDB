@@ -114,7 +114,7 @@ public sealed class DiskAnnConfig
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Dimensions);
 
-        ValidateQuantization();
+        ValidateQuantization(Quantization, RescoreDepth);
 
         // One bound table for the statement and the graph: DiskAnnParameters owns the numbers, so the two refusals
         // cannot drift apart.
@@ -132,33 +132,32 @@ public sealed class DiskAnnConfig
     /// re-score (issue #966): the knob re-scores an approximate traversal, and an exact one has nothing to re-score,
     /// so accepting the value would silently promise a behaviour that does not exist.
     /// </summary>
-    private void ValidateQuantization()
+    private static void ValidateQuantization(DiskAnnQuantization quantization, int rescoreDepth)
     {
-        if (!Enum.IsDefined(Quantization))
+        if (!Enum.IsDefined(quantization))
         {
             throw new ArgumentOutOfRangeException(
-                nameof(Quantization),
-                Quantization,
+                nameof(quantization),
+                quantization,
                 "quantization must be none or sq8");
         }
 
-        if (RescoreDepth < MinRescoreDepth || RescoreDepth > MaxRescoreDepth)
+        if (rescoreDepth < MinRescoreDepth || rescoreDepth > MaxRescoreDepth)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(RescoreDepth),
-                RescoreDepth,
+                nameof(rescoreDepth),
+                rescoreDepth,
                 $"rescore_depth must be between {MinRescoreDepth} and {MaxRescoreDepth}");
         }
 
-        if (Quantization == DiskAnnQuantization.None && RescoreDepth != MinRescoreDepth)
+        if (quantization == DiskAnnQuantization.None && rescoreDepth != MinRescoreDepth)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(RescoreDepth),
-                RescoreDepth,
+                nameof(rescoreDepth),
+                rescoreDepth,
                 "rescore_depth needs quantization = sq8: an exact traversal has no approximate distance to re-score");
         }
     }
-
     /// <summary>Default high-recall configuration (matches munarium diskann defaults).</summary>
     public static DiskAnnConfig Default(int dimensions) => new()
     {
