@@ -158,12 +158,13 @@ public partial class SqlParser
     /// exposes indexes through <c>pg_indexes</c> instead — and is the one the vector documentation
     /// points at for index discovery (<c>docs/Vectors/VECTOR_MIGRATION_GUIDE.md</c>). <c>included_columns</c> is the
     /// comma-joined <c>INCLUDE (...)</c> list a covering index was declared with (issue #931), <c>NULL</c> when the
-    /// index has none.
+    /// index has none. <c>index_path</c> is the path of a <c>JSON</c> path index (issue #957) as its statement wrote
+    /// it, <c>NULL</c> for every other kind.
     /// </summary>
     private static readonly string[] InformationSchemaIndexesColumns =
     [
         TableCatalogColumn, TableSchemaColumn, TableNameColumn, "index_name",
-        ColumnNameColumn, "index_type", "is_unique", "is_primary", "included_columns"
+        ColumnNameColumn, "index_type", "is_unique", "is_primary", "included_columns", "index_path"
     ];
 
     /// <summary>
@@ -880,10 +881,16 @@ public partial class SqlParser
         // flag is not set (a table-level PRIMARY KEY (a, b)).
         bool notNull = column is not null ? !column.IsNullable : index < table.IsNotNull.Count && table.IsNotNull[index];
         row["is_nullable"] = notNull ? "NO" : "YES";
-        row[DataTypeColumn] = MapInformationSchemaDataType(dataType);
+
+        // Issue #957: a column declared `json` reports its declared type as `json` — its engine type is TEXT, so the
+        // engine mapping would otherwise report `text` and hide the declaration.
+        var columnName = table.Columns[index];
+        bool declaredJson = JsonColumnGuard.JsonColumns(table)
+            .Any(json => json.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        row[DataTypeColumn] = declaredJson ? "json" : MapInformationSchemaDataType(dataType);
         row[UdtCatalogColumn] = catalog;
         row[UdtSchemaColumn] = PgCatalogSchemaName;
-        row[UdtNameColumn] = MapInformationSchemaUdtName(dataType);
+        row[UdtNameColumn] = declaredJson ? "json" : MapInformationSchemaUdtName(dataType);
         row[DtdIdentifierColumn] = (index + 1).ToString();
         row["is_self_referencing"] = "NO";
         row["identity_cycle"] = "NO";
@@ -941,6 +948,9 @@ public partial class SqlParser
             // catalogue reports them joined in declaration order on every row of the index.
             var includedByName = IncludedColumnsByName(table);
 
+            // Issue #957: a JSON path index is reported with its path (index_path); it is NULL for every other kind.
+            var pathByName = JsonIndexPathsByName(table);
+
             // One reader for every layout (IndexCatalog): it reads the declared definitions, so a reopened handle
             // reports the indexes the declaring session did. The engine's live registry used to drive this view, which
             // listed the automatic per-column indexes and then lost every row on the next open.
@@ -951,11 +961,29 @@ public partial class SqlParser
                 rows.Add(NewInformationSchemaIndexRow(
                     catalog, tableName, indexName, columnName, indexType, isUnique,
                     isPrimaryKey,
-                    includedByName.GetValueOrDefault(indexName)));
+                    includedByName.GetValueOrDefault(indexName),
+                    pathByName.GetValueOrDefault(indexName)));
             }
         }
 
         return rows;
+    }
+
+    /// <summary>The declared JSON path per index name (issue #957), the <c>index_path</c> column of the view.</summary>
+    /// <param name="table">The table whose definitions are read.</param>
+    /// <returns>Index name → the declared path; a definition without one is absent.</returns>
+    private static Dictionary<string, string?> JsonIndexPathsByName(ITable table)
+    {
+        var byName = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var definition in table.RegisteredIndexDefinitions)
+        {
+            if (definition is { Name: { Length: > 0 } name, Kind: PersistedIndexDto.JsonKind, Path: { Length: > 0 } path })
+            {
+                byName[name] = path;
+            }
+        }
+
+        return byName;
     }
 
     /// <summary>The declared <c>INCLUDE</c> columns per index name, joined for the catalogue (issue #931).</summary>
@@ -978,7 +1006,7 @@ public partial class SqlParser
     /// <summary>One <c>information_schema.indexes</c> row.</summary>
     private static Dictionary<string, object> NewInformationSchemaIndexRow(
         string catalog, string tableName, string indexName, string columnName,
-        string indexType, bool isUnique, bool isPrimary, string? includedColumns)
+        string indexType, bool isUnique, bool isPrimary, string? includedColumns, string? indexPath)
     {
         var row = NewInformationSchemaRow(InformationSchemaIndexesColumns);
         row[TableCatalogColumn] = catalog;
@@ -989,6 +1017,7 @@ public partial class SqlParser
         row["is_unique"] = isUnique ? "YES" : "NO";
         row["is_primary"] = isPrimary ? "YES" : "NO";
         row["included_columns"] = includedColumns!;
+        row["index_path"] = indexPath!;
         return row;
     }
 

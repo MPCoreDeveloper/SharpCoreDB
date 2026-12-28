@@ -460,6 +460,13 @@ public partial class SqlParser
                 ExecuteCreateVectorIndex(sql, parts, wal);
                 break;
 
+            // Issue #957: CREATE JSON INDEX … FOR ('$.path') — the SQL/JSON tier-4 path index. A DROP goes through
+            // DROP INDEX, which removes any declared definition by name.
+            case (SqlConstants.CREATE, "JSON") when parts.Length > 2
+                && parts[2].Equals("INDEX", StringComparison.OrdinalIgnoreCase):
+                ExecuteCreateJsonIndex(sql, parts, wal);
+                break;
+
             case ("DROP", "VECTOR") when parts.Length > 2
                 && parts[2].Equals("INDEX", StringComparison.OrdinalIgnoreCase):
                 ExecuteDropVectorIndex(sql, parts, wal);
@@ -2204,6 +2211,19 @@ public partial class SqlParser
             coveringTable.TrySelectCoveredRangeScan(whereStr, coveredColumns, out var coveredResults))
         {
             results = coveredResults;
+        }
+        else if (!requestsRowId &&
+            whereStr is not null &&
+            tableObj is Table jsonIndexTable &&
+            jsonIndexTable.HasJsonPathIndex &&
+            JsonPathPredicate.MentionsJsonPath(whereStr) &&
+            JsonPathPredicate.TryFindInStatement(sql, null, out var jsonColumn, out var jsonPath, out var jsonConstant) &&
+            jsonIndexTable.TrySelectJsonPathCandidates(jsonColumn, jsonPath, jsonConstant, out var jsonCandidates))
+        {
+            // Issue #957: the WHERE's JSON path equality is answered from the declared JSON path index on exactly that
+            // column and path. The index gives the candidates; the WHERE is then evaluated over them exactly as over
+            // the scan (`MatchesWhere`), so the answer cannot differ from a scan's.
+            results = jsonCandidates.FindAll(row => jsonIndexTable.MatchesWhere(row, whereStr));
         }
         else
         {
@@ -6896,6 +6916,13 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             TryFilterByAutoIndex(selectNode, correlatedCondition, outerRow, out var indexedRows))
         {
             sourceRows = indexedRows;
+            whereApplied = true;
+        }
+        else if (outerRow is null && this.TryFilterByJsonPathIndex(selectNode, out var jsonPathRows))
+        {
+            // Issue #957: the WHERE's JSON path equality is answered from a declared JSON path index on exactly that
+            // column and path; the resulting rows are already filtered by the WHERE, so it needs no second pass.
+            sourceRows = jsonPathRows;
             whereApplied = true;
         }
         else

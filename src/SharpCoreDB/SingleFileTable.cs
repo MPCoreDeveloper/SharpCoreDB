@@ -1119,7 +1119,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 {
                     // A CHECK constraint sees the row as the statement leaves it, and a rejected statement writes
                     // nothing (SQLite's statement atomicity) — so the prospective row is validated before the write.
-                    if (HasCheckConstraints)
+                    // Issue #957: a declared json column is validated here too, whether or not the table has a CHECK.
+                    if (HasCheckConstraints || JsonColumnGuard.JsonColumns(this).Count > 0)
                     {
                         var prospective = new Dictionary<string, object>(row);
                         foreach (var update in rowUpdates)
@@ -2166,7 +2167,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         // CHECK constraints see the row as the statement leaves it, and every match is validated before the first row
         // is written — the same statement-atomicity rule the key-move check above follows. One pass here covers every
         // UPDATE entry point that reaches this applier (WHERE-matched, computed-value, batch-by-key, by-primary-key).
-        if (HasCheckConstraints)
+        // Issue #957: the declared json column's validation rides on the same pass.
+        if (HasCheckConstraints || JsonColumnGuard.JsonColumns(this).Count > 0)
         {
             foreach (var (row, values) in matched)
             {
@@ -2990,6 +2992,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <param name="row">The row as it would be written.</param>
     private void ValidateCheckConstraints(Dictionary<string, object> row)
     {
+        // Issue #957: a declared json column is TEXT whose value must be well-formed JSON — the tier-0 model's test,
+        // on every write path, exactly as the directory-mode table does.
+        SharpCoreDB.Services.JsonColumnGuard.ValidateRow(this, row);
+
         if (!HasCheckConstraints)
         {
             return;

@@ -73,6 +73,10 @@ public partial class Table
         }
 
         this.InvalidateIndexUsageMap();
+
+        // Issue #957: a JSON path index keeps derived buckets, so a replaced declaration rebuilds them on the next
+        // lookup instead of answering from the buckets of the definition it replaced.
+        this.InvalidateJsonPathIndex(definition.Name!);
         this.ApplyIndexDefinition(definition);
     }
 
@@ -98,6 +102,12 @@ public partial class Table
         }
 
         this.InvalidateIndexUsageMap();
+
+        if (removed.Kind == PersistedIndexDto.JsonKind)
+        {
+            // Issue #957: the derived buckets of a dropped JSON path index go with it.
+            this.InvalidateJsonPathIndex(indexName);
+        }
 
         if (removed.Kind == PersistedIndexDto.VectorKind)
         {
@@ -224,6 +234,11 @@ public partial class Table
                     this.CreateBTreeIndex(definition.Name!, column, definition.IsUnique && definition.Filter is null);
                 }
 
+                break;
+
+            case PersistedIndexDto.JsonKind:
+                // Issue #957: a JSON path index has no per-column engine registration — its buckets are derived from
+                // the rows by Table.JsonPathIndex on the first lookup and rebuilt whenever the rows changed.
                 break;
 
             case PersistedIndexDto.VectorKind:
