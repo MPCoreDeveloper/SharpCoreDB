@@ -769,6 +769,10 @@ public class SharpCoreDBCommand : DbCommand
                 // Issue #946: a query vector travels as the engine's bracketed literal; the engine has no
                 // float[] parameter type, and VEC_DISTANCE_*(col, @v) answered NULL for one.
                 float[] vector => SharpCoreDB.EntityFrameworkCore.Storage.FloatArrayVectorTypeMapping.FormatVector(vector),
+                // Issue #948: the engine's REAL column holds a double, and its TEXT column the padded digits — the
+                // type mapping's converter normally does this, and here it also holds for a parameter bound directly.
+                Half half => (double)half,
+                UInt128 number => SharpCoreDB.EntityFrameworkCore.Storage.UInt128TypeMapping.Format(number),
                 _ => value
             };
 

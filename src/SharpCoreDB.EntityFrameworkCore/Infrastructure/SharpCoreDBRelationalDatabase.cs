@@ -190,6 +190,9 @@ public class SharpCoreDBRelationalDatabase : RelationalDatabase
         DateOnly day => $"'{day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}'",
         TimeOnly time => $"'{time.ToString("HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture)}'",
         TimeSpan span => $"'{span.ToString("c", System.Globalization.CultureInfo.InvariantCulture)}'",
+        // Issue #948: the Half and UInt128 arms — see the same two in SharpCoreDBDatabaseProvider.FormatSqlValue.
+        Half half => HalfTypeMapping.FormatHalf(half),
+        UInt128 number => $"'{UInt128TypeMapping.Format(number)}'",
         _ => value is IFormattable formattable
             ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
             : value.ToString()

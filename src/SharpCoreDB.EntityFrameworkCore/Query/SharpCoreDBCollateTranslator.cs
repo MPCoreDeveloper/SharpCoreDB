@@ -127,6 +127,63 @@ public static class SharpCoreDBDbFunctionsExtensions
     }
 
     /// <summary>
+    /// Issue #948: truncates a date/time value to the given part, the counterpart of EF Core 11's SQL Server
+    /// <c>EF.Functions.DateTrunc</c> (EF Core 11.0.1 ships no such method for a relational provider). Translated to
+    /// the engine's <c>strftime</c> by <see cref="SharpCoreDBDateTruncTranslator"/>: <c>year</c>, <c>month</c>,
+    /// <c>day</c>, <c>hour</c>, <c>minute</c> and <c>second</c> translate; any other part raises a named
+    /// "not supported by SharpCoreDB" error rather than emitting SQL the engine cannot run.
+    /// </summary>
+    /// <param name="functions">The DbFunctions instance.</param>
+    /// <param name="part">The part to truncate to (<c>year</c>, <c>month</c>, <c>day</c>, <c>hour</c>, <c>minute</c>, <c>second</c>).</param>
+    /// <param name="value">The date/time value to truncate.</param>
+    /// <returns>The truncated date/time.</returns>
+    /// <example>
+    /// <code>
+    /// // The first day of every instant's month
+    /// context.Rows.Where(r =&gt; EF.Functions.DateTrunc("month", r.At) == new DateTime(2026, 6, 1));
+    /// </code>
+    /// </example>
+    public static DateTime DateTrunc(
+        this DbFunctions _,
+        string part,
+        DateTime value)
+    {
+        // This method is never executed - it's translated to SQL by SharpCoreDBDateTruncTranslator
+        throw new InvalidOperationException(
+            $"{nameof(DateTrunc)} is a database function and can only be used in LINQ to Entities queries.");
+    }
+
+    /// <summary>
+    /// Issue #948: the <see cref="DateTimeOffset"/> a date/time denotes in UTC, translated by
+    /// <see cref="SharpCoreDBDateTimeMethodCallTranslator"/> to the engine's <c>strftime</c>. The query preprocessor
+    /// rewrites <c>new DateTimeOffset(dateTime)</c> and <c>new DateTimeOffset(dateTime, offset)</c> into this call:
+    /// EF Core 11.0.1 never offers a constructor to a provider's <c>IMethodCallTranslator</c>, so the constructor a
+    /// predicate contains would otherwise be refused ("could not be translated").
+    /// </summary>
+    /// <param name="functions">The DbFunctions instance.</param>
+    /// <param name="value">The date/time, read as UTC (this provider stores UTC).</param>
+    /// <returns>The same instant as a <see cref="DateTimeOffset"/> with a zero offset.</returns>
+    public static DateTimeOffset MakeDateTimeOffset(this DbFunctions functions, DateTime value)
+    {
+        throw new InvalidOperationException(
+            $"{nameof(MakeDateTimeOffset)} is a database function and can only be used in LINQ to Entities queries.");
+    }
+
+    /// <summary>
+    /// Issue #948: the instant the clock face <paramref name="value"/> at <paramref name="offset"/> denotes
+    /// (<c>value - offset</c>), the translation of <c>new DateTimeOffset(dateTime, offset)</c>.
+    /// </summary>
+    /// <param name="functions">The DbFunctions instance.</param>
+    /// <param name="value">The clock face at <paramref name="offset"/>.</param>
+    /// <param name="offset">The offset the clock face was read at.</param>
+    /// <returns>The same instant as a <see cref="DateTimeOffset"/> with a zero offset.</returns>
+    public static DateTimeOffset MakeDateTimeOffset(this DbFunctions functions, DateTime value, TimeSpan offset)
+    {
+        throw new InvalidOperationException(
+            $"{nameof(MakeDateTimeOffset)} is a database function and can only be used in LINQ to Entities queries.");
+    }
+
+    /// <summary>
     /// Translates to GRAPH_TRAVERSE(startNodeId, relationshipColumn, maxDepth, strategy).
     /// </summary>
     /// <param name="startNodeId">Starting node ID.</param>

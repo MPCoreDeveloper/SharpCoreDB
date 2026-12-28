@@ -10,6 +10,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 
+- **EF Core 11 type and member/method translation parity (issue #948, spec 014 FR-6).** The provider now maps the two
+  EF Core 11 types and translates the members and methods the SQLite and SQL Server providers gained, each pinned by a
+  `ToQueryString()` assertion and a row-equality test on both database layouts
+  (`TypeAndMemberTranslationParityTests`).
+  - **`Half` -> `REAL`** (`Storage\HalfTypeMapping.cs`): the value travels as the `double` it equals (a `Half` is
+    exactly representable in one), the literal is the invariant real, `Half <-> double` is the mapping's converter, the
+    DDL asks for `REAL` in `SharpCoreDBDatabaseCreator.GetColumnType` and `SharpCoreDBMigrationsSqlGenerator`, and both
+    `FormatSqlValue` copies write the invariant real — `Half` does not implement `IFormattable`, so the fallback arm
+    had written the current culture's `0,5` and split the VALUES tuple. `SharpCoreDBCommand` binds the `double`.
+  - **`UInt128` -> 39-digit zero-padded `TEXT`** (`Storage\UInt128TypeMapping.cs`): the column holds the invariant
+    digits padded to the width of `UInt128.MaxValue`, so the lexicographic order the engine sorts text with is the
+    numeric order (`10 < 42 < 10^20 < 2^128-1` in `ORDER BY` and `>`); both `FormatSqlValue` copies write the quoted
+    padded text, `SharpCoreDBCommand` pads a bound parameter, and the DDL asks for `TEXT`.
+  - **`TimeOnly.Hour`/`Minute`/`Second`** (`Query\SharpCoreDBMemberTranslator.cs`) translate to
+    `CAST(strftime('%H'|'%M'|'%S', t) AS INTEGER)` over the converter's `HH:mm:ss.fffffff` text.
+  - **`DateTimeOffset` parts** translate over the engine's `strftime` in the round-trip (`o`) UTC text the columns
+    store, so a rendered instant compares as text with a stored column or a bound parameter: `DateTime`/`UtcDateTime`
+    -> `strftime('%Y-%m-%dT%H:%M:%f0000Z', x)`, `LocalDateTime` -> the same with the engine's `'localtime'` modifier,
+    `Offset` -> the constant `TimeSpan.Zero` (the model converter stores the UTC instant and no offset) and therefore
+    `Offset.TotalMinutes` -> `0.0`. `ToOffset(o)` changes only the offset label and answers the column.
+  - **`new DateTimeOffset(dateTime[, offset])`**: EF Core 11.0.1 hands no constructor to a provider's
+    `IMethodCallTranslator` (a predicate carrying it was refused with "could not be translated"), so
+    `SharpCoreDBQueryTranslationPreprocessor` rewrites the 1- and 2-argument constructors into
+    `EF.Functions.MakeDateTimeOffset(...)`, which `SharpCoreDBDateTimeMethodCallTranslator` translates to `strftime`
+    with a `±N minutes` modifier for a constant offset.
+  - **The `Parse` family** (`Query\SharpCoreDBParseMethodCallTranslator.cs`): `int.Parse(e.Code) > 5` becomes
+    `CAST(e.Code AS INTEGER) > 5` for `sbyte`/`byte`/`short`/`ushort`/`int`/`uint`/`long`/`ulong` (all `INTEGER`),
+    `decimal` (`DECIMAL`) and `double`/`float` (`REAL`). The engine's `CAST` follows SQLite: text that is not a number
+    converts to `0` instead of raising, which the matrix row records as the divergence from SQL Server (SQLite's own
+    provider does the same); the styles/culture overloads stay untranslated.
+  - **`EF.Functions.DateTrunc(part, value)`**: EF Core 11.0.1 ships no such method, so the provider's own
+    `SharpCoreDBDbFunctionsExtensions.DateTrunc` is translated by `SharpCoreDBDateTruncTranslator` to `strftime`
+    (`year`/`month`/`day`/`hour`/`minute`/`second`, e.g. `'%Y-%m-01T00:00:00.0000000Z'` for `month`); `week`,
+    `quarter` and sub-second parts raise a named `NotSupportedException` ("not supported by SharpCoreDB") rather than
+    emitting SQL the engine would answer with NULL.
+  - **`byte[].Any()`** (`Query\SharpCoreDBByteArrayMethodCallTranslator.cs`): EF Core 11.0.1's relational translator
+    does not map it, so it is `LENGTH(x) > 0` — empty and NULL blobs are not non-empty. The pin
+    `EfCore11CompatibilityTests.ByteArrays_RoundTrip_AndByteArrayAnyIsStillNotTranslated` becomes
+    `ByteArrays_RoundTrip_AndByteArrayAnyTranslatesToLengthGreaterThanZero`.
+  - **`SharpCoreDBDataReader.GetFieldValue<T>`** converts the engine's value to the type EF's mapping asks for instead
+    of throwing `InvalidCastException`: a computed integer (`CAST`, arithmetic, `LENGTH`) arrives as `long` and is
+    narrowed, a date/time expression arrives as text and is parsed (UTC, as a `DATETIME` column stores), a `REAL` is
+    narrowed to `Half`, and the padded digits to `UInt128`. A value already of the asked type is untouched.
+  - The four new method translators are registered in `SharpCoreDBMethodCallTranslatorPlugin`; the matrix rows for
+    these items are annotated with the pinned tests (`specs/014-efcore-11-features/contracts/efcore-11-matrix.md`).
+
 - **GraphRAG and the hybrid optimizer use the vector index the table declares, instead of a full cosine scan (issue
   #964, spec 016 G8/US6, epic DiskANN E6).** GraphRAG's semantic leg was an O(N) `CosineDistance` loop over a
   process-wide `EmbeddingCache` or over every row of the embedding table; the table it created declared a plain

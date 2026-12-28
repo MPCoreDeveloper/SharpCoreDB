@@ -363,6 +363,11 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
         DateOnly day => $"'{day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}'",
         TimeOnly time => $"'{time.ToString("HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture)}'",
         TimeSpan span => $"'{span.ToString("c", System.Globalization.CultureInfo.InvariantCulture)}'",
+        // Issue #948: Half has no IFormattable form, so the fallback arm wrote the current culture's text ("0,5" on a
+        // comma-decimal machine split the VALUES tuple); it is a REAL and goes in as the invariant real it equals.
+        // A UInt128 goes in as the zero-padded 39-digit TEXT its mapping stores, so SQL orders it like the number.
+        Half half => HalfTypeMapping.FormatHalf(half),
+        UInt128 number => $"'{UInt128TypeMapping.Format(number)}'",
         _ => value is IFormattable formattable
             ? formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture)
             : value.ToString()

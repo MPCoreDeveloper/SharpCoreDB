@@ -254,6 +254,140 @@ public class SharpCoreDBDataReader : DbDataReader
     public override float GetFloat(int ordinal) => Convert.ToSingle(GetValue(ordinal));
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Issue #948: the engine answers a column as the storage layer produced it — an <c>INTEGER</c> column as
+    /// <see cref="int"/>, a computed integer expression (<c>CAST</c>, arithmetic, <c>LENGTH</c>) as <see cref="long"/>,
+    /// a <c>REAL</c> as <see cref="double"/> and every date/time column or function as its text. An EF query reads the
+    /// <em>mapped</em> CLR type (<c>int</c> for <c>TimeOnly.Hour</c>, <c>DateTime</c> for a <c>strftime</c>
+    /// expression, <see cref="Half"/> for a <c>REAL</c> the model narrowed), so this converts the engine's value to the
+    /// type asked for instead of throwing <see cref="InvalidCastException"/>. A value already of the asked type — the
+    /// path every plain column takes — is returned untouched.
+    /// </remarks>
+    public override T GetFieldValue<T>(int ordinal)
+    {
+        var value = GetValue(ordinal);
+        if (value is T typed)
+        {
+            return typed;
+        }
+
+        if (value is null or DBNull)
+        {
+            if (default(T) is null)
+            {
+                return default!;
+            }
+
+            throw new InvalidCastException($"Column {ordinal} is NULL and cannot be read as {typeof(T).Name}.");
+        }
+
+        try
+        {
+            if (TryReadTemporalOrScalar<T>(value, out var converted))
+            {
+                return (T)converted!;
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or InvalidCastException)
+        {
+            throw new InvalidCastException(
+                $"Column {ordinal} value '{value}' cannot be read as {typeof(T).Name}.", ex);
+        }
+
+        throw new InvalidCastException(
+            $"Column {ordinal} value of {value.GetType().Name} cannot be read as {typeof(T).Name}.");
+    }
+
+    /// <summary>
+    /// Issue #948: converts an engine value into the type an EF query asked for — the temporal types from their
+    /// stored text, <see cref="Half"/> from the <see cref="double"/> a <c>REAL</c> column holds, <see cref="UInt128"/>
+    /// from its padded digits, an enum from its numeric value, and every other primitive through
+    /// <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/> (the <see cref="long"/>→<see cref="int"/>
+    /// narrowing a <c>CAST</c> or <c>LENGTH</c> result needs).
+    /// </summary>
+    /// <typeparam name="T">The CLR type EF asks for, possibly a <see cref="Nullable{T}"/>.</typeparam>
+    /// <param name="value">The value the engine produced.</param>
+    /// <param name="converted">The converted value.</param>
+    /// <returns><see langword="true"/> when the value was converted.</returns>
+    private static bool TryReadTemporalOrScalar<T>(object value, out object? converted)
+    {
+        var target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        converted = null;
+
+        if (target == typeof(DateTime))
+        {
+            converted = value switch
+            {
+                string text => ReadUtcDateTime(text),
+                DateTimeOffset dto => dto.UtcDateTime,
+                DateTime dateTime => AsUtc(dateTime),
+                _ => null,
+            };
+        }
+        else if (target == typeof(DateTimeOffset))
+        {
+            converted = value switch
+            {
+                string text => new DateTimeOffset(ReadUtcDateTime(text), TimeSpan.Zero),
+                DateTime dateTime => new DateTimeOffset(AsUtc(dateTime), TimeSpan.Zero),
+                DateTimeOffset offset => offset,
+                _ => null,
+            };
+        }
+        else if (target == typeof(DateOnly))
+        {
+            converted = DateOnly.Parse(Text(value), invariant);
+        }
+        else if (target == typeof(TimeOnly))
+        {
+            converted = TimeOnly.Parse(Text(value), invariant);
+        }
+        else if (target == typeof(TimeSpan))
+        {
+            converted = TimeSpan.Parse(Text(value), invariant);
+        }
+        else if (target == typeof(Guid))
+        {
+            converted = Guid.Parse(Text(value));
+        }
+        else if (target == typeof(UInt128))
+        {
+            converted = UInt128.Parse(Text(value), System.Globalization.NumberStyles.None, invariant);
+        }
+        else if (target == typeof(Half))
+        {
+            converted = (Half)Convert.ToDouble(value, invariant);
+        }
+        else if (target.IsEnum)
+        {
+            converted = Enum.ToObject(target, value);
+        }
+        else if (value is IConvertible && typeof(IConvertible).IsAssignableFrom(target))
+        {
+            converted = Convert.ChangeType(value, target, invariant);
+        }
+
+        return converted is not null;
+    }
+
+    /// <summary>Issue #948: the text a stored date/time value is read from (a non-text value keeps its own text).</summary>
+    /// <param name="value">The engine's value.</param>
+    /// <returns>The text to parse.</returns>
+    private static string Text(object value) =>
+        value as string ?? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+
+    /// <summary>Issue #948: a <see cref="DateTime"/> as the UTC instant it denotes (a <c>DATETIME</c> column is UTC).</summary>
+    /// <param name="value">The value the engine produced.</param>
+    /// <returns>The value as UTC.</returns>
+    private static DateTime AsUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
+
+    /// <inheritdoc />
     public override Guid GetGuid(int ordinal)
     {
         var value = GetValue(ordinal);

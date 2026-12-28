@@ -52,6 +52,13 @@ public sealed class SqlValueFormattingTests
         (new DateOnly(2026, 6, 1), "'2026-06-01'"),
         (new TimeOnly(12, 30, 15, 250), "'12:30:15.2500000'"),
         (new TimeSpan(1, 2, 3, 4, 500), "'1.02:03:04.5000000'"),
+        // Issue #948: Half has no IFormattable form, so the culture-sensitive fallback wrote "0,5" on a comma-decimal
+        // machine; it is a REAL and its literal is the invariant real it equals. A UInt128 is the zero-padded 39-digit
+        // TEXT its mapping stores, quoted.
+        ((Half)0.5, "0.5"),
+        ((Half)(-2.25), "-2.25"),
+        (UInt128.Parse("42", CultureInfo.InvariantCulture), "'000000000000000000000000000000000000042'"),
+        (UInt128.MaxValue, "'340282366920938463463374607431768211455'"),
     ];
 
     [Theory]
