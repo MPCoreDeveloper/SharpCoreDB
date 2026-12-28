@@ -2857,9 +2857,11 @@ internal static class SqlScalarExpression
         }
 
         // Issue #958: the ANSI SQL:2023 query spellings (JSON_VALUE, JSON_QUERY, JSON_EXISTS) belong to the shared
-        // surface, the same way SQLite's json1 functions do. The T-SQL profile keeps its own two-argument
-        // JSON_VALUE/JSON_QUERY (lax mode, issue #1029), which claim exactly the plain (doc, path) call.
-        if (IsTSqlProfileActive && a.Length == 2 && TsqlJsonFunctions.IsTsqlJsonFunction(name))
+        // surface, the same way SQLite's json1 functions do. The T-SQL profile keeps its own JSON_VALUE/JSON_QUERY
+        // (lax mode, issue #1029) for every argument shape - including the one-argument JSON_QUERY(doc) SQL Server
+        // answers with the document (the probe corpus pins it); the ANSI clause syntax under T-SQL is refused by the
+        // T-SQL foreign-syntax guard before this point.
+        if (IsTSqlProfileActive && TsqlJsonFunctions.IsTsqlJsonFunction(name))
         {
             return TsqlJsonFunctions.Evaluate(name, a);
         }
