@@ -327,7 +327,65 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public List<string?> DefaultExpressions { get; set; } = [];
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Attached by the SQL parser, which is what created the vector index in the first place: every row this table makes
+    /// durable is reported to it, so an optimised query answers the table as it is now (issue #963).
+    /// </remarks>
+    public IVectorQueryOptimizer? VectorQueryOptimizer { get; set; }
+
+    /// <inheritdoc />
     public string? CreateSql { get; set; }
+
+    /// <summary>The cached vector-indexed column names, or <see langword="null"/> when they must be read again.</summary>
+    private string[]? _vectorIndexColumnCache;
+
+    /// <summary>
+    /// The columns this table declared a vector index on (issue #963) — cached, and invalidated when the definitions
+    /// change, so a table without a vector index pays one null check per write.
+    /// </summary>
+    /// <returns>The indexed column names; empty when the table declares no vector index.</returns>
+    private string[] VectorIndexColumns() =>
+        _vectorIndexColumnCache ??=
+            VectorRowChangeNotifier.VectorIndexColumns(this._indexDefinitions);
+
+    /// <summary>Reports a row this table just made durable to the live vector index (issue #963).</summary>
+    /// <param name="row">The row as it now stands.</param>
+    private void NotifyVectorRowChanged(Dictionary<string, object> row) =>
+        VectorRowChangeNotifier.RowChanged(VectorQueryOptimizer, this, VectorIndexColumns(), row);
+
+    /// <summary>Reports a row this table just deleted to the live vector index (issue #963).</summary>
+    /// <param name="row">The deleted row as it was before the delete.</param>
+    private void NotifyVectorRowRemoved(Dictionary<string, object> row) =>
+        VectorRowChangeNotifier.RowRemoved(VectorQueryOptimizer, this, VectorIndexColumns(), row);
+
+    /// <summary>
+    /// Whether a statement's SET list moves a vector-indexed column (issue #963): an update that leaves every indexed
+    /// vector alone needs no notification.
+    /// </summary>
+    /// <param name="updates">The statement's assignments.</param>
+    /// <returns><see langword="true"/> when at least one vector-indexed column is assigned.</returns>
+    private bool TouchesVectorIndexedColumn(IDictionary<string, object> updates) =>
+        VectorRowChangeNotifier.Touches(VectorIndexColumns(), updates);
+
+    /// <summary>
+    /// Whether one assigned column is vector-indexed (issue #963) — the single-column form, for a computed column and a
+    /// one-column batch update.
+    /// </summary>
+    /// <param name="columnName">The column the statement assigns.</param>
+    /// <returns><see langword="true"/> when that column carries a declared vector index.</returns>
+    private bool TouchesVectorIndexedColumn(string columnName)
+    {
+        string[] columns = VectorIndexColumns();
+        for (int i = 0; i < columns.Length; i++)
+        {
+            if (string.Equals(columns[i], columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <inheritdoc />
     public string? GetDeclaredColumnType(string columnName) => SqlPragma.DeclaredTypeOrNull(this, columnName);
@@ -454,6 +512,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         {
             FlushCache();
         }
+
+        // Issue #963: the row is durable, so a live vector index is told about it (best effort, and a no-op for a table
+        // with no vector index).
+        NotifyVectorRowChanged(row);
     }
 
     /// <inheritdoc />
@@ -510,6 +572,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (AutoFlush && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the rows are durable, so a live vector index is told about each of them.
+        if (VectorQueryOptimizer is not null && VectorIndexColumns().Length > 0)
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                NotifyVectorRowChanged(rows[i]);
+            }
         }
 
         return positions;
@@ -852,11 +923,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         var notNullViolation = FindNotNullViolation(updates);
 
         int affected;
+        List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>? matched = null;
         lock (_tableLock)
         {
             // Two phases, as SQLite's statement atomicity requires: every NOT NULL and key-move check runs
             // before the first row is written, so a rejected UPDATE leaves the table exactly as it was.
-            var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
+            matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache.Where(row => rowPredicate(row)))
             {
                 // A row-limited UPDATE (T-SQL UPDATE TOP (n), issue #941) stops at its count.
@@ -880,6 +952,16 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (AutoFlush && _isDirty && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the new row images are durable now, so a live vector index is told about them — an update that
+        // leaves every indexed vector alone leaves the index right as it is.
+        if (TouchesVectorIndexedColumn(updates) && matched is not null)
+        {
+            for (int i = 0; i < matched.Count; i++)
+            {
+                NotifyVectorRowChanged(matched[i].Row);
+            }
         }
 
         return affected;
@@ -941,10 +1023,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         bool updatesTouchPk = UpdatesTouchKeyColumn(updates.Keys.Concat(computed.Select(c => c.Key)));
 
         int affected;
+        List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>? matched = null;
         lock (_tableLock)
         {
             // Every value is computed from the row as it was before the statement, and checked, before any row changes.
-            var matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
+            matched = new List<(Dictionary<string, object> Row, Dictionary<string, object> Values)>();
             foreach (var row in _rowCache)
             {
                 if (!rowPredicate(row))
@@ -974,6 +1057,25 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             FlushCache();
         }
 
+        // Issue #963: the new row images are durable now, so a live vector index is told about them — including a
+        // computed column, whose value the SET list may not name.
+        if (VectorQueryOptimizer is not null && VectorIndexColumns().Length > 0)
+        {
+            bool touches = TouchesVectorIndexedColumn(updates);
+            for (int i = 0; i < computed.Count && !touches; i++)
+            {
+                touches = TouchesVectorIndexedColumn(computed[i].Key);
+            }
+
+            if (touches && matched is not null)
+            {
+                for (int i = 0; i < matched.Count; i++)
+                {
+                    NotifyVectorRowChanged(matched[i].Row);
+                }
+            }
+        }
+
         return affected;
     }
 
@@ -991,6 +1093,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         var pkColumn = Columns[PrimaryKeyIndex];
         bool updatesTouchPk = updates.Values.Any(UpdatesTouchKeyColumn);
+        List<Dictionary<string, object>>? changedRows = null;
 
         lock (_tableLock)
         {
@@ -1034,6 +1137,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
                     _isDirty = true;
                 }
+
+                // Only a row whose own update moves an indexed vector is reported to the live index (issue #963).
+                if (TouchesVectorIndexedColumn(rowUpdates))
+                {
+                    (changedRows ??= []).Add(row);
+                }
             }
         }
 
@@ -1041,6 +1150,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (AutoFlush && _isDirty && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the new row images are durable now (the flush above), so a live vector index is told about them.
+        if (changedRows is not null)
+        {
+            for (int i = 0; i < changedRows.Count; i++)
+            {
+                NotifyVectorRowChanged(changedRows[i]);
+            }
         }
     }
 
@@ -1056,11 +1174,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             condition = condition[6..].Trim();
         }
 
+        List<Dictionary<string, object>>? deletedRows = null;
         lock (_tableLock)
         {
             InvalidateVirtualRowIdCache();
             if (string.IsNullOrWhiteSpace(condition))
             {
+                if (VectorQueryOptimizer is not null && VectorIndexColumns().Length > 0)
+                {
+                    deletedRows = [.. _rowCache];
+                }
+
                 _rowCache.Clear();
                 _pkIndex.Clear();
                 _pkTupleKeys.Clear();
@@ -1078,6 +1202,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     var row = _rowCache[i];
                     if (EvaluateCondition(row, condition))
                     {
+                        (deletedRows ??= []).Add(row);
                         UnindexRow(row);
                         _rowCache.RemoveAt(i);
                     }
@@ -1091,6 +1216,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (AutoFlush && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the rows are gone now, so a live vector index stops answering with them.
+        if (deletedRows is not null)
+        {
+            for (int i = 0; i < deletedRows.Count; i++)
+            {
+                NotifyVectorRowRemoved(deletedRows[i]);
+            }
         }
     }
 
@@ -1182,6 +1316,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 FlushCache();
             }
 
+            // Issue #963: the rows are gone and durable, so a live vector index stops answering with them.
+            if (toDelete.Count > 0)
+            {
+                for (int i = 0; i < toDelete.Count; i++)
+                {
+                    NotifyVectorRowRemoved(toDelete[i]);
+                }
+            }
+
             return toDelete;
         }
     }
@@ -1234,6 +1377,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         var keyStr = key?.ToString();
         bool found = false;
+        Dictionary<string, object>? updatedRow = null;
 
         lock (_tableLock)
         {
@@ -1243,6 +1387,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 var row = rows[0];
                 ApplyMatchedUpdates([(row, updates)], UpdatesTouchKeyColumn(updates));
                 found = true;
+                if (TouchesVectorIndexedColumn(updates))
+                {
+                    updatedRow = row;
+                }
             }
         }
 
@@ -1250,6 +1398,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (found && AutoFlush && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the new row image is durable, so a live vector index is told about it.
+        if (updatedRow is not null)
+        {
+            NotifyVectorRowChanged(updatedRow);
         }
 
         return found;
@@ -1270,6 +1424,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         var keyStr = key?.ToString();
         bool found = false;
+        Dictionary<string, object>? deletedRow = null;
 
         lock (_tableLock)
         {
@@ -1281,6 +1436,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 _rowCache.Remove(row);
                 _isDirty = true;
                 found = true;
+                deletedRow = row;
             }
         }
 
@@ -1288,6 +1444,12 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         if (found && AutoFlush && !_isInTransaction)
         {
             FlushCache();
+        }
+
+        // Issue #963: the row is gone and durable, so a live vector index stops answering with it.
+        if (deletedRow is not null)
+        {
+            NotifyVectorRowRemoved(deletedRow);
         }
 
         return found;
@@ -3159,6 +3321,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         // A unique definition changes what the table enforces, so the derived sets are rebuilt on the next write.
         this.InvalidateUniqueKeySets();
+        this._vectorIndexColumnCache = null; // issue #963: the set of vector-indexed columns may have changed
 
         if (definition.Kind == PersistedIndexDto.VectorKind && definition.Columns is { Count: > 0 } columns)
         {
@@ -3189,6 +3352,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             }
 
             this._indexDefinitions.Remove(removed);
+            this._vectorIndexColumnCache = null; // issue #963: the set of vector-indexed columns may have changed
         }
 
         foreach (var column in removed.Columns ?? [])

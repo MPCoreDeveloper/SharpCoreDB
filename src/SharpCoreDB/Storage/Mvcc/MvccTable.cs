@@ -220,6 +220,9 @@ internal sealed class MvccTable : ITable
         var encoded = Encode(row);
         RunWrite(transaction => transaction.Write(Name, key, encoded));
         _cachedRowCount = -1;
+
+        // Issue #963: the row is committed, so a live vector index is told about it.
+        NotifyVectorRowChanged(row);
     }
 
     /// <inheritdoc />
@@ -234,6 +237,16 @@ internal sealed class MvccTable : ITable
             }
         });
         _cachedRowCount = -1;
+
+        // Issue #963: the rows are committed, so a live vector index is told about each of them.
+        if (VectorQueryOptimizer is not null && VectorIndexColumns().Length > 0)
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                NotifyVectorRowChanged(rows[i]);
+            }
+        }
+
         return [.. Enumerable.Range(0, rows.Count).Select(static index => (long)index)];
     }
 
@@ -307,9 +320,9 @@ internal sealed class MvccTable : ITable
         ArgumentNullException.ThrowIfNull(updates);
 
         var affected = 0;
+        List<(string OldKey, Dictionary<string, object> Row)> writes = [];
         RunWrite(transaction =>
         {
-            List<(string OldKey, Dictionary<string, object> Row)> writes = [];
             foreach (var row in Decode(transaction.Scan(Name)))
             {
                 if (!rowPredicate(row))
@@ -344,7 +357,49 @@ internal sealed class MvccTable : ITable
             affected = writes.Count;
         });
         _cachedRowCount = -1;
+
+        // Issue #963: the new row images are committed, so a live vector index is told about them — the rows of a
+        // statement that moved an indexed vector, and only those.
+        if (TouchesVectorIndexedColumn(updates, computed))
+        {
+            for (int i = 0; i < writes.Count; i++)
+            {
+                NotifyVectorRowChanged(writes[i].Row);
+            }
+        }
+
         return affected;
+    }
+
+    /// <summary>
+    /// Whether a statement's SET list — the shared assignments and the per-row computed ones — moves a vector-indexed
+    /// column (issue #963).
+    /// </summary>
+    /// <param name="updates">The shared assignments.</param>
+    /// <param name="computed">The computed assignments.</param>
+    /// <returns><see langword="true"/> when at least one vector-indexed column is assigned.</returns>
+    private bool TouchesVectorIndexedColumn(
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>> computed)
+    {
+        string[] columns = VectorIndexColumns();
+        if (VectorRowChangeNotifier.Touches(columns, updates))
+        {
+            return true;
+        }
+
+        for (int i = 0; i < computed.Count; i++)
+        {
+            for (int c = 0; c < columns.Length; c++)
+            {
+                if (string.Equals(columns[c], computed[i].Key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
@@ -371,8 +426,44 @@ internal sealed class MvccTable : ITable
             }
         });
         _cachedRowCount = -1;
+
+        // Issue #963: the rows are gone and committed, so a live vector index stops answering with them.
+        foreach (var row in deleted)
+        {
+            NotifyVectorRowRemoved(row);
+        }
+
         return deleted;
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Attached by the SQL parser, which is what created the vector index: every row this table commits is reported to it,
+    /// so an optimised query answers the table as it is now (issue #963).
+    /// </remarks>
+    public IVectorQueryOptimizer? VectorQueryOptimizer { get; set; }
+
+    /// <summary>The cached vector-indexed column names, or <see langword="null"/> when they must be read again.</summary>
+    private string[]? _vectorIndexColumnCache;
+
+    /// <summary>
+    /// The columns this table declared a vector index on (issue #963) — cached, so a table without a vector index pays
+    /// one null check per write.
+    /// </summary>
+    /// <returns>The indexed column names; empty when the table declares no vector index.</returns>
+    private string[] VectorIndexColumns() =>
+        _vectorIndexColumnCache ??=
+            VectorRowChangeNotifier.VectorIndexColumns(this.RegisteredIndexDefinitions);
+
+    /// <summary>Reports a row this table just committed to the live vector index (issue #963).</summary>
+    /// <param name="row">The row as it now stands.</param>
+    private void NotifyVectorRowChanged(Dictionary<string, object> row) =>
+        VectorRowChangeNotifier.RowChanged(VectorQueryOptimizer, this, VectorIndexColumns(), row);
+
+    /// <summary>Reports a row this table just deleted to the live vector index (issue #963).</summary>
+    /// <param name="row">The deleted row as it was before the delete.</param>
+    private void NotifyVectorRowRemoved(Dictionary<string, object> row) =>
+        VectorRowChangeNotifier.RowRemoved(VectorQueryOptimizer, this, VectorIndexColumns(), row);
 
     /// <inheritdoc />
     public Dictionary<string, object>? FindByPrimaryKey(object key) => ReadKey(KeyText(key));

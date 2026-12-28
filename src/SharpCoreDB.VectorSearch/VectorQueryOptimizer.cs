@@ -374,4 +374,29 @@ public sealed class VectorQueryOptimizer(VectorIndexManager indexManager) : IVec
     /// <inheritdoc />
     public void LoadIndex(ITable table, string tableName, string columnName, string indexType, byte[] artifact) =>
         _indexManager.LoadSerialized(table, tableName, columnName, indexType, artifact);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Routed to the manager's id → row-key map (issue #962): the row's key names the index id that carries its vector, so
+    /// a row inserted after the build is appended to the graph and an updated embedding replaces the old one — and an id
+    /// the manager cannot resolve drops the live index so the next query scans (issue #963).
+    /// </remarks>
+    public void OnRowChanged(ITable table, string tableName, object? rowKey, object? vectorOrNull) =>
+        _indexManager.ApplyRowChange(table, tableName, rowKey, vectorOrNull);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The deleted row's id loses its vector, so the index stops answering with a row that is gone (issue #963).
+    /// </remarks>
+    public void OnRowRemoved(ITable table, string tableName, object? rowKey) =>
+        _indexManager.ApplyRowRemoval(table, tableName, rowKey);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The persistence rule of T027: a close after incremental writes re-serialises the <b>current</b> graph. The manager
+    /// answers from the row-key map it maintains, so a store the write path never reached (or an index that was dropped)
+    /// still discards the artifact through the build-time fingerprint.
+    /// </remarks>
+    public bool IsIndexInStep(ITable table, string tableName, string columnName) =>
+        _indexManager.IsIndexInStep(table, tableName, columnName);
 }

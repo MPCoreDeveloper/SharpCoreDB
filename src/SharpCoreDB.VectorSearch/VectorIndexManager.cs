@@ -5,6 +5,7 @@
 namespace SharpCoreDB.VectorSearch;
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using SharpCoreDB.Interfaces;
 using SharpCoreDB.VectorSearch.Artifacts;
 using SharpCoreDB.VectorSearch.Index;
@@ -35,6 +36,58 @@ public sealed class VectorIndexManager : IDisposable
     /// </summary>
     private readonly ConcurrentDictionary<string, object[]> _rowKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly VectorSearchOptions _options;
+
+    /// <summary>
+    /// The row-key map entry of a row that was removed (issue #963): the key slot stays where it is — ids are positions,
+    /// so removing it would shift every id after it — but no id refers to that row any more, so the slot is never
+    /// resolved to a row and never counted as a row the index holds.
+    /// </summary>
+    private static readonly object RemovedRowKey = new();
+
+    /// <summary>
+    /// Compares row keys the way one table's key column does, not the way the CLR's boxed values do (issue #963): a
+    /// primary key read back out of storage is a <see cref="long"/> while the same key on an inserted row is an
+    /// <see cref="int"/> or a <see cref="string"/>, and <c>object.Equals</c> calls those different rows. The key's
+    /// canonical text (<see cref="Convert.ToString(object, IFormatProvider)"/>, invariant culture) is what both sides
+    /// agree on.
+    /// </summary>
+    private sealed class RowKeyComparer : IEqualityComparer<object>
+    {
+        /// <summary>Gets the shared comparer.</summary>
+        public static RowKeyComparer Instance { get; } = new();
+
+        /// <inheritdoc />
+        public new bool Equals(object? x, object? y) =>
+            string.Equals(KeyText(x), KeyText(y), StringComparison.Ordinal);
+
+        /// <inheritdoc />
+        public int GetHashCode(object obj) => KeyText(obj).GetHashCode(StringComparison.Ordinal);
+
+        /// <summary>Renders one row key as the text both sides of a comparison agree on.</summary>
+        /// <param name="key">The key value.</param>
+        /// <returns>The canonical text, or the empty string for a missing key.</returns>
+        private static string KeyText(object? key) => key switch
+        {
+            null => string.Empty,
+            DBNull => string.Empty,
+            string text => text,
+            _ => Convert.ToString(key, CultureInfo.InvariantCulture) ?? string.Empty,
+        };
+    }
+
+    /// <summary>Serialises the row-key map mutations and the index writes that go with them (issue #963).</summary>
+    private readonly Lock _rowWriteLock = new();
+
+    /// <summary>
+    /// The indexes whose id → row-key map is no longer the order the build read the rows in (issue #963): a write appended
+    /// an id, reused one or marked one removed.
+    /// </summary>
+    /// <remarks>
+    /// While the ids are still the build order, the map is what a restore reads out of the table anyway, so the payload
+    /// stays the bare graph the engine codecs produce (issue #961). Once a write has moved the id space, the map has to
+    /// travel with the graph — otherwise a restored index would resolve the wrong rows, or none.
+    /// </remarks>
+    private readonly ConcurrentDictionary<string, byte> _driftedRowKeys = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The database this manager's indexes belong to, or <see langword="null"/> for the process-wide manager.
@@ -251,6 +304,8 @@ public sealed class VectorIndexManager : IDisposable
     /// <param name="rows">The rows in build order, hidden storage columns included.</param>
     private void RememberRowKeys(string key, ITable table, List<Dictionary<string, object>> rows)
     {
+        // A map read back in build order is the order the graph's ids carry, so nothing has drifted (issue #963).
+        _driftedRowKeys.TryRemove(key, out _);
         if (BuildRowKeys(table, rows) is { } rowKeys)
         {
             _rowKeys[key] = rowKeys;
@@ -305,13 +360,153 @@ public sealed class VectorIndexManager : IDisposable
         rowKey = string.Empty;
         if (!_rowKeys.TryGetValue(MakeKey(tableName, columnName), out var keys) ||
             id < 0 ||
-            id >= keys.LongLength)
+            id >= keys.LongLength ||
+            ReferenceEquals(keys[id], RemovedRowKey))
         {
             return false;
         }
 
         rowKey = keys[id];
         return true;
+    }
+
+    /// <summary>
+    /// Applies a row change to the live index (or indexes) of a table (issue #963): the row's key is translated to the
+    /// index id the id → row-key map recorded for it — a key the map does not know is a new row and takes the next id —
+    /// and the vector is written there.
+    /// </summary>
+    /// <param name="table">The table the row belongs to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="rowKey">The row's key, or <see langword="null"/> when the table names no row by key.</param>
+    /// <param name="vectorOrNull">The row's value for one vector-indexed column, or <see langword="null"/> for none.</param>
+    /// <remarks>
+    /// Best-effort by design (constitution I): this never throws into the write path. Anything it cannot apply — a table
+    /// it cannot name the row by, an index with no id → row-key map, an id space the map cannot address, an engine that
+    /// refuses the vector — <b>drops</b> the live index, so the next query scans instead of answering from a graph that
+    /// has fallen behind the table.
+    /// </remarks>
+    internal void ApplyRowChange(ITable table, string tableName, object? rowKey, object? vectorOrNull)
+    {
+        if (table is null || string.IsNullOrWhiteSpace(tableName))
+        {
+            return;
+        }
+
+        var indexes = IndexesOfTable(tableName);
+        if (indexes.Count > 1)
+        {
+            // The hook carries one vector and no column name, so a table with several vector indexes cannot say which
+            // graph the value belongs to. Writing it into the wrong one would answer with another column's neighbours —
+            // so every index of that table goes and the queries scan instead.
+            foreach (var (key, _) in indexes)
+            {
+                DropByKey(key);
+            }
+
+            return;
+        }
+
+        foreach (var (key, index) in indexes)
+        {
+            try
+            {
+                ApplyRowChangeToIndex(key, index, rowKey, vectorOrNull);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // The engine refused the vector (a non-finite value, an unexpected id space): the graph can no longer be
+                // trusted to answer for this table, so it goes. The write itself already succeeded and stays succeeded.
+                DropByKey(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies a deleted row to the live index (or indexes) of a table (issue #963): the id the row-key map recorded for
+    /// that key loses its vector, so a query stops returning a row that is gone.
+    /// </summary>
+    /// <param name="table">The table the row belonged to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="rowKey">The key of the deleted row, or <see langword="null"/> when the table names no row by key.</param>
+    /// <remarks>
+    /// Same best-effort posture as <see cref="ApplyRowChange"/>: an index that cannot apply the removal is dropped rather
+    /// than left holding a row nobody can find.
+    /// </remarks>
+    internal void ApplyRowRemoval(ITable table, string tableName, object? rowKey)
+    {
+        if (table is null || string.IsNullOrWhiteSpace(tableName))
+        {
+            return;
+        }
+
+        foreach (var (key, index) in IndexesOfTable(tableName))
+        {
+            try
+            {
+                ApplyRowRemovalToIndex(key, index, rowKey);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                DropByKey(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reports whether the live index for a table and column still describes exactly the rows the table holds now, so a
+    /// close can persist a graph the write path kept up to date (issue #963, T027).
+    /// </summary>
+    /// <param name="table">The table the index belongs to.</param>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="columnName">The vector column.</param>
+    /// <returns><see langword="true"/> when the index is live and its row-key map covers exactly the table's keys.</returns>
+    /// <remarks>
+    /// The check is the one thing a graph can be held to without re-reading every vector: the set of keys the index knows
+    /// must be the set of keys the table has. A write that never reached the index (a table no optimizer drives, a path
+    /// the hook does not cover) changes that set and the artifact is discarded on close, exactly as it is when the
+    /// recorded fingerprint no longer matches.
+    /// </remarks>
+    internal bool IsIndexInStep(ITable table, string tableName, string columnName)
+    {
+        if (table is null || string.IsNullOrWhiteSpace(tableName) || string.IsNullOrWhiteSpace(columnName))
+        {
+            return false;
+        }
+
+        var key = MakeKey(tableName, columnName);
+        if (!_indexes.ContainsKey(key) || !_rowKeys.TryGetValue(key, out var keys))
+        {
+            return false;
+        }
+
+        int keyIndex = table.PrimaryKeyIndex;
+        if (keyIndex < 0 || keyIndex >= table.Columns.Count)
+        {
+            return false;
+        }
+
+        string keyColumn = table.Columns[keyIndex];
+        var held = new HashSet<object>(RowKeyComparer.Instance);
+        foreach (var entry in keys)
+        {
+            if (!ReferenceEquals(entry, RemovedRowKey) && entry is not null)
+            {
+                held.Add(entry);
+            }
+        }
+
+        int seen = 0;
+        foreach (var row in table.SelectIncludingRowId(null, null, true, false))
+        {
+            if (!row.TryGetValue(keyColumn, out var value) || value is null or DBNull || !held.Contains(value))
+            {
+                return false;
+            }
+
+            seen++;
+        }
+
+        return seen == held.Count;
     }
 
     /// <summary>
@@ -342,16 +537,239 @@ public sealed class VectorIndexManager : IDisposable
             return true;
         }
 
-        var wanted = new HashSet<object>(rowKeys);
+        var wanted = new HashSet<object>(rowKeys, RowKeyComparer.Instance);
         for (int id = 0; id < keys.LongLength; id++)
         {
-            if (wanted.Contains(keys[id]))
+            if (!ReferenceEquals(keys[id], RemovedRowKey) && wanted.Contains(keys[id]))
             {
                 ids.Add(id);
             }
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Translates one row change into the index write: find the row's id, give a new row the next id, then store or drop
+    /// the vector at that id (issue #963).
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The live index.</param>
+    /// <param name="rowKey">The row's key.</param>
+    /// <param name="vectorOrNull">The row's vector for the indexed column, or <see langword="null"/>.</param>
+    /// <exception cref="ArgumentException">The engine refused the vector.</exception>
+    private void ApplyRowChangeToIndex(string key, IVectorIndex index, object? rowKey, object? vectorOrNull)
+    {
+        if (rowKey is null or DBNull)
+        {
+            // A row with no key cannot be named by the map, so the change cannot be applied: drop rather than guess.
+            DropByKey(key);
+            return;
+        }
+
+        if (!_rowKeys.TryGetValue(key, out var keys))
+        {
+            // No id → row-key map (a table without a key, or an index this manager never built): the ids the index holds
+            // cannot be tied to rows, so there is no id space to write into.
+            DropByKey(key);
+            return;
+        }
+
+        bool hasVector = vectorOrNull is not null and not DBNull;
+        float[]? vector = null;
+        if (hasVector)
+        {
+            vector = CoerceToFloatArray(vectorOrNull!);
+            if (vector.Length != index.Dimensions)
+            {
+                // The build skips a row whose vector does not fit the index (VectorIndexManager.Populate), so the write
+                // path skips it too: the index then holds exactly the rows the build would have held.
+                return;
+            }
+        }
+
+        lock (_rowWriteLock)
+        {
+            long id = FindId(keys, rowKey);
+            if (id < 0)
+            {
+                // A key the map does not know is a row the index never saw: it takes the next id, which is the slot the
+                // appended key lands in.
+                id = keys.LongLength;
+                keys = AppendKey(key, keys, rowKey);
+                if (!hasVector)
+                {
+                    // Nothing for the index to hold, but the map records the row so the key set keeps matching the
+                    // table's and the artifact stays persistable.
+                    return;
+                }
+            }
+            else if (!hasVector)
+            {
+                // The row's vector is gone (a NULL embedding, or a column the update cleared): the index must stop
+                // returning the row for a vector it no longer has.
+                index.Remove(id);
+                return;
+            }
+            else if (ReferenceEquals(keys[id], RemovedRowKey))
+            {
+                // The key came back (an INSERT of a key that was deleted): the id is reused, so the map says so again.
+                keys = MarkLive(key, keys, id, rowKey);
+            }
+
+            if (id < 0 || id >= keys.LongLength)
+            {
+                DropByKey(key);
+                return;
+            }
+
+            ReplaceVector(index, id, vector!);
+        }
+    }
+
+    /// <summary>
+    /// Translates one deleted row into the index removal: the id its key was mapped to loses its vector, and the map
+    /// marks the row gone without shifting the ids after it (issue #963).
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="index">The live index.</param>
+    /// <param name="rowKey">The key of the deleted row.</param>
+    private void ApplyRowRemovalToIndex(string key, IVectorIndex index, object? rowKey)
+    {
+        if (rowKey is null or DBNull)
+        {
+            DropByKey(key);
+            return;
+        }
+
+        if (!_rowKeys.TryGetValue(key, out var keys))
+        {
+            DropByKey(key);
+            return;
+        }
+
+        lock (_rowWriteLock)
+        {
+            long id = FindId(keys, rowKey);
+            if (id < 0)
+            {
+                // The map never knew this key, so no id of the index refers to the row: there is nothing to remove.
+                return;
+            }
+
+            index.Remove(id);
+            var updated = (object[])keys.Clone();
+            updated[id] = RemovedRowKey;
+            _rowKeys[key] = updated;
+            _driftedRowKeys[key] = 0;
+        }
+    }
+
+    /// <summary>
+    /// Writes a vector at an index id, replacing whatever the id held — the engine-agnostic form the write path needs
+    /// (issue #963).
+    /// </summary>
+    /// <param name="index">The live index.</param>
+    /// <param name="id">The index id.</param>
+    /// <param name="vector">The vector.</param>
+    /// <exception cref="ArgumentException">The engine refused the vector.</exception>
+    /// <remarks>
+    /// HNSW refuses a second <c>Add</c> for an id it already holds (it would be two nodes under one id), so the old node
+    /// goes first there; the exact scan and the Vamana graph overwrite the slot in place, and neither is made to pay for
+    /// a tombstone it does not need.
+    /// </remarks>
+    private static void ReplaceVector(IVectorIndex index, long id, float[] vector)
+    {
+        if (index is HnswIndex)
+        {
+            index.Remove(id);
+        }
+
+        index.Add(id, vector);
+    }
+
+    /// <summary>Finds the id the row-key map recorded for a key, or -1 when the map does not know it.</summary>
+    /// <param name="keys">The id → row-key map of one index.</param>
+    /// <param name="rowKey">The row key to look for.</param>
+    /// <returns>The id of the row, or -1.</returns>
+    private static long FindId(object[] keys, object rowKey)
+    {
+        for (int id = 0; id < keys.LongLength; id++)
+        {
+            if (!ReferenceEquals(keys[id], RemovedRowKey) && RowKeyComparer.Instance.Equals(keys[id], rowKey))
+            {
+                return id;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Appends a row key to the map and returns the new array: a row's id is its slot in it, so the map grows by one id
+    /// per new row (issue #963).
+    /// </summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="keys">The current map.</param>
+    /// <param name="rowKey">The new row's key.</param>
+    /// <returns>The map with the key appended.</returns>
+    private object[] AppendKey(string key, object[] keys, object rowKey)
+    {
+        var updated = new object[keys.LongLength + 1];
+        Array.Copy(keys, updated, keys.LongLength);
+        updated[keys.LongLength] = rowKey;
+        _rowKeys[key] = updated;
+        _driftedRowKeys[key] = 0;
+        return updated;
+    }
+
+    /// <summary>Marks an id of the map live again for a key that was deleted and has come back, and returns the new array.</summary>
+    /// <param name="key">The registry key of the index.</param>
+    /// <param name="keys">The current map.</param>
+    /// <param name="id">The id that is live again.</param>
+    /// <param name="rowKey">The row's key.</param>
+    /// <returns>The updated map.</returns>
+    private object[] MarkLive(string key, object[] keys, long id, object rowKey)
+    {
+        var updated = (object[])keys.Clone();
+        updated[id] = rowKey;
+        _rowKeys[key] = updated;
+        _driftedRowKeys[key] = 0;
+        return updated;
+    }
+
+    /// <summary>
+    /// The live indexes that belong to one table, with their registry keys (issue #963) — the set a row change is applied
+    /// to.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The registry key and index of every live index of that table.</returns>
+    private List<(string Key, IVectorIndex Index)> IndexesOfTable(string tableName)
+    {
+        var result = new List<(string, IVectorIndex)>();
+        string prefix = (_scope is null ? string.Empty : _scope + "|") + tableName + ":";
+        foreach (var (key, index) in _indexes)
+        {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add((key, index));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Drops one index by its registry key — the "this graph can no longer be trusted" answer (issue #963).</summary>
+    /// <param name="key">The registry key of the index.</param>
+    private void DropByKey(string key)
+    {
+        _manifests.TryRemove(key, out _);
+        _rowKeys.TryRemove(key, out _);
+        _driftedRowKeys.TryRemove(key, out _);
+        if (_indexes.TryRemove(key, out var index))
+        {
+            index.Dispose();
+        }
     }
 
     /// <summary>
@@ -447,6 +865,7 @@ public sealed class VectorIndexManager : IDisposable
     {
         var key = MakeKey(tableName, columnName);
         _manifests.TryRemove(key, out _);
+        _driftedRowKeys.TryRemove(key, out _);
         _rowKeys.TryRemove(key, out _);
         if (_indexes.TryRemove(key, out var index))
         {
@@ -468,6 +887,7 @@ public sealed class VectorIndexManager : IDisposable
         _indexes.Clear();
         _manifests.Clear();
         _rowKeys.Clear();
+        _driftedRowKeys.Clear();
     }
 
     /// <summary>
@@ -619,12 +1039,56 @@ public sealed class VectorIndexManager : IDisposable
             return null;
         }
 
-        return index switch
+        byte[]? graph = index switch
         {
             HnswIndex hnsw => HnswPersistence.Serialize(hnsw),
             DiskAnnIndex diskAnn => diskAnn.ToGraphBytes(),
             _ => null,
         };
+
+        if (graph is null)
+        {
+            return null;
+        }
+
+        // Issue #963: once a write has moved the id space, the id → row-key map travels with the graph — the write path
+        // hands out ids in the order the rows arrive, so a restore can no longer assume "id = position in the table".
+        return _driftedRowKeys.ContainsKey(key) && _rowKeys.TryGetValue(key, out var keys)
+            ? VectorIndexPayload.Encode(graph, MapForPersistence(keys))
+            : graph;
+    }
+
+    /// <summary>
+    /// The row-key map as the payload stores it (issue #963): a slot that was removed is written as <see langword="null"/>,
+    /// so the restored index keeps the hole in the id space instead of resolving that id to a row.
+    /// </summary>
+    /// <param name="keys">The live id → row-key map.</param>
+    /// <returns>The map to serialise.</returns>
+    private static object[] MapForPersistence(object[] keys)
+    {
+        var payload = new object[keys.LongLength];
+        for (int id = 0; id < keys.LongLength; id++)
+        {
+            payload[id] = ReferenceEquals(keys[id], RemovedRowKey) ? null! : keys[id];
+        }
+
+        return payload;
+    }
+
+    /// <summary>
+    /// The row-key map a restored payload carried, with every slot the payload marked removed put back as the sentinel
+    /// (issue #963).
+    /// </summary>
+    /// <param name="keys">The map the payload carried.</param>
+    /// <returns>The map as the manager holds it.</returns>
+    private static object[] MapFromPersistence(object[] keys)
+    {
+        for (int id = 0; id < keys.LongLength; id++)
+        {
+            keys[id] = keys[id] ?? RemovedRowKey;
+        }
+
+        return keys;
     }
 
     /// <summary>
@@ -664,14 +1128,31 @@ public sealed class VectorIndexManager : IDisposable
                     existing.Dispose();
                 }
 
-                IVectorIndex restored = isDiskAnn
-                    ? DiskAnnIndex.FromGraphBytes(artifact)
-                    : HnswPersistence.Deserialize(artifact);
+                // Issue #963: the payload may carry the id → row-key map beside the graph; an older one is the graph alone.
+                byte[] payload = VectorIndexPayload.Decode(artifact, out var restoredKeys);
 
-                // The ids in the artifact name the rows the build read, in that order — and the engine checked the
-                // fingerprint against the table before calling here, so those are the rows it holds now. Read their
-                // keys again, or the restored index could not resolve a hit to its row (#962).
-                RememberRowKeys(key, table, table.SelectIncludingRowId(null, null, true, false));
+                IVectorIndex restored = isDiskAnn
+                    ? DiskAnnIndex.FromGraphBytes(payload)
+                    : HnswPersistence.Deserialize(payload);
+
+                if (restoredKeys is not null)
+                {
+                    // Issue #963: the payload carried the id → row-key map the write path maintained, so the restored
+                    // graph resolves every id to the row it actually describes — ids assigned after the build included.
+                    _rowKeys[key] = MapFromPersistence(restoredKeys);
+
+                    // Keep the map in the payload: it may already differ from the table's row order, and reading the keys
+                    // back out of the table would then resolve the wrong rows.
+                    _driftedRowKeys[key] = 0;
+                }
+                else
+                {
+                    // An artifact without a map: its ids name the rows the build read, in that order — and the engine
+                    // checked the fingerprint against the table before calling here, so those are the rows it holds now.
+                    // Read their keys again, or the restored index could not resolve a hit to its row (#962).
+                    RememberRowKeys(key, table, table.SelectIncludingRowId(null, null, true, false));
+                }
+
                 _indexes[key] = restored;
                 return true;
             }

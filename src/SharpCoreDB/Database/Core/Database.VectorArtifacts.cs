@@ -115,9 +115,12 @@ public partial class Database
 
                 // Only a graph built from exactly these vectors may be persisted. Unknown provenance (no build seen by this
                 // handle) or a vector column that changed since the build leaves no artifact at all, so the next open
-                // rebuilds instead of trusting a graph that has fallen behind.
-                if (!_vectorIndexFingerprints.TryGetValue(fileName, out var builtFrom) ||
-                    !builtFrom.AsSpan().SequenceEqual(current))
+                // rebuilds instead of trusting a graph that has fallen behind. Issue #963 (T027): a graph the write path
+                // kept in step is current by construction, so it is persisted with the rows it now describes.
+                bool keptInStep = optimizer.IsIndexInStep(table, tableName, columnName);
+                if (!keptInStep &&
+                    (!_vectorIndexFingerprints.TryGetValue(fileName, out var builtFrom) ||
+                     !builtFrom.AsSpan().SequenceEqual(current)))
                 {
                     _vectorIndexFingerprints.Remove(fileName);
                     this.storage.WriteBytes(path, []);
@@ -126,6 +129,13 @@ public partial class Database
 
                 if (optimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
                 {
+                    // Issue #963: nothing live to persist any more (an index a write dropped, or one with no stored form):
+                    // an artifact this handle wrote earlier must not be restored by the next open.
+                    if (_vectorIndexFingerprints.Remove(fileName))
+                    {
+                        this.storage.WriteBytes(path, []);
+                    }
+
                     continue;
                 }
 

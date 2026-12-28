@@ -450,6 +450,15 @@ public partial class Table
             engine.CommitAsync().GetAwaiter().GetResult();
         }
 
+        // Issue #963: the new row images are durable now (the commit above), so a live vector index is told about them.
+        if (TouchesVectorIndexedColumn(updateColumnName))
+        {
+            foreach (var (_, _, _, row) in serializedData)
+            {
+                NotifyVectorRowChanged(row);
+            }
+        }
+
         return updatedCount;
     }
 
@@ -590,6 +599,15 @@ public partial class Table
                 }
 
                 Interlocked.Add(ref _updatedRowCount, totalUpdated);
+            }
+
+            // Issue #963: the chunk's rows are durable, so a live vector index is told about each of them.
+            if (TouchesVectorIndexedColumn(updateColumnName))
+            {
+                foreach (var (_, _, _, row) in serializedData)
+                {
+                    NotifyVectorRowChanged(row);
+                }
             }
         }
 
@@ -861,6 +879,17 @@ public partial class Table
             Interlocked.Add(ref _updatedRowCount, updatedCount);
         }
 
+        // Issue #963: whether this batch moved an indexed vector — only those rows are reported to the live index.
+        bool touchesVectorColumn = false;
+        foreach (var (_, columnUpdates) in updateList)
+        {
+            if (TouchesVectorIndexedColumn(columnUpdates))
+            {
+                touchesVectorColumn = true;
+                break;
+            }
+        }
+
         // Auto-compact if threshold reached
         if (StorageMode == SharpCoreDB.Storage.Hybrid.StorageMode.Columnar)
         {
@@ -870,6 +899,15 @@ public partial class Table
         if (needsTransaction)
         {
             engine.CommitAsync().GetAwaiter().GetResult();
+        }
+
+        // Issue #963: the new row images are durable now (the commit above), so a live vector index is told about them.
+        if (touchesVectorColumn)
+        {
+            foreach (var (_, _, _, row) in serializedData)
+            {
+                NotifyVectorRowChanged(row);
+            }
         }
 
         return updatedCount;
@@ -1013,6 +1051,26 @@ public partial class Table
                 }
 
                 Interlocked.Add(ref _updatedRowCount, totalUpdated);
+            }
+
+            // Issue #963: the chunk's rows are durable, so a live vector index is told about them — the rows of a chunk
+            // that moved an indexed vector, and only those.
+            bool touchesVectorColumn = false;
+            foreach (var (_, columnUpdates) in chunkUpdates)
+            {
+                if (TouchesVectorIndexedColumn(columnUpdates))
+                {
+                    touchesVectorColumn = true;
+                    break;
+                }
+            }
+
+            if (touchesVectorColumn)
+            {
+                foreach (var (_, _, _, row) in serializedData)
+                {
+                    NotifyVectorRowChanged(row);
+                }
             }
         }
 

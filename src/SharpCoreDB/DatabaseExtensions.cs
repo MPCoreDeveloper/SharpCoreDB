@@ -463,8 +463,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 var rows = table.Select();
 
                 // Only a graph built from exactly these vectors may be persisted; see Database.VectorArtifacts for the reason.
-                if (!_vectorIndexFingerprints.TryGetValue(blockName, out var builtFrom) ||
-                    !builtFrom.AsSpan().SequenceEqual(VectorIndexArtifact.ComputeFingerprint(rows, columnName)))
+                // Issue #963 (T027): a graph the write path kept in step is current by construction, so it is persisted
+                // with the rows it now describes.
+                bool keptInStep = _vectorOptimizer.IsIndexInStep(table, tableName, columnName);
+                if (!keptInStep &&
+                    (!_vectorIndexFingerprints.TryGetValue(blockName, out var builtFrom) ||
+                     !builtFrom.AsSpan().SequenceEqual(VectorIndexArtifact.ComputeFingerprint(rows, columnName))))
                 {
                     _vectorIndexFingerprints.Remove(blockName);
                     _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
@@ -473,6 +477,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
                 if (_vectorOptimizer.TrySerializeIndex(tableName, columnName) is not { } payload)
                 {
+                    // Issue #963: nothing live to persist any more (an index a write dropped, or one with no stored form):
+                    // an artifact this handle wrote earlier must not be restored by the next open.
+                    if (_vectorIndexFingerprints.Remove(blockName))
+                    {
+                        _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+                    }
+
                     continue;
                 }
 

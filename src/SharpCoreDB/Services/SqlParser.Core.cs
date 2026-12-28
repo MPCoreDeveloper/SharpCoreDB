@@ -209,7 +209,24 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     /// <see cref="Interfaces.IDatabase.SetVectorQueryOptimizer"/> when the database owns the parser.
     /// </remarks>
     public void SetVectorQueryOptimizer(IVectorQueryOptimizer? optimizer)
-        => this.VectorQueryOptimizer = optimizer;
+    {
+        this.VectorQueryOptimizer = optimizer;
+
+        // Issue #963: every table this parser already drives starts reporting its writes to the optimizer, so a live
+        // vector index keeps up with INSERT/UPDATE/DELETE without a reopen. Tables created later are attached in
+        // ExecuteCreateTable; a table the parser never touched has none and its index artifact is discarded on close.
+        foreach (var table in this.tables.Values)
+        {
+            table.VectorQueryOptimizer = optimizer;
+        }
+    }
+
+    /// <summary>
+    /// Attaches this parser's vector optimizer to a table it drives (issue #963), so the table's write paths report row
+    /// changes to the live vector index.
+    /// </summary>
+    /// <param name="table">The table the parser created or adopted.</param>
+    private void AttachVectorOptimizer(ITable table) => table.VectorQueryOptimizer = this.VectorQueryOptimizer;
 
     /// <summary>
     /// Called after <c>CREATE VECTOR INDEX</c> built an index, so the owner can remember which rows that build consumed.

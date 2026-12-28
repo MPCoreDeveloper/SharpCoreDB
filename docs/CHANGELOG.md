@@ -9,6 +9,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Writes keep the live vector index in step — or drop it (issue #963, spec 016 G5/US4, epic #968).** An `INSERT`,
+  `UPDATE` or `DELETE` of an embedding never told the index anything: `index.Add` was called from one place in
+  production (the bulk build), `SharpCoreDB` held no reference to `IVectorIndex` at all, and a row inserted after
+  `CREATE VECTOR INDEX` could not be returned by `ORDER BY vec_distance_* LIMIT k` until the database was reopened.
+  `IVectorQueryOptimizer` gains two **default interface members**, `OnRowChanged(table, tableName, rowKey, vectorOrNull)`
+  and `OnRowRemoved(table, tableName, rowKey)`, plus `IsIndexInStep(table, tableName, columnName)` for the persistence
+  rule — the core assembly still names no `SharpCoreDB.VectorSearch` type, and a custom optimizer keeps compiling.
+  Every write path reports the row it just made durable (after the commit / flush, best-effort by design: a failure
+  never fails the write): `Table.Insert` / `InsertBatch` (both the dictionary and the SQL array shape) /
+  `UpdateAffectedCount` / `UpdateByPrimaryKey` / `UpdateMultiple` / `UpdateBatch*` / `Delete*` /
+  `DeleteByPrimaryKey` / `DeleteMultiple*`, the `SingleFileTable` counterparts, and `MvccTable` for the multi-writer
+  store. Only a table that declares a vector index pays anything: the indexed columns come from the table's own
+  definitions (cached), and an UPDATE that leaves every indexed vector alone notifies nobody. `ITable.VectorQueryOptimizer`
+  (default member, `null` when nobody drives the table) is what carries the optimizer to the table, attached by the SQL
+  parser to every table it creates or adopts — so SQL writes reach the index, while a raw `ITable.Insert` on a handle
+  that never ran SQL notifies nobody and its artifact is still discarded on close. `VectorIndexManager` translates the row
+  key to the index id through the E3 id → row-key map (compared as canonical text, because a key read back from storage
+  is a `long` while the same key on an inserted row is an `int`), appends the next id for a row the map never saw, reuses
+  an id for a key that is deleted and inserted again, and marks a removed slot instead of shifting the ids after it; an
+  HNSW index is given `Remove` + `Add` (it refuses a second `Add` under one id) while the exact scan and the Vamana graph
+  overwrite in place. On **anything it cannot apply** — a row with no key, an index with no row-key map (a keyless table),
+  an id outside the map, an engine that refuses the vector (a non-finite value), a table with two vector indexes where the
+  one vector could belong to either — it **drops the live index** and the next query scans: a graph that has fallen
+  behind answers a question nobody asked, which is worse than the scan it replaces. The DiskANN incremental path the fix
+  leans on (a new node linked into the built graph, a delete tombstoned and compacted past a threshold) needed no change —
+  `GraphBuildCount` stays put over 50 inserts and 40 deletes, recall stays above the gate. **Persistence (T027):** a
+  close after incremental writes serialises the *current* graph — the payload carries the id → row-key map once a write
+  has moved the id space (the sealed graph payload of #961 is unchanged while the ids are still the build order), and
+  `PersistVectorArtifacts` accepts the graph when `IsIndexInStep` says the index holds exactly the table's keys; a write
+  the index never heard about changes that key set and the artifact is discarded exactly as before, so the stale-vector
+  discard rule of #961 keeps guarding the other side. Pinned by
+  `tests/SharpCoreDB.VectorSearch.Tests/VectorIndexConsistencyTests.cs` (insert / update / delete / delete-then-insert of
+  an embedding × FLAT / HNSW / DISKANN × directory / single-file, each compared with the scan of the same statement and
+  counted by a recording optimizer so the *index* is what answered),
+  `VectorIndexManagerWriteTests.cs` (the id translation, the drop on no map / a refused vector / two indexes, the
+  dimension-mismatch skip, `IsIndexInStep`) and `VectorIndexWritePersistenceTests.cs` (a close after incremental writes
+  restores the current graph on both layouts); `DiskAnnIncrementalTests` gains the recall gate after a delete storm.
+  Suites: `SharpCoreDB.VectorSearch.Tests` **487/487** (450 before); `SharpCoreDB.Tests` canaries + write-path classes
+  (`ReopenRoundTripMatrixTests`, `SingleFileDirectoryParityTests`, `FixedWidthBulkUpdateTests`,
+  `FixedWidthBulkDeleteTests`, `FixedWidthPatchTests`, `DiskAnnIndexPersistenceTests` with its stale-vector discard case,
+  `VectorIndexPersistenceTests`, `VectorArtifactPersistenceTests`, `DeleteInsertSameKeyTests`, `PrimaryKeyUpdateTests`,
+  `InPlaceUpdateTests`, `BatchUpdateRelocationTests`, `DeleteIndexCleanupTests`, `InsertRowIdAndDefaultsTests`,
+  `DeleteWithoutWhereTests`, `MultiRowInsertBatchingTests`) **133/133**.
+  Not done here: a rolled-back storage transaction after a notification can leave the index ahead of the table until a
+  reopen, an `UPDATE` that moves the primary key degrades that index to the scan (`IsIndexInStep` reports false and the
+  artifact is dropped), and the incremental vector path is not wired into `Database.Commit`/`Rollback`.
 - **A filtered vector query uses the graph when its predicate is a key set (issue #965, spec 016 E5, epic #968).**
   `WHERE collection_id = ? ORDER BY vec_distance_*(embedding, …) LIMIT 10` — the per-collection / per-version /
   per-tenant shape Munarium.NET's retrieval asks for — used to scan, because `TryExecuteVectorOptimized` refused *any*

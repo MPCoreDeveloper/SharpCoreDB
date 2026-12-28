@@ -63,6 +63,37 @@ public class DiskAnnIncrementalTests
     }
 
     [Fact]
+    public void Remove_ManyRows_KeepsRecallAboveTheGate()
+    {
+        // Issue #963, T026: the write path deletes rows one tombstone at a time, so recall has to survive a delete storm
+        // that stays below the rebuild threshold — a graph that answers the remaining rows less and less well would be a
+        // worse index than the scan it replaces.
+        using var exact = new FlatIndex(Dimensions);
+        using DiskAnnIndex index = new(DiskAnnConfig.Default(Dimensions));
+        for (int i = 1; i <= 200; i++)
+        {
+            float[] vector = Vector(i);
+            exact.Add(i, vector);
+            index.Add(i, vector);
+        }
+
+        index.Search(Vector(1), 1); // build the graph
+        long builds = index.GraphBuildCount;
+
+        for (int i = 1; i <= 40; i++)
+        {
+            exact.Remove(i);
+            Assert.True(index.Remove(i));
+        }
+
+        Assert.Equal(builds, index.GraphBuildCount);
+        Assert.Equal(160, index.Count);
+
+        double recall = index.MeasureRecallAgainstExact(exact, k: 10, numQueries: 50);
+        Assert.True(recall >= 0.85, $"deletes must not collapse recall (got {recall:F3})");
+    }
+
+    [Fact]
     public void Remove_TombstonesTheId_WithoutRebuildingForAFewDeletes()
     {
         using DiskAnnIndex index = Build(200);
