@@ -16,7 +16,6 @@
 
     <!-- Assembly info -->
     <AssemblyName>SharpCoreDB.Aspire.Hosting</AssemblyName>
-    <Version>2.3.21</Version>
     <Description>.NET Aspire hosting integration for the SharpCoreDB network server</Description>
 
     <!-- NuGet Package Properties -->
