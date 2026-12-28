@@ -307,10 +307,11 @@ internal static class TsqlJsonFunctions
             return jsonDecimal == sqlDecimal;
         }
 
-        // Outside decimal's range (a 30-digit integer, an exponent): fall back to a double comparison.
+        // Outside decimal's range (a 30-digit integer, an exponent): fall back to a double comparison. A relative
+        // tolerance rather than an exact double equality (Sonar S1244) — 1e-12 is far below the text's precision.
         return double.TryParse(jsonLexeme, NumberStyles.Float, CultureInfo.InvariantCulture, out var jsonDouble) &&
             double.TryParse(sqlText, NumberStyles.Float, CultureInfo.InvariantCulture, out var sqlDouble) &&
-            jsonDouble == sqlDouble;
+            Math.Abs(jsonDouble - sqlDouble) <= 1e-12 * Math.Max(1d, Math.Max(Math.Abs(jsonDouble), Math.Abs(sqlDouble)));
     }
 
     /// <summary>
