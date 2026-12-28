@@ -1,4 +1,4 @@
-// <copyright file="TsqlIndexCatalogTests.cs" company="MPCoreDeveloper">
+﻿// <copyright file="TsqlIndexCatalogTests.cs" company="MPCoreDeveloper">
 // Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 // </copyright>
@@ -14,7 +14,7 @@ using Xunit;
 /// <c>sys.indexes</c> in SQL Server's shape (issue #937): the primary key's index has a row (<c>index_id</c> 1,
 /// <c>type_desc</c> <c>CLUSTERED</c>, <c>is_primary_key</c> 1), declared indexes follow from <c>index_id</c> 2 with
 /// <c>NONCLUSTERED</c>, a table without a primary key gets the <c>HEAP</c> row, and <c>OBJECT_NAME</c> /
-/// <c>COL_NAME</c> turn a <c>sys.*</c> id back into the name — the join a T-SQL client needs. Every case runs on
+/// <c>COL_NAME</c> turn a <c>sys.*</c> id back into the name â€” the join a T-SQL client needs. Every case runs on
 /// directory and single-file storage.
 /// </summary>
 public sealed class TsqlIndexCatalogTests
@@ -41,7 +41,7 @@ public sealed class TsqlIndexCatalogTests
 
             Assert.Equal(
             [
-                "id|1|1|CLUSTERED|1|1|0",
+                "t_pkey|1|1|CLUSTERED|1|1|0",
                 "ix_t_code|2|2|NONCLUSTERED|1|0|0",
                 "ix_t_name|3|2|NONCLUSTERED|0|0|0",
             ], rows);
@@ -204,7 +204,7 @@ public sealed class TsqlIndexCatalogTests
 
             Assert.Equal(
             [
-                "id|clustered, unique, primary key located on PRIMARY|id",
+                "t_pkey|clustered, unique, primary key located on PRIMARY|id",
                 "ix_t_code|nonclustered, unique located on PRIMARY|code",
                 "ix_t_name|nonclustered located on PRIMARY|name",
             ],
@@ -245,7 +245,7 @@ public sealed class TsqlIndexCatalogTests
         try
         {
             Assert.Equal(
-                ["id|1|CLUSTERED|1", "ix_t_name|2|NONCLUSTERED|0"],
+                ["t_pkey|1|CLUSTERED|1", "ix_t_name|2|NONCLUSTERED|0"],
                 reopened.ExecuteQuery(
                     "SELECT name, index_id, type_desc, is_primary_key FROM sys.indexes " +
                     "WHERE object_id = OBJECT_ID('t') ORDER BY index_id")

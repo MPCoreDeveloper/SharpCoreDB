@@ -90,7 +90,8 @@ public interface IDatabase : IAsyncDisposable
     /// <c>UPDATE &lt;t&gt; SET &lt;col&gt; = @setParam WHERE &lt;key&gt; = @whereParam</c> or
     /// <c>DELETE FROM &lt;t&gt; WHERE &lt;key&gt; = @whereParam</c>; parameter keys include the leading
     /// <c>@</c>. This is the prepared path the raw-SQL batch cannot take (measured by the
-    /// <c>--pk-prepared</c> benchmark arm).
+    /// <c>--pk-prepared</c> benchmark arm). Supported on both storage layouts (issue #1061: single-file storage
+    /// answers it through the parameterised statement path, one transaction per batch).
     /// </summary>
     /// <param name="sqlTemplate">The parameterised canonical UPDATE or DELETE template.</param>
     /// <param name="parameterSets">One parameter dictionary (keyed by <c>@name</c>) per row.</param>
@@ -206,7 +207,9 @@ public interface IDatabase : IAsyncDisposable
     /// is a struct — foreach on it is allocation-free. Avoids per-row Dictionary allocations and value boxing.
     /// Supports the simple "SELECT [*|col] FROM t [WHERE col = @param|'literal'] [LIMIT n]" shape;
     /// more complex queries throw <see cref="NotSupportedException"/>.
-    /// Default implementation throws — <see cref="Database"/> overrides with the real implementation.
+    /// Default implementation throws — <see cref="Database"/> and the single-file layout override it with the real
+    /// implementation (issue #1061: single-file storage used to leave the default in place, so the call failed only at
+    /// runtime on a <c>.scdb</c> database).
     /// </summary>
     /// <param name="sql">The SQL query.</param>
     /// <param name="parameters">The parameters.</param>

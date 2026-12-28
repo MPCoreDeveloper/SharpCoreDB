@@ -826,7 +826,29 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     "ExecuteQueryStruct does not apply ORDER BY. Use ExecuteQuery for queries that sort.");
             }
 
-            if (!this.tables.TryGetValue(plan.SimpleSelect.TableName, out var table) || table is not Table concrete)
+            if (!this.tables.TryGetValue(plan.SimpleSelect.TableName, out var table))
+            {
+                return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
+            }
+
+            // Issue #1061: the single-file layout keeps its rows in a decoded cache rather than in record pages, so the
+            // rows are materialised from the same simple WHERE condition and enumerated through the same struct shape.
+            if (table is SingleFileTable singleFile)
+            {
+                string? singleFileWhere = null;
+                if (plan.SimpleSelect.WhereColumn is not null &&
+                    !TryBuildSimpleWhereStr(plan.SimpleSelect, parameters, out singleFileWhere))
+                {
+                    return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
+                }
+
+                return new DataStructures.StructRowQueryEnumerable(
+                    DataStructures.SingleFileStructRows.Materialize(singleFile, singleFileWhere),
+                    plan.SimpleSelect.Offset ?? 0,
+                    plan.SimpleSelect.Limit);
+            }
+
+            if (table is not Table concrete)
             {
                 return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
             }

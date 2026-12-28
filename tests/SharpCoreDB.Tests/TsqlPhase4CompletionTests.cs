@@ -75,7 +75,7 @@ public sealed class TsqlPhase4CompletionTests : IDisposable
                 .Select(static r => $"{r["name"]}:{r["is_identity"]}"));
             // Issue #937: the primary key's index is a row of sys.indexes (index_id 1, CLUSTERED) beside the
             // declared index (index_id 2), so the key is reported first.
-            Assert.Equal(["id", "idx_t_name"], db.ExecuteQuery(
+            Assert.Equal(["t_pkey", "idx_t_name"], db.ExecuteQuery(
                     "SELECT name FROM sys.indexes WHERE table_name = 't' ORDER BY index_id")
                 .Select(static r => Text(r["name"])));
 
@@ -380,7 +380,7 @@ public sealed class TsqlPhase4CompletionTests : IDisposable
                     .OrderBy(static value => value, StringComparer.Ordinal));
             // Since issue #937 sys.indexes is SQL Server's shape: the primary key's index is a row of its own
             // (index_id 1), so the declared index is the second row of the table.
-            Assert.Equal(["id|1", "ix name|1"], db.ExecuteQuery(
+            Assert.Equal(["my table_pkey|1", "ix name|1"], db.ExecuteQuery(
                 "SELECT name, is_unique FROM sys.indexes WHERE table_name = 'my table' ORDER BY index_id")
                 .Select(static r => $"{r["name"]}|{r["is_unique"]}"));
 

@@ -718,12 +718,104 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     }
 
     /// <summary>
-    /// The prepared-batch path is a multi-file (directory) storage optimisation; single-file storage
-    /// keeps the raw <see cref="ExecuteBatchSQL(IEnumerable{string})"/> path.
+    /// Executes a parameterised batch of ONE canonical statement shape (a prepared statement) on single-file storage
+    /// (issue #1061).
     /// </summary>
-    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets) =>
-        throw new NotSupportedException(
-            "ExecuteBatchPrepared is supported on multi-file (directory) storage; in single-file mode use ExecuteBatchSQL with raw SQL.");
+    /// <param name="sqlTemplate">The parameterised canonical UPDATE or DELETE template.</param>
+    /// <param name="parameterSets">One parameter dictionary (keyed by <c>@name</c>) per row.</param>
+    /// <returns>The number of rows matched, updated or deleted.</returns>
+    /// <remarks>
+    /// Issue #1061: this method threw <see cref="NotSupportedException"/> on a <c>.scdb</c> database, and the alternative
+    /// the message pointed at — <see cref="ExecuteBatchSQL(IEnumerable{string})"/> — cannot carry parameters. The
+    /// template is classified by the same <see cref="Database.ClassifyPreparedBatchTemplate"/> the directory layout
+    /// reads, so the same templates are accepted and refused with the same messages, and the parameter sets are
+    /// validated before the first statement runs. Single-file storage keeps no per-column index to patch: each set runs
+    /// the template through the parameterised statement path, and the whole batch commits once (inside the caller's
+    /// transaction when one is already open, see <see cref="IDatabase.IsBatchUpdateActive"/>).
+    /// </remarks>
+    public int ExecuteBatchPrepared(string sqlTemplate, IReadOnlyList<Dictionary<string, object?>> parameterSets)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sqlTemplate);
+        ArgumentNullException.ThrowIfNull(parameterSets);
+        if (parameterSets.Count == 0)
+        {
+            return 0;
+        }
+
+        var template = Database.ClassifyPreparedBatchTemplate(sqlTemplate);
+        if (!_tables.ContainsKey(template.TableName))
+        {
+            throw new InvalidOperationException($"Table '{template.TableName}' does not exist.");
+        }
+
+        ValidatePreparedBatchParameterSets(template, parameterSets);
+
+        // The batch is one transaction: when the caller already holds one the batch joins it (as on directory storage,
+        // where RunInBatchTransaction opens an outer transaction only when there is none), otherwise it commits once.
+        bool ownsTransaction = !_isBatchUpdateActive;
+        if (ownsTransaction)
+        {
+            BeginBatchUpdate();
+        }
+
+        try
+        {
+            int affected = 0;
+            foreach (var parameters in parameterSets)
+            {
+                ExecuteSQL(sqlTemplate, parameters);
+                affected += GetLastChanges();
+            }
+
+            if (ownsTransaction)
+            {
+                EndBatchUpdate();
+            }
+
+            return affected;
+        }
+        catch
+        {
+            if (ownsTransaction)
+            {
+                CancelBatchUpdate();
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Refuses a parameter set that does not carry the template's parameters, before any statement of the batch runs
+    /// (the directory layout's contract, issue #1061).
+    /// </summary>
+    /// <param name="template">The classified template.</param>
+    /// <param name="parameterSets">The parameter sets the caller passed.</param>
+    /// <exception cref="ArgumentException">A parameter set is missing a parameter the template needs.</exception>
+    private static void ValidatePreparedBatchParameterSets(
+        Database.PreparedBatchTemplate template, IReadOnlyList<Dictionary<string, object?>> parameterSets)
+    {
+        foreach (var parameters in parameterSets)
+        {
+            ArgumentNullException.ThrowIfNull(parameters);
+            if (template.IsDelete)
+            {
+                if (!parameters.ContainsKey(template.WhereParam))
+                {
+                    throw new ArgumentException($"A parameter set is missing '{template.WhereParam}'.", nameof(parameterSets));
+                }
+
+                continue;
+            }
+
+            if (!parameters.ContainsKey(template.SetParam) || !parameters.ContainsKey(template.WhereParam))
+            {
+                throw new ArgumentException(
+                    $"A parameter set is missing '{template.SetParam}' or '{template.WhereParam}'.",
+                    nameof(parameterSets));
+            }
+        }
+    }
 
     public void CreateUser(string username, string password) => _userService.CreateUser(username, password);
 
@@ -829,6 +921,46 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         cancellationToken.ThrowIfCancellationRequested();
         ExecutePrepared(stmt, parameters);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Executes a simple point-lookup SELECT and returns <see cref="SharpCoreDB.DataStructures.StructRow"/> results,
+    /// the same shape the directory layout answers (issue #1061).
+    /// </summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="parameters">The parameters to bind.</param>
+    /// <returns>The matching rows as struct rows.</returns>
+    /// <remarks>
+    /// Issue #1061: this method was left to <see cref="IDatabase"/>'s default, which throws
+    /// <see cref="NotSupportedException"/> — an API documented as storage-agnostic that only failed at runtime on a
+    /// <c>.scdb</c> database. The statement is classified through the same plan cache and the same
+    /// <see cref="Services.SqlParser.ExecuteQueryStruct(CachedQueryPlan, Dictionary{string, object?}?)"/> the directory
+    /// layout uses, and the single-file layout answers it from its decoded row cache (see
+    /// <see cref="DataStructures.SingleFileStructRows"/>); the unsupported shapes (an <c>ORDER BY</c> plan, a query
+    /// outside the simple SELECT shape) still throw exactly as they do on directory storage.
+    /// </remarks>
+    public DataStructures.StructRowQueryEnumerable ExecuteQueryStruct(
+        string sql, Dictionary<string, object?>? parameters = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+
+        // A comment is whitespace (SqlComments); the plan's tokenized parts must not see one.
+        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        var parser = GetSqlParser();
+        if (_options.DatabaseConfig?.EnableCompiledPlanCache == false)
+        {
+            return parser.ExecuteQueryStruct(
+                new CachedQueryPlan(sql, SqlLiteralScanner.SplitStatement(sql)), parameters);
+        }
+
+        var key = Services.QueryPlanCache.BuildKey(sql, parameters);
+        var entry = _planCache.GetOrAdd(key, sql, static (entryKey, statement) =>
+            new Services.QueryPlanCache.CacheEntry
+            {
+                Key = entryKey,
+                CachedPlan = new CachedQueryPlan(statement, SqlLiteralScanner.SplitStatement(statement)),
+            });
+        return parser.ExecuteQueryStruct(entry.CachedPlan, parameters);
     }
 
     [Obsolete("SingleFileDatabase.ExecuteQuery routes DML/SELECT through SqlParser. DDL (CREATE/DROP TABLE) uses a regex path with full compatibility for standard syntax. For advanced DDL features (STORAGE mode, complex indexes), prefer the directory-mode Database class.")]

@@ -180,7 +180,8 @@ public sealed class InformationSchemaTests : IDisposable
         var rows = db.ExecuteQuery(
             "SELECT index_name, is_primary FROM information_schema.indexes WHERE table_name = 'orders'");
 
-        Assert.Contains(rows, row => (string)row["index_name"] == "order_id" && (string)row["is_primary"] == "YES");
+        // Issue #1061: the key's own index is named <table>_pkey, not after the key column.
+        Assert.Contains(rows, row => (string)row["index_name"] == "orders_pkey" && (string)row["is_primary"] == "YES");
     }
 
     [Fact]
