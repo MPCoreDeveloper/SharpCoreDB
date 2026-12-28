@@ -39,9 +39,10 @@ One row per entry of **What's New in EF Core 11** and **EF Core 11 breaking chan
 
 | EF 11 item | Status | SharpCoreDB today / what it needs | Pin / issue |
 |---|---|---|---|
-| `VECTOR_SEARCH()` and vector indexes (`HasVectorIndex`, `VectorSearch`, `WithApproximate`) | provider | mirror the API shape on `CREATE VECTOR INDEX` + `ORDER BY vec_distance_* LIMIT k`; do not copy `VECTOR_SEARCH()` SQL | #946 |
-| Vector properties not loaded by default (`IsAutoLoaded = false`) | provider | same behaviour for the SharpCoreDB vector type | #946 |
-| Full-text search improvements (`HasFullTextIndex`, `ContainsTable`/`FreeTextTable`, hybrid search) | **blocked** | engine has no full-text SQL surface | — |
+| `VECTOR_SEARCH()` and vector indexes (`HasVectorIndex`, `VectorSearch`, `WithApproximate`) | **shipped** (provider) | mirror the API shape on `CREATE VECTOR INDEX` + `ORDER BY vec_distance_* LIMIT k`, not on `VECTOR_SEARCH()` SQL: `float[]` → `VECTOR` round trip, `HasVectorIndex(d => d.Embedding, "HNSW" \| "FLAT" \| "DISKANN")` → `CREATE VECTOR INDEX … USING <alg>` from both `EnsureCreated` and a migration, `EF.Functions.VectorDistance(metric, a, b)` → `VEC_DISTANCE_COSINE\|L2\|DOT` (unknown metric refused by name), `VectorSearch(...).WithApproximate()` → `ORDER BY vec_distance_* LIMIT k`, `VEC_DISTANCE_*` as a scan-path projection; the API is marked experimental with the provider's named diagnostic `SCDB9105` (EF 11's counterpart of `EF9105`), pinned by `VectorProviderTests` | #946, #1034, #1035 |
+| Vector properties not loaded by default (`IsAutoLoaded = false`) | **shipped** (provider) | EF Core 11.0.1 already has the `IMutableProperty.IsAutoLoaded` facet and its query pipeline; the provider sets it to `false` for every `float[]`/`VECTOR` property (`SharpCoreDBModelCustomizer.ApplyVectorAutoLoad`, an explicit consumer configuration wins), so the default entity `SELECT` omits the column, `Select(d => new { d.Id, d.Embedding })` loads it, and the column stays usable in `WHERE`/`ORDER BY`. `ToQueryString()` asserted for both shapes by `VectorProviderTests` | #946, #1035 |
+| Full-text search improvements (`HasFullTextIndex`, `ContainsTable`/`FreeTextTable`) | **blocked** | engine has no full-text SQL surface (`IIndexKey.FullText` exists, nothing else) | — |
+| Hybrid search (vector + full-text rank fusion) | **blocked** | engine has no full-text SQL: `IIndexKey.FullText` exists and nothing else — no `CONTAINS`/`FREETEXT`/table-valued full-text surface to rank a vector result against, so a fusion query cannot be expressed. Not emulated in the provider | — |
 | Contains operations using `JSON_CONTAINS` | **blocked** | engine SQL/JSON absent | — |
 | `EF.Functions.JsonContains()` (experimental `EF9106`) | **blocked** | engine SQL/JSON absent | — |
 | JSON indexes (`CREATE JSON INDEX ... FOR (...)`) | **blocked** | engine SQL/JSON absent | — |
@@ -114,7 +115,7 @@ retries on transient failures - all **n/a**.
 | Scaffolded migration class names include the migration ID | audit | `_20261118152232_AddBlog` names (CA1707 guidance in `.editorconfig`); the generator must handle them | #950 |
 | `EFOptimizeContext` MSBuild property removed | n/a | build-time EF tooling; nothing in the provider relies on it (verify) | #944 |
 | EF tools packages no longer reference `Microsoft.EntityFrameworkCore.Design` | audit | a consuming project must add `Microsoft.EntityFrameworkCore.Design` directly; document in the provider README | #944 |
-| `SqlVector<T>` properties no longer loaded by default | provider (mirror) | SQL Server only today; the SharpCoreDB vector type follows the same `IsAutoLoaded = false` default | #946 |
+| `SqlVector<T>` properties no longer loaded by default | **shipped** (provider mirror) | the SharpCoreDB vector type (`float[]` → `VECTOR`) follows the same `IsAutoLoaded = false` default through the provider's own model customization; the SQL Server `SqlVector<T>` type itself is not mirrored | #946, #1035 |
 | Cosmos: empty owned collections return an empty collection | n/a | Cosmos only | — |
 | Cosmos: discriminator named `Discriminator` | n/a | Cosmos only | — |
 | Cosmos: floating-point values truncated to fixed point | n/a | Cosmos only | — |

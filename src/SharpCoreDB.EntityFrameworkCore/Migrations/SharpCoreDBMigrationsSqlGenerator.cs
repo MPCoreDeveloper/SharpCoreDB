@@ -203,10 +203,19 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
     }
 
     /// <summary>
-    /// Generates CREATE INDEX SQL.
+    /// Generates CREATE INDEX SQL. A vector index (<c>HasVectorIndex</c>, issue #946) is a real EF index carrying the
+    /// algorithm annotation, so the operation the migrations model differ derives from it declares the engine's
+    /// <c>CREATE VECTOR INDEX … USING &lt;algorithm&gt;</c> instead (issue #1035) — the same statement
+    /// <c>EnsureCreated</c> emits.
     /// </summary>
     protected virtual void GenerateCreateIndex(CreateIndexOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
+        if (VectorIndexAlgorithm(operation, model) is { } algorithm)
+        {
+            GenerateCreateVectorIndex(operation, algorithm, builder);
+            return;
+        }
+
         builder.Append("CREATE ");
 
         if (operation.IsUnique)
@@ -234,6 +243,85 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
         builder.Append(")");
         builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
         builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Generates the engine's <c>CREATE VECTOR INDEX name ON table(column) USING &lt;algorithm&gt;</c> for a vector
+    /// index (issue #1035), the statement <c>EnsureCreated</c> emits for <c>HasVectorIndex</c>. A vector index covers
+    /// exactly one column; an operation naming several cannot be one and is refused by name instead of emitting DDL
+    /// the engine would read as something else.
+    /// </summary>
+    /// <param name="operation">The create-index operation carrying the vector index's algorithm.</param>
+    /// <param name="algorithm">The declared algorithm (<c>FLAT</c>, <c>HNSW</c> or <c>DISKANN</c>).</param>
+    /// <param name="builder">The command list builder.</param>
+    /// <exception cref="InvalidOperationException">The operation names more than one column.</exception>
+    protected virtual void GenerateCreateVectorIndex(
+        CreateIndexOperation operation, string algorithm, MigrationCommandListBuilder builder)
+    {
+        if (operation.Columns.Length != 1)
+        {
+            throw new InvalidOperationException(
+                $"The vector index '{operation.Name}' on table '{operation.Table}' covers " +
+                $"{operation.Columns.Length} columns: SharpCoreDB's CREATE VECTOR INDEX takes exactly one " +
+                "VECTOR column.");
+        }
+
+        AppendVectorIndexCommand(
+            builder, operation.Name, operation.Table, operation.Schema, operation.Columns[0], algorithm);
+    }
+
+    /// <summary>
+    /// Appends the engine's <c>CREATE VECTOR INDEX name ON table(column) USING &lt;algorithm&gt;</c> command (issue
+    /// #1035) — the statement both the create and the rename path of a vector index emit.
+    /// </summary>
+    /// <param name="builder">The command list builder.</param>
+    /// <param name="name">The index name.</param>
+    /// <param name="table">The table the index is on.</param>
+    /// <param name="schema">The table's schema, when it has one.</param>
+    /// <param name="column">The single VECTOR column the index covers.</param>
+    /// <param name="algorithm">The declared algorithm (<c>FLAT</c>, <c>HNSW</c> or <c>DISKANN</c>).</param>
+    private void AppendVectorIndexCommand(
+        MigrationCommandListBuilder builder,
+        string name,
+        string? table,
+        string? schema,
+        string column,
+        string algorithm)
+    {
+        builder
+            .Append("CREATE VECTOR INDEX ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(name))
+            .Append(" ON ")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(table, schema))
+            .Append("(")
+            .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(column))
+            .Append(") USING ")
+            .Append(algorithm);
+
+        builder.AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
+        builder.EndCommand();
+    }
+
+    /// <summary>
+    /// Issue #1035: the vector index algorithm a create-index operation declares, or <see langword="null"/> when the
+    /// operation is an ordinary index. An annotation on the model's <c>IIndex</c> does not reach the relational model
+    /// (<c>ITableIndex</c> carries none of it), so the algorithm is read from the operation itself when a hand-written
+    /// migration puts it there, and otherwise from the target model's index of the same table and name — the way EF
+    /// Core's own providers read their model annotations in the SQL generator.
+    /// </summary>
+    /// <param name="operation">The create-index operation.</param>
+    /// <param name="model">The target model, when the caller has one.</param>
+    /// <returns>The algorithm (<c>FLAT</c>, <c>HNSW</c> or <c>DISKANN</c>), or <see langword="null"/>.</returns>
+    private static string? VectorIndexAlgorithm(CreateIndexOperation operation, IModel? model)
+    {
+        if (operation.FindAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation)?.Value
+            is string declared)
+        {
+            return declared;
+        }
+
+        return FindIndex(operation.Table, operation.Name, model)?
+            .FindAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation)?.Value as string;
     }
 
     /// <summary>
@@ -505,6 +593,23 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             .AppendLine(Dependencies.SqlGenerationHelper.StatementTerminator);
         builder.EndCommand();
 
+        // An index over a complex property has no column of its own; only the scalar properties are columns.
+        var columns = index.Properties
+            .OfType<IReadOnlyProperty>()
+            .Select(static property => property.GetColumnName())
+            .ToList();
+
+        // Issue #1035: a renamed vector index is still a vector index — recreated with the algorithm the model's index
+        // carries, not as a plain CREATE INDEX over a VECTOR column.
+        if (columns.Count == 1
+            && index.FindAnnotation(SharpCoreDBVectorIndexExtensions.VectorIndexAlgorithmAnnotation)?.Value
+                is string algorithm)
+        {
+            AppendVectorIndexCommand(
+                builder, operation.NewName, operation.Table, operation.Schema, columns[0], algorithm);
+            return;
+        }
+
         builder.Append("CREATE ");
 
         if (index.IsUnique)
@@ -518,12 +623,6 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             .Append(" ON ")
             .Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Table, operation.Schema))
             .Append(" ");
-
-        // An index over a complex property has no column of its own; only the scalar properties are columns.
-        var columns = index.Properties
-            .OfType<IReadOnlyProperty>()
-            .Select(static property => property.GetColumnName())
-            .ToList();
 
         AppendColumnList(columns, builder);
 
@@ -651,9 +750,19 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
     /// The index a renamed index operation recreates, read from the target model; <see langword="null"/> when the model
     /// does not describe it.
     /// </summary>
-    private static IIndex? FindIndex(RenameIndexOperation operation, IModel? model)
+    private static IIndex? FindIndex(RenameIndexOperation operation, IModel? model) =>
+        FindIndex(operation.Table, operation.NewName, model);
+
+    /// <summary>
+    /// The model's index of a table and database name, or <see langword="null"/> when the model does not describe it.
+    /// </summary>
+    /// <param name="table">The table the index is on.</param>
+    /// <param name="name">The index's database name.</param>
+    /// <param name="model">The model to look the index up in.</param>
+    /// <returns>The index, or <see langword="null"/>.</returns>
+    private static IIndex? FindIndex(string? table, string? name, IModel? model)
     {
-        if (model is null || operation.Table is not { } table)
+        if (model is null || table is null || string.IsNullOrEmpty(name))
         {
             return null;
         }
@@ -666,7 +775,7 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             }
 
             var index = entityType.GetIndexes().FirstOrDefault(candidate => string.Equals(
-                candidate.GetDatabaseName(), operation.NewName, StringComparison.OrdinalIgnoreCase));
+                candidate.GetDatabaseName(), name, StringComparison.OrdinalIgnoreCase));
 
             if (index is not null)
             {

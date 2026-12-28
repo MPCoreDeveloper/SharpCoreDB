@@ -87,7 +87,39 @@ public sealed class SharpCoreDBModelCustomizer(ModelCustomizerDependencies depen
             }
         }
 
+        ApplyVectorAutoLoad(modelBuilder);
         ApplyTemporalPeriods(modelBuilder);
+    }
+
+    /// <summary>
+    /// Issue #1035: EF Core 11's "vector properties are not loaded by default" (<c>IsAutoLoaded = false</c>). A
+    /// <c>float[]</c> property is the provider's <c>VECTOR</c> column: the default entity <c>SELECT</c> leaves the
+    /// column out — a whole vector per row is the expensive part of the read — an explicit projection
+    /// (<c>Select(d =&gt; new { d.Id, d.Embedding })</c>) asks for it, and the column stays usable in
+    /// <c>WHERE</c>/<c>ORDER BY</c> because those reference the column without projecting it. The facet is filled in
+    /// only where the consumer has not configured it, so a consumer's own <c>property.IsAutoLoaded = true</c> wins.
+    /// </summary>
+    /// <param name="modelBuilder">The model builder being customized.</param>
+    private static void ApplyVectorAutoLoad(ModelBuilder modelBuilder)
+    {
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (var property in entityType.EnumerateFlattenedProperties().Cast<IMutableProperty>())
+            {
+                if (property.ClrType != typeof(float[]))
+                {
+                    continue;
+                }
+
+                // EF 11 stores IsAutoLoaded as a facet with a configuration source: honour an explicit configuration.
+                if ((property as IConventionProperty)?.GetIsAutoLoadedConfigurationSource() is not null)
+                {
+                    continue;
+                }
+
+                property.IsAutoLoaded = false;
+            }
+        }
     }
 
     /// <summary>

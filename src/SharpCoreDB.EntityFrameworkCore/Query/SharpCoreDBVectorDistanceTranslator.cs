@@ -13,6 +13,10 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 
+// Issue #1035: the provider's own plumbing of the experimental vector API (SCDB9105) - the opt-in warning is for the
+// consumer, not for the translator that implements it.
+#pragma warning disable SCDB9105
+
 /// <summary>
 /// Issue #946 (spec 014 FR-3): translates <c>EF.Functions.VectorDistance(metric, a, b)</c> into the engine's
 /// <c>VEC_DISTANCE_COSINE</c>, <c>VEC_DISTANCE_L2</c> or <c>VEC_DISTANCE_DOT</c>; an unknown metric is refused by name.

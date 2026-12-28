@@ -4,6 +4,10 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 using SharpCoreDB.EntityFrameworkCore.Storage;
 
+// Issue #1035: the provider's own plumbing of the experimental vector API (SCDB9105) - the opt-in warning is for the
+// consumer, not for the code that implements the API.
+#pragma warning disable SCDB9105
+
 namespace SharpCoreDB.EntityFrameworkCore.Infrastructure;
 
 /// <summary>
