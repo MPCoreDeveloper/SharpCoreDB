@@ -208,7 +208,7 @@ public sealed class EfCore11CompatibilityTests : IDisposable
     [Theory]
     [InlineData("directory")]
     [InlineData("single-file")]
-    public void ByteArrays_RoundTrip_AndByteArrayAnyIsStillNotTranslated(string mode)
+    public void ByteArrays_RoundTrip_AndByteArrayAnyTranslatesToLengthGreaterThanZero(string mode)
     {
         using var context = Seed(mode);
         context.Blobs.AddRange(
@@ -220,11 +220,11 @@ public sealed class EfCore11CompatibilityTests : IDisposable
         Assert.Equal(new byte[] { 1, 2, 3 }, stored[0]);
         Assert.Empty(stored[1]!);
 
-        // EF Core 11.0.1's relational translator does not map byte[].Any() (the SQLite provider carries a translator of
-        // its own); the matrix row hands that half to #948 and this pin keeps EF's refusal visible.
-        var refused = Assert.Throws<InvalidOperationException>(
-            () => context.Blobs.Where(b => b.Data!.Any()).Select(b => b.Id).ToList());
-        Assert.Contains("could not be translated", refused.Message, StringComparison.OrdinalIgnoreCase);
+        // Issue #948: EF Core 11.0.1's relational translator does not map byte[].Any() (the SQLite provider carries a
+        // translator of its own), so the provider translates it: LENGTH(b.Data) > 0. Pinned by the SQL and the rows.
+        var query = context.Blobs.Where(b => b.Data!.Any()).Select(b => b.Id);
+        Assert.Contains("LENGTH(", query.ToQueryString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([1], query.ToList());
     }
 
     [Fact]

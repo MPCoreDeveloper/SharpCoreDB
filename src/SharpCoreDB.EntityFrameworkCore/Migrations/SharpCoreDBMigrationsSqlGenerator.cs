@@ -966,6 +966,9 @@ public class SharpCoreDBMigrationsSqlGenerator : MigrationsSqlGenerator
             Type t when t == typeof(uint) => "INTEGER",
             Type t when t == typeof(ulong) => "LONG",
             Type t when t == typeof(char) => "TEXT",
+            // Issue #948: Half is the engine's REAL, UInt128 the zero-padded 39-digit TEXT its mapping stores.
+            Type t when t == typeof(Half) => "REAL",
+            Type t when t == typeof(UInt128) => "TEXT",
             Type t when t == typeof(TimeSpan) => "TEXT",
             Type t when t == typeof(DateOnly) => "TEXT",
             Type t when t == typeof(TimeOnly) => "TEXT",

@@ -72,12 +72,20 @@ GitHub issue and **not started** by this delivery.
 
 ## Phase 7 — Type and member translation parity (issue #948)
 
-- [ ] T024 [US6] `Half` -> `REAL` and `UInt128` -> 39-digit zero-padded `TEXT` mappings + round-trip and ordering tests.
-- [ ] T025 [US6] `TimeOnly.Hour/Minute/Second` and `DateTimeOffset.DateTime/UtcDateTime/LocalDateTime/Offset.TotalMinutes`
+- [x] T024 [US6] `Half` -> `REAL` and `UInt128` -> 39-digit zero-padded `TEXT` mappings + round-trip and ordering tests.
+  Done (`HalfTypeMapping`, `UInt128TypeMapping`; `TypeAndMemberTranslationParityTests.Half_RoundTrips`,
+  `UInt128_RoundTrips`, `UInt128_OrderInSql_IsTheNumericOrder`).
+- [x] T025 [US6] `TimeOnly.Hour/Minute/Second` and `DateTimeOffset.DateTime/UtcDateTime/LocalDateTime/Offset.TotalMinutes`
   translations; `Parse(string)` -> `CAST`; `ToOffset`, `new DateTimeOffset(...)`, `EF.Functions.DateTrunc`
   (engine-backed or refused by name).
-- [ ] T026 [US6] `byte[].Any()` over a BLOB column; `ToQueryString()` assertions per translation; red proof, EF suite
+  Done: `strftime`-backed members, `CAST` for the `Parse` family, `ToOffset` = the column,
+  `MakeDateTimeOffset` (preprocessor rewrite of the constructor), `DateTrunc` -> `strftime` and a named refusal for
+  `week`/`quarter`/sub-second.
+- [x] T026 [US6] `byte[].Any()` over a BLOB column; `ToQueryString()` assertions per translation; red proof, EF suite
   green, `docs/CHANGELOG.md`.
+  Done: `LENGTH(x) > 0`; every translation has a `ToQueryString()` assertion and a row-equality test; the red proof is
+  the pre-change refusal recorded in the matrix rows (`byte[].Any()` and `TimeOnly.Hour` "could not be translated",
+  no `Half`/`UInt128` mapping); EF suite green; CHANGELOG entry added.
 
 ## Phase 8 — Migrations generator completeness (issue #950) and close-out
 

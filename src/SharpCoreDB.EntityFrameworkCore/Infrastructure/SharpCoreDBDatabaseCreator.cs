@@ -352,6 +352,9 @@ public class SharpCoreDBDatabaseCreator : RelationalDatabaseCreator
             nameof(UInt32) => "INTEGER",
             nameof(UInt64) => "LONG",
             nameof(Char) => "TEXT",
+            // Issue #948: Half is the engine's REAL, UInt128 the zero-padded 39-digit TEXT its mapping stores.
+            nameof(Half) => "REAL",
+            nameof(UInt128) => "TEXT",
             _ when underlyingType == typeof(byte[]) => "BLOB",
             _ when underlyingType == typeof(TimeSpan) => "TEXT",
             _ when underlyingType == typeof(DateOnly) => "TEXT",

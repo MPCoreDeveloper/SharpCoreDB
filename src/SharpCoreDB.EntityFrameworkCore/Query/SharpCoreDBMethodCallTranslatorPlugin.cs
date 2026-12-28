@@ -8,6 +8,8 @@ namespace SharpCoreDB.EntityFrameworkCore.Query;
 /// to translate into SharpCoreDB SQL expressions.
 /// ✅ EF Core COLLATE Phase 6: Registered SharpCoreDBCollateTranslator for EF.Functions.Collate().
 /// ✅ GraphRAG Phase 2: Registered GraphTraversalMethodCallTranslator for graph traversal queries.
+/// Issue #948: the Parse family (<c>CAST</c>), the DateTimeOffset method translations (<c>ToOffset</c>,
+/// <c>new DateTimeOffset(…)</c>), <c>EF.Functions.DateTrunc</c> and <c>byte[].Any()</c>.
 /// </summary>
 public class SharpCoreDBMethodCallTranslatorPlugin(ISqlExpressionFactory sqlExpressionFactory) : IMethodCallTranslatorPlugin
 {
@@ -16,7 +18,11 @@ public class SharpCoreDBMethodCallTranslatorPlugin(ISqlExpressionFactory sqlExpr
         new SharpCoreDBStringMethodCallTranslator(sqlExpressionFactory),
         new SharpCoreDBCollateTranslator(sqlExpressionFactory),
         new SharpCoreDBVectorDistanceTranslator(sqlExpressionFactory),
-        new GraphTraversalMethodCallTranslator(sqlExpressionFactory)
+        new GraphTraversalMethodCallTranslator(sqlExpressionFactory),
+        new SharpCoreDBParseMethodCallTranslator(sqlExpressionFactory),
+        new SharpCoreDBDateTimeMethodCallTranslator(sqlExpressionFactory),
+        new SharpCoreDBDateTruncTranslator(sqlExpressionFactory),
+        new SharpCoreDBByteArrayMethodCallTranslator(sqlExpressionFactory)
     ];
 
     /// <inheritdoc />

@@ -47,7 +47,11 @@ public class SharpCoreDBTypeMappingSource : RelationalTypeMappingSource
         [typeof(uint)] = new UIntTypeMapping("INTEGER"),
         [typeof(ulong)] = new ULongTypeMapping("LONG"),
         [typeof(char)] = new CharTypeMapping("TEXT"),
-            [typeof(float[])] = new FloatArrayVectorTypeMapping()
+        // Issue #948: parity with EF Core 11's SQLite provider — Half as REAL and UInt128 as a zero-padded 39-digit
+        // TEXT, so the lexical order of the stored text is the numeric order.
+        [typeof(Half)] = new HalfTypeMapping(),
+        [typeof(UInt128)] = new UInt128TypeMapping(),
+        [typeof(float[])] = new FloatArrayVectorTypeMapping()
     };
 
     /// <summary>
