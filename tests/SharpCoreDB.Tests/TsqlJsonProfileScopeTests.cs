@@ -1,0 +1,141 @@
+// <copyright file="TsqlJsonProfileScopeTests.cs" company="MPCoreDeveloper">
+// Copyright (c) 2026 MPCoreDeveloper. All rights reserved.
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+// </copyright>
+
+namespace SharpCoreDB.Tests;
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Xunit;
+
+/// <summary>
+/// Issue #1029, the two scopes of the T-SQL JSON surface that do not need the table-valued FROM machinery:
+/// <c>FOR JSON PATH</c> / <c>FOR JSON AUTO</c> is refused <b>by name</b> under <c>SqlDialectKind.TSql</c> (naming the
+/// clause and the profile, instead of the parse noise the clause used to produce), and the T-SQL JSON spellings
+/// (<c>ISJSON</c>, <c>JSON_VALUE</c>, <c>JSON_QUERY</c>, <c>JSON_PATH_EXISTS</c>, <c>JSON_MODIFY</c>, <c>OPENJSON</c>,
+/// <c>FOR JSON</c>) stay invalid — an error, never a value — under <c>Native</c> and <c>Postgres</c>, because only
+/// the T-SQL profile routes <c>TsqlSqlFunctions.IsTsqlFunction</c>.
+/// </summary>
+public sealed class TsqlJsonProfileScopeTests
+{
+    private const string TsqlProfile = "T-SQL profile";
+
+    [Theory]
+    [InlineData("SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH", false)]
+    [InlineData("SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH", true)]
+    [InlineData("SELECT [id] FROM [t] FOR JSON AUTO", "FOR JSON AUTO", false)]
+    [InlineData("SELECT [id] FROM [t] FOR JSON AUTO", "FOR JSON AUTO", true)]
+    [InlineData("SELECT [id] FROM [t] ORDER BY [id] FOR JSON PATH, ROOT('rows')", "FOR JSON PATH", false)]
+    public void Select_ForJsonUnderTsqlProfile_IsRefusedByName(string sql, string clause, bool singleFile)
+    {
+        var ex = Assert.ThrowsAny<Exception>(() => RunQuery(SqlDialectKind.TSql, singleFile, sql));
+
+        Assert.Contains(clause, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(TsqlProfile, ex.Message, StringComparison.Ordinal);
+        Assert.Contains("not supported", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForJson_QuotedPhraseAndJsonColumn_UnderTsqlProfile_AreDataNotTheClause(bool singleFile)
+    {
+        using var host = new DialectProfileTestHost("SCDB_TsqlForJsonData", "forjsondata");
+        var db = host.Open(SqlDialectKind.TSql, singleFile);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER, [json] TEXT)");
+            db.ExecuteSQL("INSERT INTO [t] ([id], [json]) VALUES (1, N'{\"a\":1}')");
+
+            // The refusal reads the statement, not the data: a literal that spells the clause is a value, and a column
+            // named [json] is a name.
+            Assert.Equal(["FOR JSON PATH"], Text(db.ExecuteQuery("SELECT 'FOR JSON PATH' AS v"), "v"));
+            Assert.Equal(["{\"a\":1}"], Text(db.ExecuteQuery("SELECT [json] FROM [t]"), "json"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void TsqlJsonSpellings_UnderTsqlProfile_AnswerValues()
+    {
+        using var host = new DialectProfileTestHost("SCDB_TsqlJsonRouted", "jsonrouted");
+        var db = host.Open(SqlDialectKind.TSql, singleFile: false);
+        try
+        {
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT ISJSON('{\"a\":1}') AS v"), "v"));
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v"), "v"));
+            Assert.Equal(["{\"a\":1}"], Text(db.ExecuteQuery("SELECT JSON_QUERY('{\"a\":1}', '$') AS v"), "v"));
+            Assert.Equal(["1"], Text(db.ExecuteQuery("SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v"), "v"));
+            Assert.Equal(["{\"a\":2}"], Text(db.ExecuteQuery("SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v"), "v"));
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(SqlDialectKind.Native, "ISJSON", "SELECT ISJSON('{}') AS v")]
+    [InlineData(SqlDialectKind.Native, "JSON_VALUE", "SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v")]
+    [InlineData(SqlDialectKind.Native, "JSON_QUERY", "SELECT JSON_QUERY('{\"a\":1}', '$') AS v")]
+    [InlineData(SqlDialectKind.Native, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
+    [InlineData(SqlDialectKind.Native, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
+    [InlineData(SqlDialectKind.Native, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]
+    [InlineData(SqlDialectKind.Postgres, "ISJSON", "SELECT ISJSON('{}') AS v")]
+    [InlineData(SqlDialectKind.Postgres, "JSON_VALUE", "SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v")]
+    [InlineData(SqlDialectKind.Postgres, "JSON_QUERY", "SELECT JSON_QUERY('{\"a\":1}', '$') AS v")]
+    [InlineData(SqlDialectKind.Postgres, "JSON_PATH_EXISTS", "SELECT JSON_PATH_EXISTS('{\"a\":1}', '$.a') AS v")]
+    [InlineData(SqlDialectKind.Postgres, "JSON_MODIFY", "SELECT JSON_MODIFY('{\"a\":1}', '$.a', 2) AS v")]
+    [InlineData(SqlDialectKind.Postgres, "OPENJSON", "SELECT OPENJSON('{\"a\":1}') AS v")]
+    public void TsqlJsonSpellings_OutsideTsqlProfile_AreUnknownFunctions(
+        SqlDialectKind dialect, string function, string sql)
+    {
+        var ex = Assert.ThrowsAny<Exception>(() => RunQuery(dialect, singleFile: false, sql));
+
+        // Not routed, so the spelling answers an error instead of a value — the engine's unknown-function wording,
+        // naming the function SQL Server would have answered.
+        Assert.Contains("no such function", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(function, ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(SqlDialectKind.Native, "SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH")]
+    [InlineData(SqlDialectKind.Native, "SELECT [id] FROM [t] FOR JSON AUTO", "FOR JSON AUTO")]
+    [InlineData(SqlDialectKind.Postgres, "SELECT [id] FROM [t] FOR JSON PATH", "FOR JSON PATH")]
+    [InlineData(SqlDialectKind.Postgres, "SELECT [id] FROM [t] FOR JSON AUTO", "FOR JSON AUTO")]
+    public void ForJson_OutsideTsqlProfile_IsNotRouted(SqlDialectKind dialect, string sql, string clause)
+    {
+        var ex = Assert.ThrowsAny<Exception>(() => RunQuery(dialect, singleFile: false, sql));
+
+        // Not the T-SQL profile's "not supported yet" answer: outside T-SQL the clause is a foreign spelling and the
+        // statement answers an error instead of the plain rows the SELECT path used to return.
+        Assert.Contains(clause, ex.Message, StringComparison.Ordinal);
+        Assert.Contains("T-SQL spelling", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(TsqlProfile, ex.Message, StringComparison.Ordinal);
+    }
+
+    private static string[] Text(IEnumerable<Dictionary<string, object>> rows, string column) =>
+        [.. rows.Select(row => Convert.ToString(row[column], CultureInfo.InvariantCulture) ?? "NULL")];
+
+    private static void RunQuery(SqlDialectKind dialect, bool singleFile, string sql)
+    {
+        using var host = new DialectProfileTestHost("SCDB_TsqlJsonScope", "jsonscope");
+        var db = host.Open(dialect, singleFile);
+        try
+        {
+            db.ExecuteSQL("CREATE TABLE [t] ([id] INTEGER, [name] TEXT)");
+            db.ExecuteSQL("INSERT INTO [t] ([id], [name]) VALUES (1, 'a')");
+            db.ExecuteQuery(sql);
+        }
+        finally
+        {
+            (db as IDisposable)?.Dispose();
+        }
+    }
+}
