@@ -1011,6 +1011,8 @@ public partial class EnhancedSqlParser
                     node.Arguments.Add(arg);
                 } while (MatchToken(","));
 
+                ParseInAggregateOrderBy(node, upperName);
+
                 if (!MatchToken(")"))
                     RecordError(ExpectedCloseAfterFunctionArguments);
             }
@@ -1022,6 +1024,46 @@ public partial class EnhancedSqlParser
 
         return node;
     }
+
+    /// <summary>
+    /// Reads the <c>ORDER BY</c> an aggregate call may carry inside its own parentheses —
+    /// <c>group_concat(v, ',' ORDER BY id DESC)</c>, the SQLite 3.44 syntax behind EF Core 11's ordered string
+    /// aggregation (issue #949). The rows of the group are sorted by these keys before the aggregate reads them.
+    /// A call that is not an aggregate keeps its text unread, so <c>substr('abc', 1 ORDER BY 2)</c> is still refused
+    /// the way SQLite refuses it.
+    /// </summary>
+    /// <param name="node">The call being parsed; its <see cref="FunctionCallNode.OrderBy"/> is set.</param>
+    /// <param name="upperName">The call's name in upper case.</param>
+    private void ParseInAggregateOrderBy(FunctionCallNode node, string upperName)
+    {
+        int start = _position;
+        if (!MatchKeyword("ORDER"))
+        {
+            return;
+        }
+
+        if (!AllowsInAggregateOrderBy(upperName) || !MatchKeyword("BY"))
+        {
+            // Not an aggregate (or ORDER was not followed by BY): leave the keyword unread so the caller reports it.
+            _position = start;
+            return;
+        }
+
+        node.OrderBy = ParseOrderBy().Items;
+    }
+
+    /// <summary>
+    /// Whether the aggregate call of this name accepts an <c>ORDER BY</c> inside its parentheses (issue #949). The
+    /// string aggregates are the ones EF Core 11 emits; the other names are the aggregates the engine evaluates over a
+    /// group, which SQLite 3.44 also lets carry the clause.
+    /// </summary>
+    /// <param name="upperName">The function name in upper case.</param>
+    /// <returns><see langword="true"/> when the call may hold the clause.</returns>
+    private static bool AllowsInAggregateOrderBy(string upperName) =>
+        upperName is "GROUP_CONCAT" or "STRING_AGG" or "LISTAGG" or "COUNT" or "SUM" or "AVG" or "MIN" or "MAX"
+            or "TOTAL" or "JSON_GROUP_ARRAY" or "JSON_GROUP_OBJECT" or "MEDIAN" or "PERCENTILE" or "MODE"
+            or "STDDEV" or "STDDEV_SAMP" or "STDDEV_POP" or "VAR" or "VARIANCE" or "VAR_SAMP" or "VAR_POP"
+            or "CORR" or "CORRELATION" or "COVAR" or "COVARIANCE" or "COVAR_SAMP" or "COVAR_POP";
 
     /// <summary>
     /// Reads <c>CAST(value AS type)</c>: the value, then the type's text up to the closing parenthesis

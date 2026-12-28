@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ordered string aggregation: an `ORDER BY` inside an aggregate's parentheses in the engine, and `string.Join` /
+  `string.Concat` over a grouping in the EF Core provider (issue #949, spec 014 FR-5).** The parser reads SQLite
+  3.44's `group_concat(expr, sep ORDER BY key [DESC], …)` in both select-item paths — a bare aggregate
+  (`ColumnNode.AggregateOrderBy`, beside `WITHIN GROUP (ORDER BY …)`) and an aggregate inside an expression
+  (`FunctionCallNode.OrderBy`) — and the evaluator sorts the group's rows (or the window frame's, for
+  `… OVER (…)`) by those keys before the aggregate reads them, over one or several keys, columns or expressions,
+  ASC/DESC and NULLS FIRST/LAST, with `FILTER (WHERE …)` and `DISTINCT`; NULLs are skipped as `group_concat` skips
+  them today. A statement that calls a string aggregate anywhere (EF Core 11's
+  `COALESCE(group_concat(…), '')`) now goes to the AST path instead of the legacy aggregate path, which reads five
+  aggregate names and refused the item. The provider's `SharpCoreDBStringAggregateMethodCallTranslator` (registered by
+  `SharpCoreDBAggregateMethodCallTranslatorPlugin`) translates `string.Join(sep, g.OrderByDescending(x => x.Id)
+  .Select(x => x.Title))` to `COALESCE(group_concat(COALESCE("p"."Title", ''), ', ' ORDER BY "p"."Id" DESC), '')` —
+  the shape EF Core 11's SQLite provider emits, the values coalesced because `string.Join` joins a NULL as the empty
+  string — through the new `SharpCoreDBAggregateFunctionExpression`, rendered by `SharpCoreDBQuerySqlGenerator` and
+  visited by `SharpCoreDBSqlNullabilityProcessor` (registered by `SharpCoreDBParameterBasedSqlProcessorFactory`);
+  the unordered form emits a plain `group_concat(value, separator)`, `string.Concat` the empty separator, a
+  `.Where(…)` inside the aggregate a `CASE WHEN`, and a `DISTINCT` grouping `group_concat(DISTINCT value, separator)`
+  (which this engine answers where SQLite refuses the shape and EF falls back to APPLY). 9 new live-SQLite oracle
+  cases in `tests/Probes/Sqlite/06-more-modern.json` (ordered ASC/DESC, two keys, an expression key, NULLs skipped,
+  no separator, `STRING_AGG` with `FILTER`, inside `COALESCE` and a concatenation);
+  `SqliteSyntaxOracleTests` Total 5, Failed 0 (both storage layouts and the ADO.NET provider).
+  `OrderedStringAggregationTests` (8 tests, directory and single-file): Total 16, Failed 0; the EF Core suite
+  stays green (Total 258, Failed 0) and the engine's aggregate/window subsets (`GroupConcatTests`, `AnsiPhase3*`,
+  `AggregateQueryTests`, `AggregateWithoutFromTests`, `WindowFunctionTests`, `CorrelatedDerivedSourceTests`,
+  `JoinAggregateTests`, `SelectStatementCoverageTests`, 373 tests) too. Not done: `string.Join`
+  over a *collection navigation* in a top-level projection (`b.Posts.Select(…)`) — EF Core 11 itself only translates
+  the grouping shape, and the collection-navigation form stays on client evaluation.
 - **`OPENJSON(expr[, path]) [WITH (col type [ '$.path' ] [ AS JSON ], …)]` as a row-producing FROM source under the
   T-SQL profile (issue #1029, spec 015 FR-5).** It rides on the table-valued FROM machinery of #956
   (`FromNode.JsonTableFunction`/`JsonTableArguments`, `EnhancedSqlParser.TryParseJsonTableFunction`, the executor's

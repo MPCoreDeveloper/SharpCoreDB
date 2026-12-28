@@ -883,6 +883,21 @@ public partial class EnhancedSqlParser
                     }
                 }
 
+                // SQLite 3.44 allows an ORDER BY inside the aggregate's own parentheses:
+                // `group_concat(label, ', ' ORDER BY id DESC)` (issue #949). The group's rows are sorted by these keys
+                // before the aggregate reads them, the same rows `WITHIN GROUP (ORDER BY …)` sorts.
+                if (MatchKeyword("ORDER"))
+                {
+                    if (!AllowsInAggregateOrderBy(column.AggregateFunction) || !MatchKeyword("BY"))
+                    {
+                        RecordError("Expected BY after ORDER in the aggregate");
+                    }
+                    else
+                    {
+                        column.AggregateOrderBy = ParseOrderBy().Items;
+                    }
+                }
+
                 if (!MatchToken(")"))
                     RecordError("Expected ) after aggregate function");
 

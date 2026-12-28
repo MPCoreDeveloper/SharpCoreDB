@@ -683,6 +683,13 @@ public class FunctionCallNode : ExpressionNode
     /// </summary>
     public bool IsDistinct { get; set; }
 
+    /// <summary>
+    /// Gets or sets the <c>ORDER BY</c> key list written inside the call's parentheses
+    /// (<c>group_concat(v, ',' ORDER BY id DESC)</c>, SQLite 3.44, issue #949), or <see langword="null"/> when the call
+    /// gives none. The rows of the group (or window frame) are sorted by these keys before the aggregate reads them.
+    /// </summary>
+    public List<OrderByItem>? OrderBy { get; set; }
+
     /// <inheritdoc/>
     public override TResult Accept<TResult>(ISqlVisitor<TResult> visitor) => visitor.VisitFunctionCall(this);
 }

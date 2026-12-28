@@ -1788,6 +1788,15 @@ public partial class SqlParser
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromSeconds(1));
 
+    /// <summary>
+    /// A call to one of the string aggregates, wherever it sits in the statement
+    /// (<c>COALESCE(group_concat(v, ',' ORDER BY id DESC), '')</c>, issue #949).
+    /// </summary>
+    private static readonly Regex StringAggregateCallPattern = new(
+        @"\b(?:GROUP_CONCAT|STRING_AGG)\s*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromSeconds(1));
+
     private List<Dictionary<string, object>> ExecuteSelectQuery(
         string sql, string[] parts, bool noEncrypt, Dictionary<string, object?>? parameters = null)
 #pragma warning restore S1172
@@ -1896,6 +1905,13 @@ public partial class SqlParser
         // POSITION … IN, EXTRACT … FROM): the AST parser and evaluator read them, while the legacy path read the
         // keyword FROM inside the call as the table clause.
         hasAstOnlySelectItem |= hasFrom && AnsiKeywordSyntaxPattern.IsMatch(sql);
+
+        // Issue #949: a string aggregate nested inside an expression — EF Core 11's
+        // COALESCE(group_concat("p"."Title", ', ' ORDER BY "p"."Id" DESC), '') — is not a token that starts with the
+        // aggregate's name, so it reached the legacy aggregate path, which reads five aggregate names and refused the
+        // whole item ("Select item is not supported"). Any statement calling the string aggregates goes to the AST
+        // path, which evaluates the expression over the group.
+        hasAstOnlySelectItem |= hasFrom && StringAggregateCallPattern.IsMatch(sql);
         hasAstOnlySelectItem |= hasFrom && QuotedQualifiedWildcardPattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiExpressionRoutePattern.IsMatch(sql);
         hasAstOnlySelectItem |= AnsiPagingRoutePattern.IsMatch(sql);
@@ -8722,13 +8738,21 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         bool jsonAggregate = func.FunctionName.StartsWith("JSON_GROUP_", StringComparison.OrdinalIgnoreCase);
         var argument = func.Arguments.Count > 0 ? func.Arguments[0] : null;
+
+        // `group_concat(v, ',' ORDER BY id DESC)` (SQLite 3.44, issue #949): the call's own ORDER BY sorts the group's
+        // rows before the aggregate reads them, the same rows `WITHIN GROUP (ORDER BY …)` sorts. The aggregate still
+        // skips NULLs, as group_concat does today.
+        var rows = func.OrderBy is { Count: > 0 } callOrderBy
+            ? ApplyOrderBy(group, new OrderByNode { Items = callOrderBy })
+            : group;
+
         return EvaluateAggregate(
             func.FunctionName,
             argument is null or ColumnReferenceNode { ColumnName: "*" } ? null
                 : row => jsonAggregate ? EvaluateJsonAggregateArgument(argument, row) : EvaluateExpression(argument, row),
             func.IsDistinct,
             func.Arguments.Count > 1 && func.Arguments[1] is LiteralNode { Value: string separator } ? separator : null,
-            group);
+            rows);
     }
 
     /// <summary>

@@ -48,6 +48,8 @@ public static class SharpCoreDBServiceCollectionExtensions
             .TryAdd<IMigrationsSqlGenerator, SharpCoreDBMigrationsSqlGenerator>()
             .TryAdd<IUpdateSqlGenerator, SharpCoreDBUpdateSqlGenerator>()
             .TryAdd<IMethodCallTranslatorPlugin, SharpCoreDBMethodCallTranslatorPlugin>()
+            .TryAdd<IAggregateMethodCallTranslatorPlugin, SharpCoreDBAggregateMethodCallTranslatorPlugin>()
+            .TryAdd<IRelationalParameterBasedSqlProcessorFactory, SharpCoreDBParameterBasedSqlProcessorFactory>()
             .TryAdd<IMemberTranslatorPlugin, SharpCoreDBMemberTranslatorPlugin>()
             .TryAdd<IProviderConventionSetBuilder, SharpCoreDBConventionSetBuilder>()
             .TryAdd<IEvaluatableExpressionFilterPlugin, SharpCoreDBEvaluatableExpressionFilterPlugin>()
