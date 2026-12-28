@@ -38,7 +38,13 @@ public sealed partial class DiskAnnIndex
                     FeatureBit,
                     VectorKind.Approximate,
                     graphParameters: parameters,
-                    buildParameters: parameters);
+                    buildParameters: parameters,
+                    // Issue #966: the quantization and the rescore depth are physical knobs of the traversal, so they
+                    // are recorded in the plan and two quantized builds are two artifacts. The unquantized default
+                    // records neither (both null), which is exactly what a manifest created before this change
+                    // carried — its artifact id does not move.
+                    quantization: _config.Quantization.ToManifestName(),
+                    rescoreDepth: IsQuantized ? _config.RescoreDepth : null);
             }
 
             return _manifest;
@@ -67,6 +73,9 @@ public sealed partial class DiskAnnIndex
             if (_idToSlot.TryGetValue(id, out int existing))
             {
                 vector.CopyTo(_data.AsSpan(existing * _config.Dimensions, _config.Dimensions));
+
+                // Issue #966: the code has to follow the vector, or the traversal would keep measuring the old row.
+                WriteCode(existing, vector);
                 Invalidate();
                 return;
             }
@@ -78,6 +87,7 @@ public sealed partial class DiskAnnIndex
 
             int slot = _length;
             vector.CopyTo(_data.AsSpan(slot * _config.Dimensions, _config.Dimensions));
+            WriteCode(slot, vector);
             _ids[slot] = id;
             _idToSlot[id] = slot;
             _length++;
@@ -142,6 +152,9 @@ public sealed partial class DiskAnnIndex
             _graph = null;
             _manifest = null;
             _tombstones = 0;
+
+            // Issue #966: the codes described vectors that are gone; the next build re-calibrates from scratch.
+            _quantized = null;
         }
     }
 
@@ -163,6 +176,16 @@ public sealed partial class DiskAnnIndex
         Array.Copy(_ids, newIds, _length);
         _data = newData;
         _ids = newIds;
+
+        // Issue #966: the code store is capacity-sized for the same reason the vector store is, so a slot appended
+        // after the grow has somewhere to write its code.
+        if (_quantized is { } quantized)
+        {
+            int dimensions = _config.Dimensions;
+            var grownCodes = new byte[newCapacity * dimensions];
+            Array.Copy(quantized.Codes, grownCodes, (long)_length * dimensions);
+            _quantized = new QuantizedVectors(quantized.Quantizer, grownCodes);
+        }
 
         // The published graph's neighbour array is capacity-sized, so it has to grow with the store or
         // an incremental insert would have nowhere to put the new slot's edges.

@@ -63,19 +63,84 @@ public sealed class ScalarQuantizer : IQuantizer
         }
 
         // Compute scale factors per dimension
+        ComputeScales(max);
+    }
+
+    /// <summary>
+    /// Calibrates the quantizer from one flat buffer of <paramref name="count"/> vectors of
+    /// <paramref name="dimensions"/> floats each (issue #966). The graph keeps its vectors in a single linear
+    /// buffer; handing that buffer over as an <see cref="IReadOnlyList{T}"/> of arrays would copy every vector
+    /// twice at the exact moment memory is what the whole exercise is about.
+    /// </summary>
+    /// <param name="vectors">The packed vectors, row-major, <c>count × dimensions</c> floats.</param>
+    /// <param name="count">The number of vectors in <paramref name="vectors"/> (at least one).</param>
+    /// <param name="dimensions">The dimensionality of each vector (at least one).</param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="count"/> or <paramref name="dimensions"/> is not positive.
+    /// </exception>
+    /// <exception cref="ArgumentException"><paramref name="vectors"/> is shorter than the declared shape.</exception>
+    public void Calibrate(ReadOnlySpan<float> vectors, int count, int dimensions)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
+        if (vectors.Length < (long)count * dimensions)
+        {
+            throw new ArgumentException(
+                $"Calibration needs {count} × {dimensions} floats, got {vectors.Length}",
+                nameof(vectors));
+        }
+
+        _dimensions = dimensions;
+        _min = new float[dimensions];
+        var max = new float[dimensions];
+        _scale = new float[dimensions];
+        _invScale = new float[dimensions];
+
+        // Initialize min/max from the first vector, exactly as the list overload does.
+        vectors[..dimensions].CopyTo(_min);
+        vectors[..dimensions].CopyTo(max);
+
+        for (int s = 1; s < count; s++)
+        {
+            ReadOnlySpan<float> vec = vectors.Slice(s * dimensions, dimensions);
+            for (int d = 0; d < dimensions; d++)
+            {
+                if (vec[d] < _min[d])
+                {
+                    _min[d] = vec[d];
+                }
+
+                if (vec[d] > max[d])
+                {
+                    max[d] = vec[d];
+                }
+            }
+        }
+
+        ComputeScales(max);
+    }
+
+    /// <summary>
+    /// Turns the per-dimension range into the two scale factors the round trip needs (issue #966 refactor, no
+    /// behaviour change): a dimension with no range maps to 128 whatever the value, and every other one is
+    /// linearly stretched over 0..255.
+    /// </summary>
+    /// <param name="max">The per-dimension maximum, already found over the calibration set.</param>
+    private void ComputeScales(float[] max)
+    {
         for (int d = 0; d < _dimensions; d++)
         {
-            float range = max[d] - _min[d];
+            float range = max[d] - _min![d];
             if (range < float.Epsilon)
             {
                 // Constant dimension — map to 128
-                _scale[d] = 0f;
-                _invScale[d] = 0f;
+                _scale![d] = 0f;
+                _invScale![d] = 0f;
             }
             else
             {
-                _scale[d] = 255f / range;
-                _invScale[d] = range / 255f;
+                _scale![d] = 255f / range;
+                _invScale![d] = range / 255f;
             }
         }
     }
@@ -84,19 +149,55 @@ public sealed class ScalarQuantizer : IQuantizer
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public byte[] Quantize(ReadOnlySpan<float> vector)
     {
+        // Checked before the allocation and before the dimension guard, so an uncalibrated quantizer keeps refusing
+        // with the same exception it always did.
+        EnsureCalibrated();
+
+        var result = new byte[_dimensions];
+
+        // The dimension guard lives in the span overload; check it here first so a mis-sized vector is still refused
+        // before the array above is allocated (the behaviour every existing caller relies on).
+        if (vector.Length != _dimensions)
+        {
+            throw new ArgumentException($"Vector has {vector.Length} dimensions, expected {_dimensions}");
+        }
+
+        Quantize(vector, result);
+        return result;
+    }
+
+    /// <summary>
+    /// Quantizes one vector into <paramref name="destination"/> (issue #966): the graph writes its codes into one
+    /// linear buffer, so the array <see cref="Quantize(ReadOnlySpan{float})"/> returns would be an allocation per
+    /// slot — a million of them at the scale this exists for.
+    /// </summary>
+    /// <param name="vector">The vector to quantize (length must equal <see cref="Dimensions"/>).</param>
+    /// <param name="destination">The buffer the codes are written to (at least <see cref="Dimensions"/> bytes).</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="vector"/> is not <see cref="Dimensions"/> long, or <paramref name="destination"/> is shorter.
+    /// </exception>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public void Quantize(ReadOnlySpan<float> vector, Span<byte> destination)
+    {
         EnsureCalibrated();
 
         if (vector.Length != _dimensions)
-            throw new ArgumentException($"Vector has {vector.Length} dimensions, expected {_dimensions}");
-
-        var result = new byte[_dimensions];
-        for (int d = 0; d < _dimensions; d++)
         {
-            float normalized = (vector[d] - _min[d]) * _scale[d];
-            result[d] = (byte)Math.Clamp(normalized, 0f, 255f);
+            throw new ArgumentException($"Vector has {vector.Length} dimensions, expected {_dimensions}");
         }
 
-        return result;
+        if (destination.Length < _dimensions)
+        {
+            throw new ArgumentException(
+                $"Quantized destination holds {destination.Length} bytes, expected {_dimensions}",
+                nameof(destination));
+        }
+
+        for (int d = 0; d < _dimensions; d++)
+        {
+            float normalized = (vector[d] - _min![d]) * _scale![d];
+            destination[d] = (byte)Math.Clamp(normalized, 0f, 255f);
+        }
     }
 
     /// <inheritdoc />

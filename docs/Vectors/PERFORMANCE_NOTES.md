@@ -292,3 +292,39 @@ Median of 3 runs, range in brackets:
   three repeated runs above are the check on it.
 - `EnableQueryCache` is off for both arms: with it on (the product default) a repeated identical query is answered
   from the cache and measures nothing.
+
+## 8. Scalar-quantized traversal (issue #966, spec 016 §3 G9 / FR-016, plan §E8 step 1, task T044)
+
+**Status: spike measured at 2 000 vectors, the 1M-vector measurement is still pending (T045), the decision is still
+open (T046).** Nothing on-disk is built, and no documentation claims an SSD/mmap engine.
+
+**What was wired.** `DiskAnnConfig.Quantization = none|sq8` and `DiskAnnConfig.RescoreDepth`: with `sq8` the graph
+calibrates the existing `ScalarQuantizer` over its vectors, keeps one byte per dimension beside the float32 store and
+traverses the codes (asymmetric: exact query, quantized target), then re-measures its best `rescore_depth` candidates
+against the float32 vectors before the answer is cut to k. Default is `none` and the manifest carries neither field,
+so every artifact built before #966 keeps its id; `sq8` records `quantization = "sq8"` and the depth in the physical
+plan, so two quantized builds are two artifacts.
+
+**Measured (2026-12-28, one dev machine, Release build, `tests/SharpCoreDB.VectorSearch.Tests/DiskAnnQuantizationTests.cs`,
+corpus `n = 2 000`, `dims = 16`, `R = 32`, `L_build = 64`, 2 passes, 40 queries, k = 10):**
+
+| arm | recall@10 at `L_search = 64` |
+|---|---|
+| `quantization = none` (exact traversal) | 100.0 % |
+| `sq8`, `rescore_depth = 64` | 100.0 % |
+| `sq8`, `rescore_depth = 0` (no re-score) | 99.5 % |
+
+- Worst absolute deviation of a reported distance from the exact cosine distance: **0** with a re-score depth of 10
+  (the exact value), **0.0071** with none. The re-score is what makes the depth a real knob.
+- Traversal footprint: the codes are **1 byte per dimension** (32 000 B for this corpus) against **4 bytes**
+  (128 000 B) for the float32 vectors — 4× smaller, plus 196 B of calibration.
+- **The in-memory total does not shrink.** The float32 vectors stay for the re-score, the prune and the medoid, so the
+  quantized index holds both: `EstimatedMemoryBytes` 396 492 B against 365 028 B for the unquantized one. The 4×
+  becomes a total saving only when the full-precision store stops living in RAM — which is exactly the step T045's
+  1M-vector number decides.
+- At 1 536 dimensions the same arithmetic is 1 536 B/vector of codes against 6 144 B/vector of floats: ~1.5 GB against
+  ~6.1 GB for 1M vectors. **That is arithmetic, not a measurement** — T045 is what has to confirm it.
+
+**Not measured here:** 1M vectors (memory, build time, qps, both encryption arms) — T045; SQL/DDL exposure of the two
+knobs (no `USING DISKANN ( quantization = sq8 )` key yet); the v1 graph component cannot carry a quantized graph
+(`ToGraphBytes` refuses it, so a quantized index is rebuilt on reopen rather than restored).

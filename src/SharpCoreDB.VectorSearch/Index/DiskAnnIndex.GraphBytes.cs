@@ -50,6 +50,16 @@ public sealed partial class DiskAnnIndex
     {
         lock (_writeLock)
         {
+            if (IsQuantized)
+            {
+                // Issue #966: the v1 component has no room for the codes or the calibration, and reading it back would
+                // build an exact graph under a manifest that says sq8 — a silent lie about what the artifact answers
+                // with. Refusing keeps the two apart until the component grows a version for it.
+                throw ArtifactException.Unsupported(
+                    $"a diskann graph with quantization = '{_config.Quantization.ToManifestName()}' cannot travel " +
+                    $"in the v{GraphVersion} graph component: its codes and calibration would be dropped on the way back");
+            }
+
             if (TombstoneCount > 0)
             {
                 // Row order must equal slot order for the adjacency to mean anything.
