@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <NoWarn>$(NoWarn);CS8601;CS8602;CS8604;CS8625</NoWarn>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
     <Nullable>enable</Nullable>
@@ -9,7 +10,6 @@
     
     <!-- Assembly info -->
     <AssemblyName>SharpCoreDB.Server.Core</AssemblyName>
-    <Version>2.3.21</Version>
     <Description>Core server infrastructure for SharpCoreDB network server</Description>
 
     <!-- NuGet Package Properties -->

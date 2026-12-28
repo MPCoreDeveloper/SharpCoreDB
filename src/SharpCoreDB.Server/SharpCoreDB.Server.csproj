@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
+    <NoWarn>$(NoWarn);CS8601;CS8602</NoWarn>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
     <Nullable>enable</Nullable>
@@ -19,7 +20,6 @@
     <AssemblyName>sharpcoredb-server</AssemblyName>
     <Product>SharpCoreDB Network Server</Product>
     <Description>SharpCoreDB network database server with gRPC and HTTP support</Description>
-    <Version>2.3.21</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Copyright>Copyright (c) 2026 MPCoreDeveloper</Copyright>

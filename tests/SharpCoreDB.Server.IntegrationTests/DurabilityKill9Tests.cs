@@ -583,13 +583,13 @@ public sealed class DurabilityKill9Tests
         {
             for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
             {
-                if (File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.sln")))
+                if ((File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.slnx")) || File.Exists(Path.Combine(directory.FullName, "SharpCoreDB.sln"))))
                 {
                     return directory.FullName;
                 }
             }
 
-            throw new XunitException($"no SharpCoreDB.sln above {AppContext.BaseDirectory}");
+            throw new XunitException($"no SharpCoreDB.slnx above {AppContext.BaseDirectory}");
         }
     }
 }

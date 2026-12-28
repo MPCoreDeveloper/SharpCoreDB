@@ -14,7 +14,7 @@ the remaining measured differences, hygiene, and the convergence epic last.
 - **Stack**: C# 15 / `net11.0`; xunit.v3 through the Microsoft.Testing.Platform executable (`dotnet test` does not work
   here — run `tests/SharpCoreDB.Tests/bin/Release/net11.0/SharpCoreDB.Tests.exe -filterVSTest
   'FullyQualifiedName~<class>'`). CI builds `SharpCoreDB.CI.slnf` with `--configfile NuGet.Config
-  /p:UseLocalProjectReferences=true`.
+  /p:UseSharpCoreDBPackage=false`.
 - **Reference**: live SQLite 3.x through the project's oracle (`SqliteSyntaxOracleTests`, `SqliteOracleHarness`) for the
   SQL findings; PostgreSQL 18 for the SQLSTATE table (#980).
 - **Layouts**: every statement finding is on the directory layout unless the issue says single-file; every acceptance

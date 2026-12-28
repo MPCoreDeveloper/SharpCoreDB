@@ -290,7 +290,7 @@ public sealed class DocumentationConsistencyTests
 
         while (current is not null)
         {
-            if (File.Exists(Path.Combine(current.FullName, "SharpCoreDB.sln")))
+            if ((File.Exists(Path.Combine(current.FullName, "SharpCoreDB.slnx")) || File.Exists(Path.Combine(current.FullName, "SharpCoreDB.sln"))))
             {
                 return Path.Combine([current.FullName, .. segments]);
             }

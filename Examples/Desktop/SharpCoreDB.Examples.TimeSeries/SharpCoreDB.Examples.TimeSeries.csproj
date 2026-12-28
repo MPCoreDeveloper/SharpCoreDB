@@ -6,16 +6,14 @@
     <LangVersion>15.0</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == '' and Exists('..\..\..\src\SharpCoreDB\SharpCoreDB.csproj')">true</UseLocalSharpCoreDbSources>
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == ''">false</UseLocalSharpCoreDbSources>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' == 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' != 'true'">
     <ProjectReference Include="..\..\..\src\SharpCoreDB\SharpCoreDB.csproj" />
     <ProjectReference Include="..\..\..\src\SharpCoreDB.Serilog.Sinks\SharpCoreDB.Serilog.Sinks.csproj" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' != 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' == 'true'">
     <PackageReference Include="SharpCoreDB" />
     <PackageReference Include="SharpCoreDB.Serilog.Sinks" />
   </ItemGroup>

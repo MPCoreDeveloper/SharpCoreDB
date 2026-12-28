@@ -110,7 +110,7 @@ jobs:
               --configuration Release
               --output ./artifacts
               /p:ContinuousIntegrationBuild=true
-              /p:UseLocalProjectReferences=true
+              /p:UseSharpCoreDBPackage=false
               --configfile NuGet.Config)
         if [ -n "${VERSION:-}" ]; then
           args+=("/p:Version=${VERSION}")

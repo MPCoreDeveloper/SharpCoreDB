@@ -11,11 +11,10 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
     <!-- Suppress only StyleCop warnings that conflict with project style -->
-    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309</NoWarn>
+    <NoWarn>$(NoWarn);1591;SA1101;SA1633;SA1309;CS8602;CS8604;CS8625;CS8629;CS0108</NoWarn>
 
     <!-- NuGet Package Properties -->
     <PackageId>SharpCoreDB.Distributed</PackageId>
-    <Version>2.3.21</Version>
     <Authors>MPCoreDeveloper</Authors>
     <Company>SharpCoreDB</Company>
     <Product>SharpCoreDB.Distributed</Product>

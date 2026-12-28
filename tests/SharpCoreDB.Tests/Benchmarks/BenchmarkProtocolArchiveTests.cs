@@ -297,7 +297,7 @@ public sealed class BenchmarkProtocolArchiveTests
         var current = new DirectoryInfo(AppContext.BaseDirectory);
         while (current is not null)
         {
-            if (File.Exists(Path.Combine(current.FullName, "SharpCoreDB.sln")))
+            if ((File.Exists(Path.Combine(current.FullName, "SharpCoreDB.slnx")) || File.Exists(Path.Combine(current.FullName, "SharpCoreDB.sln"))))
             {
                 return current.FullName;
             }

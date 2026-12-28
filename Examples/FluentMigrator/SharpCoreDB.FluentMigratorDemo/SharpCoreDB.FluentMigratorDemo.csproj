@@ -9,18 +9,16 @@
     <Version>2.1.0</Version>
     <IsPackable>false</IsPackable>
     <!-- Set to true to use local source projects instead of NuGet packages -->
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == '' and Exists('..\..\..\src\SharpCoreDB\SharpCoreDB.csproj')">true</UseLocalSharpCoreDbSources>
-    <UseLocalSharpCoreDbSources Condition="'$(UseLocalSharpCoreDbSources)' == ''">false</UseLocalSharpCoreDbSources>
   </PropertyGroup>
 
   <!-- Local development: reference source projects directly -->
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' == 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' != 'true'">
     <ProjectReference Include="..\..\..\src\SharpCoreDB\SharpCoreDB.csproj" />
     <ProjectReference Include="..\..\..\src\SharpCoreDB.Extensions\SharpCoreDB.Extensions.csproj" />
   </ItemGroup>
 
   <!-- NuGet: use published packages -->
-  <ItemGroup Condition="'$(UseLocalSharpCoreDbSources)' != 'true'">
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' == 'true'">
     <PackageReference Include="SharpCoreDB" />
     <PackageReference Include="SharpCoreDB.Extensions" />
   </ItemGroup>

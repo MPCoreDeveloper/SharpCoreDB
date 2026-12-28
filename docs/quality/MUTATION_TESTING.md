@@ -28,9 +28,9 @@ reported separately so an untested file cannot look "survived".
 1. **`test-projects` is forbidden in solution context.** A root config that points at
    `SharpCoreDB.slnx` makes Stryker spin up a test server per test project (28 here) over MTP and it never
    completes the handshake. The stall is in the solution mode, not in the tests.
-2. **Config paths resolve relative to the working directory, not to the config file**, and this repository
-   has **two root solutions** (`SharpCoreDB.sln`, `SharpCoreDB.slnx`; `SharpCoreDB.CI.slnf` targets the
-   `.slnx`). A root-level config cannot unambiguously target one test project.
+2. **Config paths resolve relative to the working directory, not to the config file**, and the root
+   solution (`SharpCoreDB.slnx`, which `SharpCoreDB.CI.slnf` targets) holds 28 test projects. A
+   root-level config cannot target one of them.
 
 So: **run `dotnet stryker` from the test-project directory**, and let it pick up the config beside the
 `.csproj`. `mutate` patterns are matched against Stryker's own path view, so use path-agnostic globs
