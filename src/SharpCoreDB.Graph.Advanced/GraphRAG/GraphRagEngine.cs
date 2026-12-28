@@ -25,6 +25,7 @@ public class GraphRagEngine
     private readonly string _graphTableName;
     private readonly string _embeddingTableName;
     private readonly int _embeddingDimensions;
+    private readonly GraphRagSqlOptions? _options;
 
     /// <summary>
     /// Initializes a new instance of the GraphRAG engine.
@@ -33,11 +34,17 @@ public class GraphRagEngine
     /// <param name="graphTableName">Name of the table containing graph edges.</param>
     /// <param name="embeddingTableName">Name of the table containing node embeddings.</param>
     /// <param name="embeddingDimensions">Dimensions of the embedding vectors.</param>
+    /// <param name="options">
+    /// Optional GraphRAG options (issue #964): their <see cref="GraphRagSqlOptions.UseVectorIndex"/> opt-in decides
+    /// whether the semantic leg answers from the vector index the embedding table declares. <see langword="null"/>
+    /// keeps today's cache/scan answers.
+    /// </param>
     public GraphRagEngine(
         Database database,
         string graphTableName,
         string embeddingTableName,
-        int embeddingDimensions)
+        int embeddingDimensions,
+        GraphRagSqlOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentException.ThrowIfNullOrWhiteSpace(graphTableName);
@@ -49,7 +56,28 @@ public class GraphRagEngine
         _graphTableName = graphTableName;
         _embeddingTableName = embeddingTableName;
         _embeddingDimensions = embeddingDimensions;
+        _options = options;
     }
+
+    /// <summary>
+    /// Runs the semantic leg through the options this engine was created with, so the
+    /// <see cref="GraphRagSqlOptions.UseVectorIndex"/> opt-in reaches the index-answering overload of
+    /// <see cref="VectorSearchIntegration"/>.SemanticSimilaritySearchAsync (issue #964). Without options this is the
+    /// cache/scan overload, byte for byte.
+    /// </summary>
+    /// <param name="queryEmbedding">Query embedding vector.</param>
+    /// <param name="topK">Number of results to ask for.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The semantic candidates, best first.</returns>
+    private Task<List<(ulong nodeId, double similarityScore)>> SemanticSearchAsync(
+        float[] queryEmbedding,
+        int topK,
+        CancellationToken cancellationToken) =>
+        _options is null
+            ? VectorSearchIntegration.SemanticSimilaritySearchAsync(
+                _database, _embeddingTableName, queryEmbedding, topK, cancellationToken)
+            : VectorSearchIntegration.SemanticSimilaritySearchAsync(
+                _database, _embeddingTableName, queryEmbedding, _options, topK, cancellationToken);
 
     /// <summary>
     /// Performs comprehensive GraphRAG search combining semantic similarity with graph context.
@@ -74,9 +102,9 @@ public class GraphRagEngine
         ArgumentNullException.ThrowIfNull(queryEmbedding);
         if (topK <= 0) throw new ArgumentOutOfRangeException(nameof(topK));
 
-        // Step 1: Perform semantic similarity search
-        var semanticResults = await VectorSearchIntegration.SemanticSimilaritySearchAsync(
-            _database, _embeddingTableName, queryEmbedding, topK * 2, cancellationToken); // Get more for ranking
+        // Step 1: Perform semantic similarity search (issue #964: the index leg when the options opt in).
+        // Twice the requested k, so the ranking below still has candidates to choose from.
+        var semanticResults = await SemanticSearchAsync(queryEmbedding, topK * 2, cancellationToken);
 
         if (semanticResults.Count == 0)
         {
@@ -168,8 +196,7 @@ public class GraphRagEngine
                 // For now, use mock embedding - in production, extract from result
                 var mockEmbedding = VectorSearchIntegration.GenerateMockEmbeddings([nodeId], _embeddingDimensions)[0].Embedding;
 
-                semanticNeighbors = await VectorSearchIntegration.SemanticSimilaritySearchAsync(
-                    _database, _embeddingTableName, mockEmbedding, topK: 10, cancellationToken: cancellationToken);
+                semanticNeighbors = await SemanticSearchAsync(mockEmbedding, 10, cancellationToken);
             }
         }
 

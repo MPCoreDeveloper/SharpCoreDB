@@ -49,6 +49,18 @@ public sealed class HybridGraphVectorOptimizer
     private const double GraphTraversalCostPerRow = 0.001; // ~1μs per ROWREF lookup
 
     /// <summary>
+    /// The cost of fetching one hit's row by key, in milliseconds (~1μs) — the row fetch an index answered top-k adds
+    /// on top of the graph walk (issue #964).
+    /// </summary>
+    private const double IndexRowFetchCostPerRow = 0.001;
+
+    /// <summary>
+    /// The search width an index-shaped estimate assumes: the HNSW <c>ef_search</c> / DiskANN <c>L_search</c> default
+    /// of <c>VectorSearchOptions</c> (<c>DefaultEfSearch</c> is 50) — the beam one query walks with (issue #964).
+    /// </summary>
+    private const double IndexSearchListSize = 50;
+
+    /// <summary>
     /// Analyzes a query to detect graph and vector operations.
     /// Provides optimization recommendations based on cardinality estimation.
     /// </summary>
@@ -83,8 +95,14 @@ public sealed class HybridGraphVectorOptimizer
             hint.GraphTraversalCost = graphCost;
             hint.VectorSearchCost = vectorCost;
 
-            // Execute the more selective filter first
-            if (graphCost.SelectivityRatio < vectorCost.SelectivityRatio)
+            // Execute the more selective filter first. With a vector index that rule is no longer the whole story
+            // (issue #964): the index-shaped vector cost is log-shaped, so the order is decided by the two estimates.
+            // Without an index the comparison is the selectivity one it always was, byte for byte.
+            bool graphFirst = tableStats?.HasVectorIndex == true
+                ? IsGraphFirstCheaper(graphCost, vectorCost)
+                : graphCost.SelectivityRatio < vectorCost.SelectivityRatio;
+
+            if (graphFirst)
             {
                 hint.RecommendedOrder = ExecutionOrder.GraphThenVector;
                 hint.RecommendedOrder_Reason = $"Graph reduces {graphCost.SelectivityRatio:P1} of rows (cost: {graphCost.EstimatedCostMs:F3}ms); " +
@@ -138,7 +156,8 @@ public sealed class HybridGraphVectorOptimizer
     }
 
     /// <summary>
-    /// Estimates the cost of executing vector search.
+    /// Estimates the cost of executing vector search: log-shaped when the table declares a vector index, one distance
+    /// computation per row when it does not (issue #964).
     /// </summary>
     private static OperationCost EstimateVectorSearchCost(TableStatistics? tableStats)
     {
@@ -151,9 +170,45 @@ public sealed class HybridGraphVectorOptimizer
 
         cost.EstimatedCardinality = cardinality;
         cost.SelectivityRatio = selectivity;
-        cost.EstimatedCostMs = tableSize * VectorSearchCostPerRow; // All rows must be scanned
+
+        // Issue #964: TableStatistics.HasVectorIndex was ignored here, so a table with an index was costed as a full
+        // cosine scan. With an index the leg is a graph walk plus a row fetch per hit; without one the estimate is the
+        // scan it always was, byte for byte.
+        cost.EstimatedCostMs = tableStats?.HasVectorIndex == true
+            ? IndexedVectorSearchCostMs(tableSize, cardinality)
+            : tableSize * VectorSearchCostPerRow; // All rows must be scanned
 
         return cost;
+    }
+
+    /// <summary>
+    /// The cost of a vector leg a declared index answers (issue #964): a graph walk of <c>log2(rows) × L_search</c>
+    /// distance computations, plus one keyed row fetch per returned row — the fetch that turns a hit into a row
+    /// without materialising the table (issue #962).
+    /// </summary>
+    /// <param name="tableSize">The table's row count.</param>
+    /// <param name="cardinality">The rows the vector leg is estimated to return.</param>
+    /// <returns>The estimated cost in milliseconds.</returns>
+    private static double IndexedVectorSearchCostMs(long tableSize, long cardinality)
+    {
+        var walk = Math.Log2(Math.Max(tableSize, 1)) * IndexSearchListSize;
+        return (walk * VectorSearchCostPerRow) + (cardinality * IndexRowFetchCostPerRow);
+    }
+
+    /// <summary>
+    /// Whether running the graph leg first is the cheaper order when the vector index exists (issue #964): the
+    /// graph-then-vector order pays the graph traversal plus a per-row distance computation for every row it kept
+    /// (the index cannot serve a top-k narrowed by a traversal), the vector-then-graph order pays the index search plus
+    /// one graph lookup per hit.
+    /// </summary>
+    /// <param name="graphCost">The estimated graph traversal cost.</param>
+    /// <param name="vectorCost">The estimated (index-shaped) vector cost.</param>
+    /// <returns><see langword="true"/> when the graph leg should run first.</returns>
+    private static bool IsGraphFirstCheaper(OperationCost graphCost, OperationCost vectorCost)
+    {
+        var graphThenVector = graphCost.EstimatedCostMs + (graphCost.EstimatedCardinality * VectorSearchCostPerRow);
+        var vectorThenGraph = vectorCost.EstimatedCostMs + (vectorCost.EstimatedCardinality * GraphTraversalCostPerRow);
+        return graphThenVector <= vectorThenGraph;
     }
 }
 
