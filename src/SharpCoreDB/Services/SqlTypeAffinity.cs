@@ -135,6 +135,10 @@ internal static class SqlTypeAffinity
             "ULID" => DataType.Ulid,
             "ROWREF" => DataType.RowRef,
             "VECTOR" => DataType.Vector,
+
+            // Issue #957: a declared json column is TEXT (SQLite's JSON1 works on text) that the write path validates
+            // with the tier-0 JSON model; the declaration itself is read from the stored CREATE TABLE text.
+            "JSON" => DataType.String,
             _ => ResolveBySqliteAffinity(upper, integerAffinity),
         };
     }

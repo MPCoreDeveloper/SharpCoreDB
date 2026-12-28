@@ -45,6 +45,22 @@ public partial class Table
         this.RecordIndexUsage(column, isScan: true, rowsReturned);
 
     /// <summary>
+    /// Counts a point lookup served by one named catalogue index that is not the engine's per-column access path —
+    /// a JSON path index (issue #957), whose buckets are keyed by a path rather than by a column value.
+    /// </summary>
+    /// <param name="indexName">The catalogue index name that answered.</param>
+    /// <param name="rowsReturned">The number of index positions the lookup produced.</param>
+    internal void RecordIndexNameSeek(string indexName, long rowsReturned)
+    {
+        if (string.IsNullOrEmpty(indexName))
+        {
+            return;
+        }
+
+        this.indexUsage.GetOrAdd(indexName, static _ => new IndexUsageCounter()).RecordSeek(rowsReturned);
+    }
+
+    /// <summary>
     /// Counts a point lookup served by the primary-key lookup path, crediting the key's own index rows whatever the key
     /// column is called (spec D5).
     /// </summary>

@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **JSON path indexes and the declared `json` column type (issue #957, SQL/JSON tier 4).**
+  `CREATE JSON INDEX [IF NOT EXISTS] name ON table(column) FOR ('$.path')` — the statement SQL Server 2025 adds and
+  EF Core 11 emits for `HasIndex("Contact.Address.City")` over a `ToJson()` complex property — declares a new persisted
+  index kind (`PersistedIndexDto.JsonKind = "JSON"`, the declared path on the additive `PersistedIndexDto.Path`; no
+  persisted-format break). The column must exist and the path must be one the tier-0 path parser reads *and* select at
+  most one element; everything else is **refused by name** and registers nothing: `CREATE UNIQUE JSON INDEX`, a second
+  path (`one path per index`), a wildcard/count path (`selects more than one element`), a bad path (the tier-0
+  `JSON path error` wording is carried) and any trailing clause. The EF spelling — `[IX_…]`/`[Customers]`/`[Contact]`
+  and the T-SQL Unicode literal `FOR (N'$.Address.City')` — is accepted. The declaration is catalogued on both storage
+  layouts, survives a reopen, is reported by `information_schema.indexes` as `index_type = 'JSON'` with the new
+  `index_path` column (`NULL` for every other kind), is dropped by `DROP INDEX`, and `sqlite_master.sql` carries the
+  statement's text.
+  **Usage:** a single-table SELECT whose WHERE holds `json_extract(doc, '$.p') = c`, `JSON_VALUE(doc, '$.p') = c`,
+  `doc -> '$.p' = c` or `doc ->> '$.p' = c` (either operand order; a literal or a bound parameter; as one conjunct of
+  an AND) is answered from the declared index when it covers exactly that column and path: the index's value buckets
+  give the candidate rows — filed under a numeric-looking text's text *and* numeric key, so the candidate set is a
+  superset the WHERE then filters exactly as over a scan — and the lookup moves that index's `seeks` in
+  `information_schema.index_usage` / `PRAGMA index_usage`. A predicate on another path, a table without the index, and
+  a column that holds a malformed document (which would swallow SQLite's `malformed JSON`) all scan. The buckets are
+  derived from the rows and stamped with the table's mutation counters (`_cachedRowCount`/`_updatedRowCount`/
+  `_deletedRowCount`), so an INSERT, UPDATE or DELETE rebuilds them on the next lookup: a row whose path value changes
+  moves bucket. Single-file tables carry the declaration but scan (they have no index engine).
+  **Declared type:** `CREATE TABLE t(doc json)` is a TEXT column (`SqlTypeAffinity` maps `json` → `DataType.String`)
+  validated on write with the tier-0 JSON model — malformed input is refused with that message on INSERT and UPDATE,
+  on both layouts — reported as `data_type = 'json'` (and `udt_name = 'json'`) by `information_schema.columns`, and
+  round-trips its declaration through the stored CREATE TABLE text.
+  Pinned by `tests/SharpCoreDB.Tests/Schema/JsonPathIndexTests.cs` (16 cases: the catalogue row and its `index_path` on
+  directory and single-file plus a reopen, the EF spelling with `[brackets]` and `N'$.…'`, `DROP INDEX` with the query
+  still answering, `IF NOT EXISTS`, the `json_extract` equality moving the index's `seeks` while another path leaves
+  them at zero, exactness across INSERT/UPDATE/DELETE, the rebuild on reopen, the declared `json` type's refusals and
+  reporting, and every by-name refusal). Suites: `JsonPathIndexTests` **16/16**; the JSON / `information_schema` /
+  `TsqlIndexCatalog` / `SchemaCollections` classes **197/197**; the index classes **559/559** (6 pre-existing skips,
+  0 failures). Not done here: composite JSON indexes over several paths, range predicates on a path (equality only),
+  expression-path indexes (`CREATE INDEX … (json_extract(doc, '$.p'))`), the EF migration operation
+  `CreateJsonIndexOperation` (#950), `MvccTable`, and index-usage narrowing for single-file tables. Known gap left in
+  tier 0: the `->` / `->>` operators in a WHERE are mis-parsed by `EnhancedSqlParser` (`doc ->> '$.p'` reads as
+  `>>` over `doc - …`) and answer no rows through the legacy WHERE evaluator, so the index serves the
+  `json_extract` / `JSON_VALUE` spellings only until that parse is fixed.
+
 
 - **EF Core 11 type and member/method translation parity (issue #948, spec 014 FR-6).** The provider now maps the two
   EF Core 11 types and translates the members and methods the SQLite and SQL Server providers gained, each pinned by a

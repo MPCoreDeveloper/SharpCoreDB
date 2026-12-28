@@ -106,6 +106,9 @@ public partial class Table
             }
         }
 
+        // Issue #957: a declared json column is TEXT whose value must be well-formed JSON.
+        JsonColumnGuard.ValidateRow(this, row);
+
         Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.Validate, validateStart);
 
         // Serialize row data (outside lock) - WP13: exact-size allocation, no pool + copy.
@@ -2233,16 +2236,36 @@ public partial class Table
             }
         }
 
+        // Issue #957: a declared json column is TEXT whose value must be well-formed JSON. The check reads the row as
+        // it would be written (the update applied to it) and costs nothing on a table that declares no json column.
+        var updatedRow = JsonColumnGuard.JsonColumns(this).Count > 0
+            ? MergeUpdatedRow(row, updates)
+            : null;
+        if (updatedRow is not null)
+        {
+            JsonColumnGuard.ValidateRow(this, updatedRow);
+        }
+
         if (hasCheckConstraints)
         {
-            var updatedRow = new Dictionary<string, object>(row, row.Comparer);
-            foreach (var (column, value) in updates)
-            {
-                updatedRow[column] = value;
-            }
-
-            ValidateUpdatedRow(updatedRow);
+            ValidateUpdatedRow(updatedRow ?? MergeUpdatedRow(row, updates));
         }
+    }
+
+    /// <summary>The row as an UPDATE would leave it: the existing row with the assignments applied (issue #957).</summary>
+    /// <param name="row">The existing row.</param>
+    /// <param name="updates">The assignments.</param>
+    /// <returns>The merged row.</returns>
+    private static Dictionary<string, object> MergeUpdatedRow(
+        Dictionary<string, object> row, Dictionary<string, object> updates)
+    {
+        var updatedRow = new Dictionary<string, object>(row, row.Comparer);
+        foreach (var (column, value) in updates)
+        {
+            updatedRow[column] = value;
+        }
+
+        return updatedRow;
     }
 
     private void ValidateUpdatedRow(Dictionary<string, object> row)
@@ -3391,6 +3414,9 @@ public partial class Table
                             throw new InvalidOperationException($"Table CHECK constraint violation: {checkExpr}");
                         }
                     }
+
+                    // Issue #957: a declared json column is TEXT whose value must be well-formed JSON.
+                    JsonColumnGuard.ValidateRow(this, row);
 
                         // Serialize (WP13: exact-size allocation, no pool + copy). The columnar
                         // branch patches only the updated fields at their actual offsets instead.
@@ -6820,6 +6846,9 @@ public partial class Table
                 }
             }
 
+            // Issue #957: a declared json column is TEXT whose value must be well-formed JSON.
+            JsonColumnGuard.ValidateRow(this, row);
+
             // Serialize the updated row. When the table has no computed generated columns, try an
             // in-place patch of just the SET fields (Issue #6) so the columnar slot is overwritten
             // without a new version. A computed column that depends on a SET column must be re-encoded
@@ -7056,7 +7085,15 @@ public partial class Table
     }
 
     /// <summary>Forgets the cached virtual rowid maximum; the next allocation scans the table once (issue #850).</summary>
-    internal void InvalidateVirtualRowIdCache() => _virtualRowIdMaxCache = -1;
+    internal void InvalidateVirtualRowIdCache()
+    {
+        _virtualRowIdMaxCache = -1;
+
+        // Issue #957: a write that reaches here rewrote a row — an in-place UPDATE moves neither the row count nor the
+        // append counters, so the JSON path indexes' own stamp cannot notice it; their buckets are dropped instead and
+        // rebuilt from the rows on the next lookup.
+        this.InvalidateJsonPathIndexes();
+    }
 
     /// <summary>Whether a WHERE/ORDER fragment names the internal <c>_rowid</c> column.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

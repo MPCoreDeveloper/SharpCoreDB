@@ -161,13 +161,19 @@ public sealed class PersistedIndexDto
     /// <summary>The <see cref="Kind"/> of a vector index.</summary>
     public const string VectorKind = "VECTOR";
 
+    /// <summary>
+    /// The <see cref="Kind"/> of a JSON path index — <c>CREATE JSON INDEX … FOR ('$.path')</c> (issue #957, SQL/JSON
+    /// tier 4). Additive: a definition written before this kind existed never carries it.
+    /// </summary>
+    public const string JsonKind = "JSON";
+
     /// <summary>Gets or sets the declared index name.</summary>
     public string? Name { get; set; }
 
     /// <summary>Gets or sets the indexed columns, in declaration order.</summary>
     public List<string>? Columns { get; set; }
 
-    /// <summary>Gets or sets the index kind: <c>HASH</c>, <c>BTREE</c> or <c>VECTOR</c>.</summary>
+    /// <summary>Gets or sets the index kind: <c>HASH</c>, <c>BTREE</c>, <c>VECTOR</c> or <c>JSON</c>.</summary>
     public string? Kind { get; set; }
 
     /// <summary>
@@ -212,6 +218,13 @@ public sealed class PersistedIndexDto
     /// </para>
     /// </summary>
     public SortedDictionary<string, string>? Parameters { get; set; }
+
+    /// <summary>
+    /// Gets or sets the JSON path of a <see cref="JsonKind"/> index — the <c>'$.a.b'</c> of
+    /// <c>CREATE JSON INDEX … FOR ('$.a.b')</c> (issue #957) — exactly as the statement wrote it, or
+    /// <see langword="null"/> for every other index kind.
+    /// </summary>
+    public string? Path { get; set; }
 
     /// <summary>Gets or sets the statement that declared it, so a rebuild is exact.</summary>
     public string? Sql { get; set; }

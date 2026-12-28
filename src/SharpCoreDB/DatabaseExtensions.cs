@@ -1823,6 +1823,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
+        // Issue #957: CREATE JSON INDEX name ON table(column) FOR ('$.path') — the JSON path index. Single-file storage
+        // has no index engine, so the declaration is recorded in the catalog block (as CREATE INDEX is), which is what
+        // information_schema.indexes and the reopened handle report; the query scans.
+        if (sqlSpan.StartsWith("CREATE JSON INDEX", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteCreateJsonIndexInternal(sql);
+            return;
+        }
+
         // CREATE VIEW / CREATE MATERIALIZED VIEW / DROP VIEW and the procedure pair are catalog DDL: the parser owns
         // the registries, and the result is persisted to the catalog block straight after the statement, so the next
         // handle — which is what a studio's metadata route opens — sees it.
@@ -2974,6 +2983,64 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
             _tables.Remove(tableName);
             this.DeleteSingleFileTableArtifacts(tableName);
+        }
+    }
+
+    /// <summary>
+    /// Executes <c>CREATE JSON INDEX [IF NOT EXISTS] name ON table(column) FOR ('$.path')</c> on single-file storage
+    /// (issue #957). The statement is read by the same reader the directory parser uses
+    /// (<see cref="SqlParser.ParseCreateJsonIndex"/>), so both layouts accept and refuse the same statements; the
+    /// declaration is recorded and the catalog block rewritten, so the next handle reports it.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    private void ExecuteCreateJsonIndexInternal(string sql)
+    {
+        var (indexName, tableName, columnName, path, ifNotExists) = SqlParser.ParseCreateJsonIndex(sql);
+        if (!_tables.TryGetValue(tableName, out var table))
+        {
+            throw new InvalidOperationException($"Table {tableName} does not exist");
+        }
+
+        if (!table.Columns.Contains(columnName, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Column '{columnName}' does not exist in table '{tableName}'");
+        }
+
+        if (ifNotExists && table.RegisteredIndexDefinitions.Any(existing =>
+            existing.Name is { } declared && declared.Equals(indexName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var previousDefinition = table.RegisteredIndexDefinitions.FirstOrDefault(
+            existing => string.Equals(existing.Name, indexName, StringComparison.OrdinalIgnoreCase));
+
+        table.RegisterIndexDefinition(new PersistedIndexDto
+        {
+            Name = indexName,
+            Columns = [columnName],
+            Kind = PersistedIndexDto.JsonKind,
+            Path = path,
+            IsUnique = false,
+            Sql = sql,
+        });
+
+        PersistTableCatalog(tableName, table);
+
+        // Issue #974 follow-up (D1): a CREATE JSON INDEX inside an open transaction joins it — ROLLBACK drops the
+        // declaration again (or puts back the one it replaced) and rewrites the catalog entry.
+        if (_isBatchUpdateActive)
+        {
+            Services.DdlTransactionLog.For(this).Record(undo: () =>
+            {
+                table.RemoveIndexDefinition(indexName);
+                if (previousDefinition is not null)
+                {
+                    table.RegisterIndexDefinition(previousDefinition);
+                }
+
+                PersistTableCatalog(tableName, table);
+            });
         }
     }
 

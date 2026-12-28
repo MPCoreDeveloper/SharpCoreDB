@@ -1092,6 +1092,15 @@ public partial class SqlParser
             cursor = afterUnique;
         }
 
+        // Issue #957: CREATE UNIQUE JSON INDEX is refused by name — a JSON path index accelerates a path lookup and
+        // never constrains the rows, so it cannot be unique. (`CREATE INDEX json ON …` — an index *named* json — is
+        // not this statement and stays an ordinary index.)
+        if (isUnique && SqlIdentifierScanner.TrySkipKeyword(text, cursor, "JSON", out _))
+        {
+            throw new InvalidOperationException(
+                "CREATE UNIQUE JSON INDEX is not supported: a JSON path index accelerates a path lookup and cannot be unique");
+        }
+
         // SQL Server spells the index kind between UNIQUE and INDEX: CREATE [UNIQUE] [NON]CLUSTERED INDEX. A NONCLUSTERED
         // index is what every index here is, so the keyword is accepted and changes nothing. A CLUSTERED index is the
         // table's own ordering, which in SharpCoreDB is the declared primary key's — refusing it with its own message
