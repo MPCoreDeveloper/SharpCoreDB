@@ -49,10 +49,6 @@
     <Project Path="Examples/EventSourcing/OrderManagement/OrderManagement.csproj" />
   </Folder>
   <Folder Name="/Examples/Web/" />
-  <Folder Name="/Examples/Web/OrchardCore/" />
-  <Folder Name="/Examples/Web/OrchardCore/SharpCoreDb.Orchardcore/">
-    <Project Path="Examples/Web/Orchardcore/SharpCoreDb.Orchardcore/SharpCoreDb.Orchardcore.csproj" />
-  </Folder>
   <Folder Name="/installers/" />
   <Folder Name="/installers/linux/">
     <File Path="installers/linux/install.sh" />
