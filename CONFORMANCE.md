@@ -38,7 +38,7 @@ Only the packages listed here are declared; every other optional package is outs
 |---------|--------------|--------|-----------|
 | T121 WITH | Non-recursive common table expressions (including WITH before DML) | Supported | CommonTableExpressionTests, CommonTableExpressionEdgeTests |
 | T611 OLAP | Basic OLAP operations — window functions, named WINDOW, ROWS/RANGE/GROUPS frames | Supported | WindowFunctionTests, WindowFunctionErrorTests |
-| Grouped operations | ROLLUP, CUBE, GROUPING SETS, GROUPING(), aggregate FILTER, LISTAGG … WITHIN GROUP | Supported | AnsiPhase3Tests, AnsiPhase3bTests |
+| Grouped operations | ROLLUP, CUBE, GROUPING SETS, GROUPING(), aggregate FILTER, LISTAGG … WITHIN GROUP, an ORDER BY inside an aggregate's parentheses (`group_concat(x, sep ORDER BY k DESC)`, SQLite 3.44) | Supported | AnsiPhase3Tests, AnsiPhase3bTests, SqliteSyntaxOracleTests |
 | SQL/PSM procedures | CREATE PROCEDURE / EXEC stored procedures | Partial | DdlProcedureViewTriggerTests |
 | SQL/JSON | JSON query functions (JSON_VALUE, JSON_QUERY, JSON_TABLE, IS JSON) | Not supported | — |
 | SQL/XML | XML functions and XML type | Not supported | — |

@@ -19,6 +19,57 @@ public class SharpCoreDBQuerySqlGenerator : QuerySqlGenerator
     }
 
     /// <inheritdoc />
+    protected override Expression VisitExtension(Expression extensionExpression)
+    {
+        // Issue #949: an aggregate that carries its own ORDER BY (group_concat(value, separator ORDER BY key DESC)),
+        // the SQLite 3.44 spelling EF Core 11 uses for string.Join/string.Concat over a grouping.
+        if (extensionExpression is SharpCoreDBAggregateFunctionExpression aggregateFunctionExpression)
+        {
+            GenerateAggregateFunction(aggregateFunctionExpression);
+            return extensionExpression;
+        }
+
+        return base.VisitExtension(extensionExpression);
+    }
+
+    /// <summary>
+    /// Renders an aggregate call that holds an <c>ORDER BY</c> inside its parentheses:
+    /// <c>group_concat(value, separator ORDER BY key DESC, other ASC)</c> (issue #949).
+    /// </summary>
+    /// <param name="aggregateFunctionExpression">The aggregate call to render.</param>
+    private void GenerateAggregateFunction(SharpCoreDBAggregateFunctionExpression aggregateFunctionExpression)
+    {
+        Sql.Append(aggregateFunctionExpression.Name).Append("(");
+
+        for (var i = 0; i < aggregateFunctionExpression.Arguments.Count; i++)
+        {
+            if (i > 0)
+            {
+                Sql.Append(", ");
+            }
+
+            Visit(aggregateFunctionExpression.Arguments[i]);
+        }
+
+        if (aggregateFunctionExpression.Orderings.Count > 0)
+        {
+            Sql.Append(" ORDER BY ");
+
+            for (var i = 0; i < aggregateFunctionExpression.Orderings.Count; i++)
+            {
+                if (i > 0)
+                {
+                    Sql.Append(", ");
+                }
+
+                Visit(aggregateFunctionExpression.Orderings[i]);
+            }
+        }
+
+        Sql.Append(")");
+    }
+
+    /// <inheritdoc />
     protected override Expression VisitCollate(CollateExpression collateExpression)
     {
         Visit(collateExpression.Operand);

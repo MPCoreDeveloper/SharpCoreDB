@@ -120,5 +120,77 @@
       "CREATE TRIGGER trg_t AFTER INSERT ON t BEGIN UPDATE t SET b = b + 1 WHERE a = NEW.a; END"
     ],
     "query": "SELECT type, name, tbl_name FROM sqlite_master WHERE tbl_name = 't' ORDER BY type, name"
+  },
+  {
+    "name": "group_concat_order_by_desc",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'one'), (2, 'a', 'two'), (3, 'a', 'three'), (4, 'b', 'four')"
+    ],
+    "query": "SELECT grp, group_concat(v, ',' ORDER BY id DESC) AS joined FROM t GROUP BY grp ORDER BY grp"
+  },
+  {
+    "name": "group_concat_order_by_two_keys",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, k INTEGER, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 2, 'x'), (2, 'a', 1, 'y'), (3, 'a', 1, 'z'), (4, 'a', 2, 'w')"
+    ],
+    "query": "SELECT grp, group_concat(v, '|' ORDER BY k ASC, id DESC) FROM t GROUP BY grp"
+  },
+  {
+    "name": "group_concat_order_by_skips_nulls",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', NULL), (2, 'a', 'two'), (3, 'a', 'three'), (4, 'b', NULL)"
+    ],
+    "query": "SELECT grp, group_concat(v, '-' ORDER BY id DESC) FROM t GROUP BY grp ORDER BY grp"
+  },
+  {
+    "name": "group_concat_order_by_without_separator",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)",
+      "INSERT INTO t VALUES (1, 'one'), (2, 'two'), (3, 'three')"
+    ],
+    "query": "SELECT group_concat(v ORDER BY id DESC) FROM t"
+  },
+  {
+    "name": "group_concat_order_by_expression_key",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, name TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'bb'), (2, 'a', 'a'), (3, 'a', 'dddd')"
+    ],
+    "query": "SELECT grp, group_concat(name, ', ' ORDER BY length(name) DESC, name) FROM t GROUP BY grp"
+  },
+  {
+    "name": "string_agg_order_by_with_filter",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'one'), (2, 'a', 'skip'), (3, 'a', 'three')"
+    ],
+    "query": "SELECT grp, string_agg(v, ';' ORDER BY id DESC) FILTER (WHERE v <> 'skip') FROM t GROUP BY grp"
+  },
+  {
+    "name": "group_concat_order_by_inside_coalesce",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'one'), (2, 'a', 'two'), (3, 'b', NULL)"
+    ],
+    "query": "SELECT grp, COALESCE(group_concat(v, ', ' ORDER BY id DESC), '') AS joined FROM t GROUP BY grp ORDER BY grp"
+  },
+  {
+    "name": "group_concat_wrapped_in_coalesce_unordered",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'one'), (2, 'a', 'two'), (3, 'b', NULL)"
+    ],
+    "query": "SELECT grp, COALESCE(group_concat(v, ','), '') FROM t GROUP BY grp ORDER BY grp"
+  },
+  {
+    "name": "group_concat_in_concat_expression",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, v TEXT)",
+      "INSERT INTO t VALUES (1, 'a', 'one'), (2, 'a', 'two'), (3, 'b', 'four')"
+    ],
+    "query": "SELECT grp, '[' || group_concat(v, ',') || ']' FROM t GROUP BY grp ORDER BY grp"
   }
 ]

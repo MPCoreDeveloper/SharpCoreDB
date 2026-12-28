@@ -378,9 +378,19 @@ internal sealed partial class AstExecutor
     {
         var arguments = call.Call.Arguments;
         var argument = arguments.Count > 0 && arguments[0] is not ColumnReferenceNode { ColumnName: "*" } ? arguments[0] : null;
-        var rows = partition.Frame(position, evaluate)
+        var members = partition.Frame(position, evaluate)
             .Select(index => partition.Items[index])
             .Where(member => call.Filter is null || IsTruthy(evaluate(member, call.Filter)))
+            .ToList();
+
+        // `group_concat(v ORDER BY k) OVER (…)` (SQLite 3.44, issue #949): the frame's rows are sorted by the call's own
+        // ORDER BY before the aggregate reads them.
+        if (call.Call.OrderBy is { Count: > 0 } callOrderBy)
+        {
+            members = OrderFrameMembers(members, callOrderBy, evaluate);
+        }
+
+        var rows = members
             .Select(member => new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 ["v"] = argument is null ? 1L : evaluate(member, argument) ?? DBNull.Value,
@@ -389,6 +399,33 @@ internal sealed partial class AstExecutor
 
         var separator = arguments.Count > 1 ? Convert.ToString(evaluate(partition.Items[position], arguments[1]), CultureInfo.InvariantCulture) : null;
         return EvaluateAggregate(function, argument is null ? null : static row => row["v"], distinct: false, separator, rows);
+    }
+
+    /// <summary>
+    /// Sorts a window frame's row indexes by the aggregate call's own <c>ORDER BY</c> keys (issue #949), the clause
+    /// SQLite 3.44 allows inside an aggregate call: <c>group_concat(v, ',' ORDER BY k DESC) OVER (…)</c>.
+    /// </summary>
+    /// <param name="members">The frame's row indexes, in window order.</param>
+    /// <param name="orderBy">The call's key list.</param>
+    /// <param name="evaluate">Reads one expression from one row index.</param>
+    /// <returns>The row indexes sorted by the keys.</returns>
+    private static List<int> OrderFrameMembers(
+        List<int> members,
+        IReadOnlyList<OrderByItem> orderBy,
+        Func<int, ExpressionNode, object?> evaluate)
+    {
+        IOrderedEnumerable<int>? ordered = null;
+        foreach (var item in orderBy)
+        {
+            ExpressionNode? keyExpression = item.Node ?? item.Column;
+            Func<int, object?> key = keyExpression is null ? static _ => null : member => evaluate(member, keyExpression);
+            var comparer = OrderItemComparer(item);
+            ordered = ordered is null
+                ? (item.IsAscending ? members.OrderBy(key, comparer) : members.OrderByDescending(key, comparer))
+                : (item.IsAscending ? ordered.ThenBy(key, comparer) : ordered.ThenByDescending(key, comparer));
+        }
+
+        return ordered is null ? members : [.. ordered];
     }
 
     /// <summary>A whole number from a value, or null when it is not one.</summary>

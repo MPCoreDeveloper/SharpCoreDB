@@ -63,7 +63,9 @@ Views in aggregates/joins/subqueries/CTEs/UNION/nested views and declared column
 tables, views, CTEs, derived tables and quoted names; `ON CONFLICT` PK moves, target order, `DO NOTHING`, `DO UPDATE
 WHERE` and defaults; `RETURNING` (insert/update/delete, multi-row, expressions, aliases); `UPDATE ... FROM`;
 `LIMIT`/`OFFSET` expressions and comma form; CTE materialization hints, recursive CTEs and `WITH` before DML;
-window frames and aggregate `FILTER`; RIGHT/FULL JOIN; `IS [NOT] DISTINCT FROM`; `NULLS FIRST/LAST`; `VALUES`
+window frames and aggregate `FILTER`; an `ORDER BY` inside an aggregate's parentheses (SQLite 3.44:
+`group_concat(x, sep ORDER BY k DESC, …)`, issue #949); RIGHT/FULL JOIN; `IS [NOT] DISTINCT FROM`;
+`NULLS FIRST/LAST`; `VALUES`
 table constructors; compound set operations; `concat`/`concat_ws`/`iif`/`if`/`octet_length`/`hex`/`unhex`/`timediff`;
 `INSERT OR REPLACE|IGNORE` and `DEFAULT VALUES`; generated VIRTUAL/STORED columns (including SQLite's shorthand);
 `sqlite_master`/`sqlite_schema`, `PRAGMA table_info`/`index_list`/`index_info`/`foreign_key_list` and their
