@@ -1,4 +1,4 @@
-# SharpCoreDB Server Configuration Schema (2.1.0)
+# SharpCoreDB Server Configuration Schema (2.3.21)
 
 **Format:** JSON, through ASP.NET Core configuration (`appsettings.json` by default)
 **Root section:** `Server`
@@ -84,11 +84,17 @@ reduced to one database:
       "TlsCertificatePath": "./certs/server.pfx",
       "TlsPrivateKeyPath": null,
       "MinimumTlsVersion": "Tls12",
+      "AllowCleartextPasswordFallback": false,
       "JwtSecretKey": "CHANGE-ME-in-production-must-be-at-least-32-characters-long",
       "JwtExpirationHours": 24,
       "EnableApiKeys": true,
       "Users": [
-        { "Username": "admin", "PasswordHash": "<sha256-hex>", "Role": "admin" }
+        {
+          "Username": "admin",
+          "PasswordHash": "pbkdf2-sha256$600000$<salt-base64>$<hash-base64>",
+          "ScramVerifier": "SCRAM-SHA-256$4096:<salt-base64>$<stored-key-base64>:<server-key-base64>",
+          "Role": "admin"
+        }
       ]
     },
     "Logging": {
@@ -176,6 +182,7 @@ leaves this section enabled), and that combination must not be read as a duplica
 | `RequireAuthentication` | bool | — | Appears in the shipped sample; **not** a property of `SecurityConfiguration` (the binder ignores it, as it does `AuthMethods`) |
 | `TlsEnabled` | bool | `true` | Setting `false` aborts startup — see §5 |
 | `MinimumTlsVersion` | string | `Tls12` | `Tls12` (allows TLS 1.2 + 1.3) or `Tls13` (1.3 only); anything else aborts startup |
+| `AllowCleartextPasswordFallback` | bool | `false` | PostgreSQL-wire legacy compatibility switch: when `true`, users without a SCRAM verifier (legacy SHA-256 accounts) may use the cleartext password challenge inside TLS. SCRAM-capable users keep SCRAM. Leave `false` and migrate users instead |
 | `TlsCertificatePath` | string | **required** | `.pfx`, or `.crt`/`.pem` with a private key |
 | `TlsPrivateKeyPath` | string? | `null` | **Required** when the certificate is not a PFX |
 | `TlsCertificatePassword` | string? | `null` | For password-protected PFX files |
@@ -188,9 +195,20 @@ leaves this section enabled), and that combination must not be read as a duplica
 | `CertificateRoleMappings` | array | `[]` | see below |
 | `TenantEncryption` | object | disabled | see below |
 
-**`Users[]`** — `Username` (required), `PasswordHash` (required, **SHA-256 hex**, not plaintext),
-`Role` (`admin` | `writer` | `reader`, default `reader`), `TenantId` (default `default`),
-`AllowedDatabases` (default empty = wildcard; **a configured list is authoritative**), `ScopeVersion` (default `1`).
+**`Users[]`** — `Username` (required), `PasswordHash` (required; use the versioned
+`pbkdf2-sha256$<iterations>$<salt-base64>$<hash-base64>` format — legacy unsalted SHA-256 hex is still accepted
+for REST/gRPC during migration), `ScramVerifier` (optional PostgreSQL-wire SCRAM-SHA-256 verifier:
+`SCRAM-SHA-256$<iterations>:<salt-base64>$<stored-key-base64>:<server-key-base64>`), `Role` (`admin` | `writer` |
+`reader`, default `reader`), `TenantId` (default `default`), `AllowedDatabases` (default empty = wildcard; **a
+configured list is authoritative**), `ScopeVersion` (default `1`).
+
+PostgreSQL-wire authentication uses SCRAM-SHA-256 only unless `AllowCleartextPasswordFallback` is explicitly
+`true`. When `ScramVerifier` is present its keys are used directly; when it is absent the server derives the
+SCRAM keys from a `pbkdf2-sha256` `PasswordHash` without needing the plaintext. Legacy SHA-256 hex hashes
+cannot authenticate with SCRAM: migrate by writing a new PBKDF2 `PasswordHash` (`ConfiguredUserPasswordHasher.Hash`)
+or an explicit `ScramVerifier` (`ScramSha256.CreateVerifier`) while rotating the password. Rotation replaces both
+`PasswordHash` and `ScramVerifier` together. The shipped `appsettings.json` and smoke-test configuration contain
+explicit SCRAM verifiers for their sample users.
 The `AllowedDatabases` default used to be `["*"]`, and because the configuration binder *adds* JSON array items to the
 list a property starts with, `"AllowedDatabases": ["master"]` produced `["*", "master"]` — a scoped user silently had
 wildcard access. Leave the property out for wildcard access.

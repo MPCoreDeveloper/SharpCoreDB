@@ -15,7 +15,11 @@ Default target: https://127.0.0.1:8443  |  pg://127.0.0.1:5433
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
+import os
 import socket
 import ssl
 import struct
@@ -331,14 +335,105 @@ def _read_backend_message(sock) -> bytes:
     return header + _read_exact(sock, message_length - 4)
 
 
+def _send_frontend_packet(sock, packet_type: bytes, payload: bytes) -> None:
+    """Send one PostgreSQL frontend message."""
+    sock.sendall(packet_type + struct.pack(">I", len(payload) + 4) + payload)
+
+
 def _send_startup_message(sock, user: str, database: str) -> bytes:
     """Build and send a PostgreSQL startup message, return one complete server response message."""
-    params = f"user\x00{user}\x00database\x00{database}\x00\x00"
+    params = f"user\x00{user}\x00database\x00{database}\x00application_name\x00SharpCoreDB.Smoke\x00\x00"
     encoded = params.encode("utf-8")
     length = 4 + 4 + len(encoded)
     msg = struct.pack(">II", length, 196608) + encoded
     sock.sendall(msg)
     return _read_backend_message(sock)
+
+
+def _scram_attributes(message: str) -> dict[str, str]:
+    attributes: dict[str, str] = {}
+    for part in message.split(","):
+        if len(part) < 2 or part[1] != "=":
+            raise RuntimeError(f"malformed SCRAM attribute: {part!r}")
+        attributes[part[0]] = part[2:]
+    return attributes
+
+
+def _escape_scram_username(username: str) -> str:
+    return username.replace("=", "=3D").replace(",", "=2C")
+
+
+def _complete_scram_authentication(sock, first_response: bytes, user: str, password: str) -> None:
+    """Complete the SCRAM-SHA-256 exchange and verify the server signature."""
+    if first_response[:1] != b"R" or len(first_response) < 9:
+        raise RuntimeError(f"expected AuthenticationSASL, got {first_response[:1]!r}")
+    if struct.unpack(">I", first_response[5:9])[0] != 10:
+        raise RuntimeError("server did not offer SCRAM-SHA-256 (AuthenticationSASL expected)")
+    mechanisms = [m for m in first_response[9:].split(b"\x00") if m]
+    if b"SCRAM-SHA-256" not in mechanisms:
+        raise RuntimeError(f"SCRAM-SHA-256 not offered: {mechanisms!r}")
+
+    client_nonce = base64.b64encode(os.urandom(18)).decode("ascii")
+    client_first_bare = f"n={_escape_scram_username(user)},r={client_nonce}"
+    gs2_header = "n,,"
+    initial_response = (gs2_header + client_first_bare).encode("utf-8")
+    _send_frontend_packet(
+        sock,
+        b"p",
+        b"SCRAM-SHA-256\x00" + struct.pack(">I", len(initial_response)) + initial_response,
+    )
+
+    server_first_response = _read_backend_message(sock)
+    if server_first_response[:1] != b"R" or struct.unpack(">I", server_first_response[5:9])[0] != 11:
+        raise RuntimeError("expected AuthenticationSASLContinue")
+    server_first = server_first_response[9:].decode("utf-8")
+    server_attrs = _scram_attributes(server_first)
+    server_nonce = server_attrs["r"]
+    if not server_nonce.startswith(client_nonce):
+        raise RuntimeError("server SCRAM nonce does not extend the client nonce")
+    salt = base64.b64decode(server_attrs["s"])
+    iterations = int(server_attrs["i"])
+
+    salted_password = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, 32)
+    client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted_password, b"Server Key", hashlib.sha256).digest()
+    channel_binding = base64.b64encode(gs2_header.encode("utf-8")).decode("ascii")
+    client_final_without_proof = f"c={channel_binding},r={server_nonce}"
+    auth_message = f"{client_first_bare},{server_first},{client_final_without_proof}".encode("utf-8")
+    client_signature = hmac.new(stored_key, auth_message, hashlib.sha256).digest()
+    proof = bytes(a ^ b for a, b in zip(client_key, client_signature))
+    client_final = f"{client_final_without_proof},p={base64.b64encode(proof).decode('ascii')}"
+    _send_frontend_packet(sock, b"p", client_final.encode("utf-8"))
+
+    server_final_response = _read_backend_message(sock)
+    if server_final_response[:1] != b"R" or struct.unpack(">I", server_final_response[5:9])[0] != 12:
+        if server_final_response[:1] == b"E":
+            raise RuntimeError(f"server rejected SCRAM proof: {server_final_response!r}")
+        raise RuntimeError("expected AuthenticationSASLFinal")
+    server_final = server_final_response[9:].decode("utf-8")
+    server_attrs = _scram_attributes(server_final)
+    if "v" not in server_attrs:
+        raise RuntimeError(f"server-final message missing verifier: {server_final!r}")
+    expected_server_signature = hmac.new(server_key, auth_message, hashlib.sha256).digest()
+    actual_server_signature = base64.b64decode(server_attrs["v"])
+    if not hmac.compare_digest(expected_server_signature, actual_server_signature):
+        raise RuntimeError("server SCRAM signature mismatch")
+
+    # AuthenticationOk, ParameterStatus burst, BackendKeyData, ReadyForQuery.
+    authenticated = False
+    while True:
+        message = _read_backend_message(sock)
+        if message[:1] == b"R":
+            if struct.unpack(">I", message[5:9])[0] != 0:
+                raise RuntimeError("unexpected authentication message after SCRAM final")
+            authenticated = True
+        elif message[:1] == b"E":
+            raise RuntimeError(f"server rejected startup after SCRAM authentication: {message!r}")
+        elif message[:1] == b"Z":
+            break
+    if not authenticated:
+        raise RuntimeError("server did not send AuthenticationOk after SCRAM")
 
 
 def test_binary_tcp_connect(host: str, port: int, report: SmokeReport) -> None:
@@ -376,8 +471,15 @@ def test_binary_ssl_request(host: str, port: int, report: SmokeReport) -> None:
         report.add(TestResult("Binary protocol SSL negotiation", False, str(e), elapsed))
 
 
-def test_binary_startup_handshake(host: str, port: int, user: str, database: str, report: SmokeReport) -> None:
-    """Complete the TLS upgrade and verify the server demands password authentication."""
+def test_binary_startup_handshake(
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+    database: str,
+    report: SmokeReport,
+) -> None:
+    """Complete the TLS upgrade and SCRAM-SHA-256 authentication."""
     t0 = time.perf_counter()
     ctx = _make_ssl_context()
     try:
@@ -388,22 +490,18 @@ def test_binary_startup_handshake(host: str, port: int, user: str, database: str
             if ssl_response != b"S":
                 raise RuntimeError(f"TLS is required; SSLRequest answered {ssl_response!r}")
 
-            # 2. Upgrade to TLS and send startup.
+            # 2. Upgrade to TLS, send startup and complete SCRAM-SHA-256.
             with ctx.wrap_socket(sock, server_hostname=None) as ssock:
-                response = _send_startup_message(ssock, user, database)
+                first_response = _send_startup_message(ssock, user, database)
+                _complete_scram_authentication(ssock, first_response, user, password)
 
             elapsed = (time.perf_counter() - t0) * 1000
-
-            # The only valid next response is AuthenticationCleartextPassword (R, auth type 3);
-            # the server must not accept the startup before validating credentials.
-            ok = (
-                response[:1] == b"R"
-                and len(response) >= 9
-                and struct.unpack(">I", response[5:9])[0] == 3
-            )
-            first_byte = response[:1] if response else b""
-            msg = f"server responded with message type={first_byte!r} over TLS (password challenge)"
-            report.add(TestResult("Binary protocol startup handshake", ok, msg, elapsed))
+            report.add(TestResult(
+                "Binary protocol startup handshake",
+                True,
+                "SCRAM-SHA-256 authentication succeeded over TLS",
+                elapsed,
+            ))
     except Exception as e:
         elapsed = (time.perf_counter() - t0) * 1000
         report.add(TestResult("Binary protocol startup handshake", False, str(e), elapsed))
@@ -501,7 +599,8 @@ def main() -> int:
     print(f"\n{BOLD}── PostgreSQL Binary Protocol ────────────────{RESET}")
     test_binary_tcp_connect(args.host, args.pg_port, report)
     test_binary_ssl_request(args.host, args.pg_port, report)
-    test_binary_startup_handshake(args.host, args.pg_port, args.username, args.database, report)
+    test_binary_startup_handshake(
+        args.host, args.pg_port, args.username, args.password, args.database, report)
 
     # Summary
     print(f"\n{BOLD}── Summary ───────────────────────────────────{RESET}")

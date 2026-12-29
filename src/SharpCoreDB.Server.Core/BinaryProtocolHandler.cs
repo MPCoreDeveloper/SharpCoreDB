@@ -62,6 +62,8 @@ public sealed class BinaryProtocolHandler(
     private const int GssEncRequestCode = 80877104;
     private const int MaxStartupPacketLength = 10_000;
     private const int MaxPasswordMessageLength = 1024;
+    private const int MaxSaslMessageLength = 4096;
+    private const int SaslMechanismNameMaxLength = 64;
     private const string ProtocolViolationState = "08P01";
     private const string AnonymousUser = "anonymous";
     private const string RollbackCommand = "ROLLBACK";
@@ -584,16 +586,35 @@ public sealed class BinaryProtocolHandler(
                 return null;
             }
 
-            // Do not reveal whether the user or database exists before credentials are verified.
-            await writer.WriteAuthenticationCleartextPasswordAsync(cancellationToken);
-
-            var password = await ReadPasswordAsync(reader, writer, startup.User, cancellationToken);
-            if (password is null)
+            // Do not reveal whether the user or database exists before credentials are verified. The cleartext
+            // fallback is only for legacy-hash accounts and only when explicitly enabled; SCRAM-capable users keep
+            // SCRAM-SHA-256 even while the migration switch is on.
+            AuthenticationResult authResult;
+            var useCleartextFallback = _authService.AllowCleartextPasswordFallback &&
+                _authService.GetScramCredential(startup.User) is null;
+            if (useCleartextFallback)
             {
-                return null;
+                await writer.WriteAuthenticationCleartextPasswordAsync(cancellationToken);
+
+                var password = await ReadPasswordAsync(reader, writer, startup.User, cancellationToken);
+                if (password is null)
+                {
+                    return null;
+                }
+
+                authResult = _authService.AuthenticateForBinaryProtocol(startup.User, password);
+            }
+            else
+            {
+                var scramResult = await AuthenticateBinaryScramAsync(startup, reader, writer, cancellationToken);
+                if (scramResult is null)
+                {
+                    return null;
+                }
+
+                authResult = scramResult;
             }
 
-            var authResult = _authService.AuthenticateForBinaryProtocol(startup.User, password);
             if (!authResult.IsAuthenticated)
             {
                 _logger.LogWarning(
@@ -755,6 +776,176 @@ public sealed class BinaryProtocolHandler(
             return null;
         }
     }
+
+    /// <summary>
+    /// Runs the server side of a SCRAM-SHA-256 exchange (RFC 5802 / RFC 7677) over the already-established TLS
+    /// stream. Unknown or legacy-only users still receive a syntactically complete exchange using a random dummy
+    /// verifier so the wire flow does not reveal account existence.
+    /// </summary>
+    private async Task<AuthenticationResult?> AuthenticateBinaryScramAsync(
+        StartupMessage startup,
+        BinaryProtocolReader reader,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        var configuredCredential = _authService.GetScramCredential(startup.User);
+        var credentialAvailable = configuredCredential is not null;
+        var scramCredential = configuredCredential ?? ScramSha256.CreateDummyCredential();
+
+        await writer.WriteAuthenticationSaslAsync([ScramSha256.Mechanism], cancellationToken);
+
+        var clientFirstMessage = await ReadSaslMessageAsync(
+            reader, writer, startup.User, "expected SASL initial response", ReadSaslInitialResponse, cancellationToken);
+        if (clientFirstMessage is null)
+        {
+            return null;
+        }
+
+        if (!ScramSha256.TryParseClientFirstMessage(clientFirstMessage, out var clientFirst, out var clientFirstError))
+        {
+            await RejectMalformedScramAsync(writer, startup.User, clientFirstError, cancellationToken);
+            return null;
+        }
+
+        var serverNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18));
+        var combinedNonce = clientFirst.Nonce + serverNonce;
+        var serverFirstMessage = string.Create(
+            CultureInfo.InvariantCulture,
+            $"r={combinedNonce},s={Convert.ToBase64String(scramCredential.Salt)},i={scramCredential.Iterations}");
+        await writer.WriteAuthenticationSaslContinueAsync(serverFirstMessage, cancellationToken);
+
+        var clientFinalMessage = await ReadSaslMessageAsync(
+            reader, writer, startup.User, "expected SASL response", ReadSaslResponse, cancellationToken);
+        if (clientFinalMessage is null)
+        {
+            return null;
+        }
+
+        if (!ScramSha256.TryParseClientFinalMessage(clientFinalMessage, out var clientFinal, out var clientFinalError))
+        {
+            await RejectMalformedScramAsync(writer, startup.User, clientFinalError, cancellationToken);
+            return null;
+        }
+
+        var expectedChannelBinding = Convert.ToBase64String(Encoding.ASCII.GetBytes(clientFirst.Gs2Header));
+        if (!FixedTimeEqualsAscii(clientFinal.ChannelBinding, expectedChannelBinding) ||
+            !FixedTimeEqualsUtf8(clientFinal.Nonce, combinedNonce))
+        {
+            await RejectMalformedScramAsync(writer, startup.User, "SCRAM channel binding or nonce mismatch", cancellationToken);
+            return null;
+        }
+
+        var authMessage = string.Concat(clientFirst.ClientFirstBare, ",", serverFirstMessage, ",", clientFinal.WithoutProof);
+        byte[] serverSignature = [];
+        var proofVerified = credentialAvailable &&
+            ScramSha256.VerifyClientProof(scramCredential, authMessage, clientFinal.Proof, out serverSignature);
+        var authResult = _authService.AuthenticateForBinaryProtocolScram(startup.User, proofVerified);
+        if (!authResult.IsAuthenticated)
+        {
+            return authResult;
+        }
+
+        await writer.WriteAuthenticationSaslFinalAsync(
+            $"v={Convert.ToBase64String(serverSignature)}", cancellationToken);
+        return authResult;
+    }
+
+    private async Task<string?> ReadSaslMessageAsync(
+        BinaryProtocolReader reader,
+        BinaryProtocolWriter writer,
+        string user,
+        string protocolErrorMessage,
+        Func<ProtocolMessage?, string> parse,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var message = await reader.ReadMessageAsync(MaxSaslMessageLength, cancellationToken);
+            return message is null ? null : parse(message);
+        }
+        catch (InvalidDataException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Binary protocol client sent an invalid SASL message for user '{User}'",
+                LogText.OneLine(user));
+            await writer.WriteFatalErrorResponseAsync(ProtocolViolationState, protocolErrorMessage, cancellationToken);
+            return null;
+        }
+    }
+
+    private async Task RejectMalformedScramAsync(
+        BinaryProtocolWriter writer,
+        string user,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogWarning(
+            "Binary protocol client sent a malformed SCRAM message for user '{User}': {Reason}",
+            LogText.OneLine(user),
+            reason);
+        await writer.WriteFatalErrorResponseAsync(
+            ProtocolViolationState, "malformed SCRAM authentication message", cancellationToken);
+    }
+
+    private static string ReadSaslInitialResponse(ProtocolMessage? message)
+    {
+        if (message is null || message.Type != (byte)'p' ||
+            message.Payload.Length < 5 || message.Payload.Length > MaxSaslMessageLength)
+        {
+            throw new InvalidDataException("Expected a PostgreSQL SASLInitialResponse message.");
+        }
+
+        var mechanismEnd = Array.IndexOf(message.Payload, (byte)0);
+        if (mechanismEnd is < 1 or > SaslMechanismNameMaxLength)
+        {
+            throw new InvalidDataException("Malformed SASL mechanism name.");
+        }
+
+        ValidateSaslMechanism(Encoding.ASCII.GetString(message.Payload, 0, mechanismEnd));
+
+        if (mechanismEnd + 5 > message.Payload.Length)
+        {
+            throw new InvalidDataException("Malformed SASLInitialResponse length.");
+        }
+
+        var responseLength = BinaryPrimitives.ReadInt32BigEndian(message.Payload.AsSpan(mechanismEnd + 1, 4));
+        var responseOffset = mechanismEnd + 5;
+        if (responseLength < 1 || responseLength > MaxSaslMessageLength - responseOffset ||
+            responseOffset + responseLength != message.Payload.Length)
+        {
+            throw new InvalidDataException("Invalid SASLInitialResponse payload length.");
+        }
+
+        return Encoding.UTF8.GetString(message.Payload, responseOffset, responseLength);
+    }
+
+    private static string ReadSaslResponse(ProtocolMessage? message)
+    {
+        if (message is null || message.Type != (byte)'p' ||
+            message.Payload.Length is < 1 or > MaxSaslMessageLength)
+        {
+            throw new InvalidDataException("Expected a PostgreSQL SASLResponse message.");
+        }
+
+        return Encoding.UTF8.GetString(message.Payload);
+    }
+
+    private static void ValidateSaslMechanism(string mechanism)
+    {
+        if (!mechanism.Equals(ScramSha256.Mechanism, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("Unsupported SASL authentication mechanism.");
+        }
+    }
+
+    private static bool FixedTimeEqualsAscii(string left, string right)
+        => CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(left), Encoding.ASCII.GetBytes(right));
+
+    private static bool FixedTimeEqualsUtf8(string left, string right)
+        => CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
 
     /// <summary>
     /// Reads the one PasswordMessage the server accepts before authentication, with a strict allocation bound
@@ -3718,6 +3909,52 @@ public sealed class BinaryProtocolWriter(Stream stream) : IDisposable
     public async Task WriteAuthenticationCleartextPasswordAsync(CancellationToken cancellationToken = default)
     {
         await WriteMessageAsync((byte)'R', [0, 0, 0, 3], cancellationToken); // Auth type 3 = cleartext password
+    }
+
+    /// <summary>Writes AuthenticationSASL (auth type 10) with the offered SASL mechanisms.</summary>
+    public async Task WriteAuthenticationSaslAsync(
+        IReadOnlyList<string> mechanisms,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(mechanisms);
+
+        using var payload = new MemoryStream();
+        payload.Write([0, 0, 0, 10]);
+        foreach (var mechanism in mechanisms)
+        {
+            var bytes = Encoding.UTF8.GetBytes(mechanism);
+            payload.Write(bytes);
+            payload.WriteByte(0);
+        }
+
+        payload.WriteByte(0);
+        await WriteMessageAsync((byte)'R', payload.ToArray(), cancellationToken);
+    }
+
+    /// <summary>Writes AuthenticationSASLContinue (auth type 11) with the server-first SCRAM message.</summary>
+    public async Task WriteAuthenticationSaslContinueAsync(
+        string serverFirstMessage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(serverFirstMessage);
+        var messageBytes = Encoding.UTF8.GetBytes(serverFirstMessage);
+        var payload = new byte[4 + messageBytes.Length];
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(0, 4), 11);
+        messageBytes.CopyTo(payload.AsSpan(4));
+        await WriteMessageAsync((byte)'R', payload, cancellationToken);
+    }
+
+    /// <summary>Writes AuthenticationSASLFinal (auth type 12) with the server-final SCRAM message.</summary>
+    public async Task WriteAuthenticationSaslFinalAsync(
+        string serverFinalMessage,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(serverFinalMessage);
+        var messageBytes = Encoding.UTF8.GetBytes(serverFinalMessage);
+        var payload = new byte[4 + messageBytes.Length];
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(0, 4), 12);
+        messageBytes.CopyTo(payload.AsSpan(4));
+        await WriteMessageAsync((byte)'R', payload, cancellationToken);
     }
 
     /// <summary>

@@ -219,6 +219,14 @@ public sealed class SecurityConfiguration
     /// <summary>Configured server users with roles. Loaded from appsettings.json.</summary>
     public List<UserConfiguration> Users { get; init; } = [];
 
+    /// <summary>
+    /// Allows the PostgreSQL wire listener to fall back to the legacy cleartext password challenge inside TLS for
+    /// users that have no SCRAM-SHA-256 verifier (legacy SHA-256 hash or unknown account). Defaults to
+    /// <see langword="false"/>: SCRAM-SHA-256 is the only authentication method offered unless this compatibility
+    /// switch is explicitly enabled, and SCRAM-capable users continue to authenticate with SCRAM even when it is on.
+    /// </summary>
+    public bool AllowCleartextPasswordFallback { get; init; }
+
     /// <summary>Enable mutual TLS (client certificate authentication).</summary>
     public bool EnableMutualTls { get; init; }
 
@@ -282,15 +290,28 @@ public sealed class CertificateRoleMapping
 
 /// <summary>
 /// A configured server user with credentials and role assignment.
-/// Passwords are stored as SHA-256 hex hashes in configuration.
+/// <see cref="PasswordHash"/> holds a versioned PBKDF2-SHA256 hash for REST/gRPC login paths (legacy unsalted
+/// SHA-256 hex hashes remain accepted during migration). <see cref="ScramVerifier"/> holds the PostgreSQL-wire
+/// SCRAM-SHA-256 verifier; when omitted, a PBKDF2-SHA256 <see cref="PasswordHash"/> is converted automatically.
 /// </summary>
 public sealed class UserConfiguration
 {
     /// <summary>Login username (case-insensitive).</summary>
     public required string Username { get; init; }
 
-    /// <summary>SHA-256 hex hash of the password.</summary>
+    /// <summary>
+    /// Versioned <c>pbkdf2-sha256$&lt;iterations&gt;$&lt;salt-base64&gt;$&lt;hash-base64&gt;</c> password hash, or a legacy
+    /// unsalted SHA-256 hex hash during migration. Legacy hashes require
+    /// <see cref="SecurityConfiguration.AllowCleartextPasswordFallback"/> for PostgreSQL-wire login.
+    /// </summary>
     public required string PasswordHash { get; init; }
+
+    /// <summary>
+    /// Optional PostgreSQL SCRAM-SHA-256 verifier:
+    /// <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt-base64&gt;$&lt;stored-key-base64&gt;:&lt;server-key-base64&gt;</c>.
+    /// When set it takes precedence over the PBKDF2 hash for PostgreSQL-wire authentication.
+    /// </summary>
+    public string? ScramVerifier { get; init; }
 
     /// <summary>Assigned role: admin, writer, or reader.</summary>
     public string Role { get; init; } = "reader";

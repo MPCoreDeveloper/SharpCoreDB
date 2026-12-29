@@ -1,4 +1,4 @@
-# SharpCoreDB Binary Protocol Specification (v1.7.0)
+# SharpCoreDB Binary Protocol Specification (v2.3.21)
 
 **Protocol Version:** 1.0  
 **Compatible With:** PostgreSQL Wire Protocol (extended)  
@@ -14,7 +14,7 @@ The SharpCoreDB binary protocol provides PostgreSQL-compatible wire protocol sup
 ### Key Features
 - **PostgreSQL Compatible:** Works with existing PostgreSQL clients and drivers
 - **High Performance:** Binary serialization, streaming results
-- **Secure:** TLS-only, no plain text connections; clients authenticate with a configured username and password over TLS (cleartext password challenge inside the encrypted channel)
+- **Secure:** TLS-only, no plain text connections; clients authenticate with SCRAM-SHA-256 over TLS. The legacy cleartext password challenge inside TLS is available only when `AllowCleartextPasswordFallback` is explicitly enabled
 - **Extensible:** Custom message types for SharpCoreDB features
 
 ---
@@ -70,22 +70,51 @@ Type: 'R'
 Length: 4 bytes
 Auth Type: 4 bytes
   - 0: AuthenticationOk
-  - 3: AuthenticationCleartextPassword
-  - 5: AuthenticationMD5Password
+  - 3: AuthenticationCleartextPassword (legacy fallback only; requires explicit configuration)
   - 10: AuthenticationSASL
-  - 12: AuthenticationSASLContinue
-  - 13: AuthenticationSASLFinal
+  - 11: AuthenticationSASLContinue
+  - 12: AuthenticationSASLFinal
 ```
 
-### 3. Password Message (Client → Server)
+### 3. SCRAM-SHA-256 Authentication (Server and Client)
+
+SCRAM-SHA-256 (RFC 5802 / RFC 7677) is the default and preferred authentication method. The exchange runs
+only after the TLS upgrade and uses the PostgreSQL SASL message format:
+
+1. Server → Client: `AuthenticationSASL` (`R`, auth type `10`) offering the single mechanism
+   `SCRAM-SHA-256\0\0`.
+2. Client → Server: `SASLInitialResponse` (`p`):
 
 ```
-Type: 'p'
-Length: 4 bytes
-Password: null-terminated string
+Mechanism: "SCRAM-SHA-256" + NUL
+Initial response length: 4-byte big-endian integer
+Initial response: "n,,n=<escaped-user>,r=<client-nonce>"
 ```
 
-### 4. Authentication OK (Server → Client)
+3. Server → Client: `AuthenticationSASLContinue` (`R`, auth type `11`) with the server-first message
+   `r=<client-nonce><server-nonce>,s=<salt-base64>,i=<iterations>`.
+4. Client → Server: `SASLResponse` (`p`) with the client-final message
+   `c=biws,r=<combined-nonce>,p=<client-proof-base64>`.
+5. Server → Client: `AuthenticationSASLFinal` (`R`, auth type `12`) with `v=<server-signature-base64>`,
+   followed by `AuthenticationOk` (`R`, auth type `0`) once the session is created.
+
+Failed credentials (unknown user, wrong password/proof, locked-out account) return `FATAL 28P01` after the
+same-sized dummy exchange for unknown or legacy-only users, so account existence is not disclosed. Malformed,
+oversized (over 4096 bytes) or unsupported-mechanism SASL messages return `FATAL 08P01` before allocation.
+The server verifies configured `SCRAM-SHA-256$<iterations>:<salt>$<stored-key>:<server-key>` verifiers, or
+derives the keys from a `pbkdf2-sha256$...` password hash. Legacy SHA-256 hex hashes cannot produce a SCRAM
+verifier; enable `Security:AllowCleartextPasswordFallback` explicitly only during a migration window, and
+migrate to PBKDF2 or an explicit SCRAM verifier to remove the downgrade.
+
+### 4. Cleartext Password Fallback (Legacy Only, Client → Server)
+
+Only when `Security:AllowCleartextPasswordFallback` is `true` and the startup user has no SCRAM verifier
+(for example, a legacy SHA-256 hex account) does the server send `AuthenticationCleartextPassword` (`R`, auth
+type `3`). Accounts with a `ScramVerifier` or a `pbkdf2-sha256` `PasswordHash` still use SCRAM-SHA-256 while the
+migration switch is on. The client answers with a PostgreSQL `PasswordMessage` (`p`): a null-terminated password
+string. The payload is bounded to 1024 bytes and the channel is still TLS; this mode is not used by default.
+
+### 5. Authentication OK (Server → Client)
 
 ```
 Type: 'R'
@@ -93,7 +122,7 @@ Length: 8 bytes
 Auth Type: 0 (AuthenticationOk)
 ```
 
-### 5. Parameter Status (Server → Client)
+### 6. Parameter Status (Server → Client)
 
 ```
 Type: 'S'
@@ -109,7 +138,7 @@ Value: null-terminated string
 - session_authorization: username
 - sharpcoredb_features: "vector,graph,analytics"
 
-### 6. Backend Key Data (Server → Client)
+### 7. Backend Key Data (Server → Client)
 
 ```
 Type: 'K'
@@ -118,7 +147,7 @@ Process ID: 4 bytes
 Secret Key: 4 bytes
 ```
 
-### 7. Ready For Query (Server → Client)
+### 8. Ready For Query (Server → Client)
 
 ```
 Type: 'Z'
@@ -565,8 +594,10 @@ No message sent, connection is closed.
 - No plain text connections allowed
 
 ### 2. Authentication
-- Supports multiple authentication methods
-- Passwords are hashed using SCRAM-SHA-256
+- Default method: SCRAM-SHA-256 (SASL, auth types 10/11/12) over TLS
+- Server-side verifiers: postgres-style `SCRAM-SHA-256$<iterations>:<salt>$<stored-key>:<server-key>` or a derived `pbkdf2-sha256$...` user password hash
+- Legacy SHA-256 hashes are refused on the SCRAM path unless `Security:AllowCleartextPasswordFallback` is explicitly enabled
+- Failed credentials use the existing per-principal lockout/throttle and Binary protocol audit trail
 
 ### 3. Authorization
 - Row-level security through SQL
@@ -596,6 +627,6 @@ No message sent, connection is closed.
 
 ---
 
-**Last Updated:** January 28, 2026  
+**Last Updated:** December 29, 2026  
 **Protocol Version:** 1.0  
 **Compatible Clients:** PostgreSQL-compatible drivers

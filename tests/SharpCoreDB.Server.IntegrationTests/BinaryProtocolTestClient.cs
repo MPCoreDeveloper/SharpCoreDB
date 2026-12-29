@@ -4,10 +4,12 @@
 // </copyright>
 
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace SharpCoreDB.Server.IntegrationTests;
@@ -127,8 +129,9 @@ internal static class BinaryProtocolTestClient
     }
 
     /// <summary>
-    /// Sends the startup packet, answers the server's cleartext password challenge (inside the established
-    /// TLS stream), and reads every startup response up to the first ReadyForQuery.
+    /// Sends the startup packet, answers the server's SCRAM-SHA-256 SASL exchange (or the explicitly configured
+    /// cleartext password challenge inside the established TLS stream), and reads every startup response up to the
+    /// first ReadyForQuery.
     /// </summary>
     public static async Task<List<BackendMessage>> StartAsync(
         Stream stream,
@@ -141,14 +144,70 @@ internal static class BinaryProtocolTestClient
         await stream.WriteAsync(StartupPacket(user, database, applicationName), cancellationToken);
         var authRequest = await ReadBackendMessageAsync(stream, cancellationToken);
         Assert.Equal((byte)'R', authRequest.Type);
-        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(authRequest.Payload)); // AuthenticationCleartextPassword
+        var authType = BinaryPrimitives.ReadInt32BigEndian(authRequest.Payload);
+        if (authType == 3)
+        {
+            await stream.WriteAsync(PasswordPacket(password), cancellationToken);
+        }
+        else
+        {
+            Assert.Equal(10, authType); // AuthenticationSASL
+            var immediateError = await CompleteScramExchangeAsync(stream, authRequest, user, password, cancellationToken);
+            Assert.Null(immediateError);
+        }
 
-        await stream.WriteAsync(PasswordPacket(password), cancellationToken);
         return await ReadUntilReadyAsync(stream, cancellationToken);
+    }
+
+    /// <summary>Sends a startup packet and returns the server's first authentication request.</summary>
+    public static async Task<BackendMessage> RequestAuthenticationAsync(
+        Stream stream,
+        string user,
+        string database,
+        CancellationToken cancellationToken)
+    {
+        await stream.WriteAsync(StartupPacket(user, database), cancellationToken);
+        return await ReadBackendMessageAsync(stream, cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a startup packet, performs a SCRAM-SHA-256 exchange, and returns the server's error response. Used for
+    /// failed-login and post-authentication startup failures.
+    /// </summary>
+    public static async Task<BackendMessage> StartScramExpectingErrorAsync(
+        Stream stream,
+        string user,
+        string database,
+        string password,
+        CancellationToken cancellationToken)
+    {
+        await stream.WriteAsync(StartupPacket(user, database), cancellationToken);
+        var authRequest = await ReadBackendMessageAsync(stream, cancellationToken);
+        Assert.Equal((byte)'R', authRequest.Type);
+        Assert.Equal(10, BinaryPrimitives.ReadInt32BigEndian(authRequest.Payload)); // AuthenticationSASL
+
+        var immediateError = await CompleteScramExchangeAsync(stream, authRequest, user, password, cancellationToken);
+        return immediateError ?? await ReadBackendMessageAsync(stream, cancellationToken);
     }
 
     /// <summary>Builds a PostgreSQL PasswordMessage packet.</summary>
     public static byte[] PasswordPacket(string password) => Packet('p', CString(password));
+
+    /// <summary>Builds a PostgreSQL SASLInitialResponse packet for a mechanism and initial client message.</summary>
+    public static byte[] SaslInitialResponsePacket(string mechanism, string initialResponse)
+    {
+        var mechanismBytes = Encoding.UTF8.GetBytes(mechanism);
+        var responseBytes = Encoding.UTF8.GetBytes(initialResponse);
+        var payload = new byte[mechanismBytes.Length + 1 + 4 + responseBytes.Length];
+        mechanismBytes.CopyTo(payload, 0);
+        payload[mechanismBytes.Length] = 0;
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(mechanismBytes.Length + 1, 4), responseBytes.Length);
+        responseBytes.CopyTo(payload.AsSpan(mechanismBytes.Length + 5));
+        return Packet('p', payload);
+    }
+
+    /// <summary>Builds a PostgreSQL SASLResponse packet.</summary>
+    public static byte[] SaslResponsePacket(string response) => Packet('p', Encoding.UTF8.GetBytes(response));
 
     /// <summary>Reads one backend protocol message.</summary>
     public static async Task<BackendMessage> ReadBackendMessageAsync(Stream stream, CancellationToken cancellationToken)
@@ -327,6 +386,95 @@ internal static class BinaryProtocolTestClient
         payload.CopyTo(packet.AsSpan(5));
         return packet;
     }
+
+    private static async Task<BackendMessage?> CompleteScramExchangeAsync(
+        Stream stream,
+        BackendMessage authRequest,
+        string user,
+        string password,
+        CancellationToken cancellationToken)
+    {
+        var mechanisms = ParseSaslMechanisms(authRequest.Payload);
+        Assert.Contains("SCRAM-SHA-256", mechanisms);
+
+        var clientNonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18));
+        var clientFirstBare = $"n={EscapeScramUsername(user)},r={clientNonce}";
+        const string gs2Header = "n,,";
+        await stream.WriteAsync(
+            SaslInitialResponsePacket("SCRAM-SHA-256", gs2Header + clientFirstBare),
+            cancellationToken);
+
+        var serverFirstMessage = await ReadBackendMessageAsync(stream, cancellationToken);
+        Assert.Equal((byte)'R', serverFirstMessage.Type);
+        Assert.Equal(11, BinaryPrimitives.ReadInt32BigEndian(serverFirstMessage.Payload)); // AuthenticationSASLContinue
+        var serverFirst = Encoding.UTF8.GetString(serverFirstMessage.Payload, 4, serverFirstMessage.Payload.Length - 4);
+        var serverAttributes = ParseScramAttributes(serverFirst);
+        Assert.True(serverAttributes.TryGetValue('r', out var serverNonce));
+        Assert.StartsWith(clientNonce, serverNonce, StringComparison.Ordinal);
+        Assert.True(serverAttributes.TryGetValue('s', out var saltText));
+        Assert.True(serverAttributes.TryGetValue('i', out var iterationsText));
+
+        var salt = Convert.FromBase64String(saltText);
+        var iterations = int.Parse(iterationsText, CultureInfo.InvariantCulture);
+        var saltedPassword = Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(password), salt, iterations, HashAlgorithmName.SHA256, 32);
+        var clientKey = HMACSHA256.HashData(saltedPassword, "Client Key"u8);
+        var storedKey = SHA256.HashData(clientKey);
+        var serverKey = HMACSHA256.HashData(saltedPassword, "Server Key"u8);
+        var clientFinalWithoutProof =
+            $"c={Convert.ToBase64String(Encoding.UTF8.GetBytes(gs2Header))},r={serverNonce}";
+        var authMessage = $"{clientFirstBare},{serverFirst},{clientFinalWithoutProof}";
+        var authBytes = Encoding.UTF8.GetBytes(authMessage);
+        var clientSignature = HMACSHA256.HashData(storedKey, authBytes);
+        var proof = new byte[clientKey.Length];
+        for (var i = 0; i < proof.Length; i++)
+        {
+            proof[i] = (byte)(clientKey[i] ^ clientSignature[i]);
+        }
+
+        var expectedServerSignature = HMACSHA256.HashData(serverKey, authBytes);
+        await stream.WriteAsync(
+            SaslResponsePacket($"{clientFinalWithoutProof},p={Convert.ToBase64String(proof)}"),
+            cancellationToken);
+
+        var next = await ReadBackendMessageAsync(stream, cancellationToken);
+        if (next.Type != (byte)'R')
+        {
+            return next;
+        }
+
+        Assert.Equal(12, BinaryPrimitives.ReadInt32BigEndian(next.Payload)); // AuthenticationSASLFinal
+        var serverFinal = Encoding.UTF8.GetString(next.Payload, 4, next.Payload.Length - 4);
+        Assert.StartsWith("v=", serverFinal, StringComparison.Ordinal);
+        var actualServerSignature = Convert.FromBase64String(serverFinal[2..]);
+        Assert.True(CryptographicOperations.FixedTimeEquals(expectedServerSignature, actualServerSignature));
+        return null;
+    }
+
+    private static string[] ParseSaslMechanisms(byte[] payload)
+    {
+        Assert.True(payload.Length > 5);
+        var mechanisms = Encoding.ASCII.GetString(payload, 4, payload.Length - 4)
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        Assert.NotEmpty(mechanisms);
+        return mechanisms;
+    }
+
+    private static Dictionary<char, string> ParseScramAttributes(string message)
+    {
+        Dictionary<char, string> attributes = [];
+        foreach (var part in message.Split(','))
+        {
+            Assert.True(part.Length >= 2 && part[1] == '=', $"Malformed SCRAM attribute '{part}'.");
+            Assert.True(attributes.TryAdd(part[0], part[2..]), $"Duplicate SCRAM attribute '{part[0]}'.");
+        }
+
+        return attributes;
+    }
+
+    private static string EscapeScramUsername(string username)
+        => username.Replace("=", "=3D", StringComparison.Ordinal)
+            .Replace(",", "=2C", StringComparison.Ordinal);
 
     private static byte[] CString(string value) => [.. Encoding.UTF8.GetBytes(value), 0];
 

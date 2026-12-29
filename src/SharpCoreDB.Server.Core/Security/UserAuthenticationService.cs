@@ -38,7 +38,12 @@ public sealed class UserAuthenticationService(
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
-        return AuthenticateCore(username, password, sessionId, protocol: "Auth");
+        return AuthenticateCore(
+            username,
+            user => ConfiguredUserPasswordHasher.Verify(password, user.PasswordHash),
+            sessionId,
+            protocol: "Auth",
+            credentialFailureReason: "Password hash mismatch");
     }
 
     /// <summary>
@@ -55,10 +60,67 @@ public sealed class UserAuthenticationService(
             return AuthenticationResult.Failed("Invalid username or password");
         }
 
-        return AuthenticateCore(username, password, sessionId: null, protocol: "Binary");
+        return AuthenticateCore(
+            username,
+            user => ConfiguredUserPasswordHasher.Verify(password, user.PasswordHash),
+            sessionId: null,
+            protocol: "Binary",
+            credentialFailureReason: "Password hash mismatch");
     }
 
-    private AuthenticationResult AuthenticateCore(string username, string password, string? sessionId, string protocol)
+    /// <summary>
+    /// Gets whether the wire listener may use the legacy cleartext password challenge inside TLS when a user has
+    /// no SCRAM-SHA-256 verifier. SCRAM is the only offered method unless this is explicitly enabled.
+    /// </summary>
+    public bool AllowCleartextPasswordFallback => _config.Security.AllowCleartextPasswordFallback;
+
+    /// <summary>
+    /// Gets the SCRAM-SHA-256 verifier material for a configured user, if the account can authenticate with SCRAM.
+    /// </summary>
+    /// <param name="username">Configured username supplied in the startup message.</param>
+    /// <returns>The verifier material, or <see langword="null"/> for unknown users or legacy-only accounts.</returns>
+    public ScramSha256Credential? GetScramCredential(string username)
+    {
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            return null;
+        }
+
+        var user = _config.Security.Users
+            .FirstOrDefault(u => u.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+        return user is not null && ConfiguredUserPasswordHasher.TryGetScramCredential(user, out var credential)
+            ? credential
+            : null;
+    }
+
+    /// <summary>
+    /// Completes a PostgreSQL-wire SCRAM authentication attempt using the outcome of the server proof check.
+    /// Applies the same throttle, lockout, audit, role and tenant logic as the other login paths.
+    /// </summary>
+    /// <param name="username">Configured username supplied in the startup message.</param>
+    /// <param name="proofVerified">Whether the SCRAM client proof matched the configured verifier.</param>
+    /// <returns>Authentication result with the configured role when successful.</returns>
+    public AuthenticationResult AuthenticateForBinaryProtocolScram(string username, bool proofVerified)
+    {
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            return AuthenticationResult.Failed("Invalid username or password");
+        }
+
+        return AuthenticateCore(
+            username,
+            _ => proofVerified,
+            sessionId: null,
+            protocol: "Binary",
+            credentialFailureReason: "SCRAM proof mismatch");
+    }
+
+    private AuthenticationResult AuthenticateCore(
+        string username,
+        Func<UserConfiguration, bool> verifyCredentials,
+        string? sessionId,
+        string protocol,
+        string credentialFailureReason)
     {
         // Hardening: per-principal lockout. The IP rate limiter bounds request volume but not a slow,
         // distributed guess against one account, so a locked principal is refused before any hashing.
@@ -103,17 +165,17 @@ public sealed class UserAuthenticationService(
             return AuthenticationResult.Failed("Invalid username or password");
         }
 
-        if (!ConfiguredUserPasswordHasher.Verify(password, user.PasswordHash))
+        if (!verifyCredentials(user))
         {
             _failedLoginThrottle.RecordFailure(username);
-            _logger.LogWarning("Authentication failed: invalid password for user '{Username}'", LogText.OneLine(username));
+            _logger.LogWarning("Authentication failed: invalid credentials for user '{Username}'", LogText.OneLine(username));
             EmitLoginEvent(
                 eventType: TenantSecurityEventType.LoginFailed,
                 tenantId: string.IsNullOrWhiteSpace(user.TenantId) ? "default" : user.TenantId,
                 principal: username,
                 isAllowed: false,
                 code: "LOGIN_INVALID_PASSWORD",
-                reason: "Password hash mismatch",
+                reason: credentialFailureReason,
                 protocol);
 
             return AuthenticationResult.Failed("Invalid username or password");

@@ -98,12 +98,9 @@ public sealed class PgWireSessionLifecycleTests : IAsyncLifetime
             await using var rawStream = client.GetStream();
             await using var stream = await NegotiateTlsAsync(rawStream, cancellationToken);
 
-            await stream.WriteAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
-            var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
-            Assert.Equal((byte)'R', challenge.Type);
-            Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
-            await stream.WriteAsync(PasswordPacket("admin123"), cancellationToken);
-            var error = ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+            var response = await StartScramExpectingErrorAsync(
+                stream, "admin", "testdb", "admin123", cancellationToken);
+            var error = ParseErrorFields(response);
 
             Assert.Equal("FATAL", error["S"]);
             Assert.Equal("53300", error["C"]);

@@ -132,6 +132,38 @@ public sealed class SecurityHardeningTests(TestServerFixture fixture) : IClassFi
     }
 
     [Fact]
+    public void AuthenticateForBinaryProtocolScram_RepeatedFailures_LockThePrincipalOut()
+    {
+        // Arrange
+        var authService = CreateAuthService();
+
+        // Act — SCRAM proof failures go through the same per-principal throttle as password logins.
+        for (var attempt = 0; attempt < FailedLoginThrottle.DefaultMaxFailures; attempt++)
+        {
+            var failure = authService.AuthenticateForBinaryProtocolScram("admin", proofVerified: false);
+            Assert.False(failure.IsAuthenticated);
+            Assert.False(failure.IsThrottled);
+        }
+
+        var locked = authService.AuthenticateForBinaryProtocolScram("admin", proofVerified: true);
+
+        // Assert
+        Assert.False(locked.IsAuthenticated);
+        Assert.True(locked.IsThrottled);
+    }
+
+    [Fact]
+    public void AuthenticateForBinaryProtocolScram_ValidProof_ReturnsConfiguredRole()
+    {
+        var authService = CreateAuthService();
+
+        var result = authService.AuthenticateForBinaryProtocolScram("admin", proofVerified: true);
+
+        Assert.True(result.IsAuthenticated);
+        Assert.Equal(DatabaseRole.Admin, result.Role);
+    }
+
+    [Fact]
     public void Authenticate_UppercaseConfiguredHash_StillAuthenticates()
     {
         // Arrange — hex case is folded before the fixed-time comparison, so an existing configuration that
