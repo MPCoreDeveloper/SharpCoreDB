@@ -5111,50 +5111,11 @@ public partial class SqlParser
     }
 
     /// <summary>
-    /// Evaluates WHERE clause against a joined row that has aliased columns.
+    /// Evaluates WHERE clause against a joined row that has aliased columns with the engine's shared predicate
+    /// evaluator (epic #989, step 1 follow-up).
     /// </summary>
-    private static bool EvaluateJoinRowWhere(Dictionary<string, object> row, string where)
-    {
-        if (string.IsNullOrEmpty(where)) return true;
-
-        // The shared evaluator reads alias.column, every comparison operator, LIKE, IS, IN, BETWEEN, AND, OR, NOT,
-        // arithmetic and functions. The split below reads "column = value" only: a condition without "=" (t.id > 1,
-        // t.name IS NULL, t.id IN (7)) kept every joined row, and t.id <> 1, OR, NOT and >= matched none.
-        if (SqlScalarExpression.TryEvaluateAnyCondition(row, where, out var matched))
-        {
-            return matched;
-        }
-
-        // Handle AND conditions
-        var andParts = System.Text.RegularExpressions.Regex.Split(where, @"\s+AND\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        foreach (var part in andParts)
-        {
-            if (!EvaluateSingleJoinCondition(row, part.Trim()))
-                return false;
-        }
-        return true;
-    }
-
-    private static bool EvaluateSingleJoinCondition(Dictionary<string, object> row, string condition)
-    {
-        if (string.IsNullOrEmpty(condition)) return true;
-
-        var eqParts = condition.Split('=', 2);
-        if (eqParts.Length != 2) return true; // Can't parse -> include
-
-        var colName = eqParts[0].Trim();
-        var valueStr = eqParts[1].Trim().Trim('\'', '"');
-
-        var val = FindValue(row, colName);
-        if (val is null)
-        {
-            return false;
-        }
-
-        // The value is compared as the statement wrote it, not as the current culture writes it: on a comma-decimal
-        // machine a real -2.5 rendered as "-2,5" and matched nothing (`… JOIN … WHERE a.x = -2.5`, AstNegativeLiteralTests).
-        return string.Equals(SqlLiteralFormatter.Invariant(val), valueStr, StringComparison.Ordinal);
-    }
+    private static bool EvaluateJoinRowWhere(Dictionary<string, object> row, string where) =>
+        SqlWhereEvaluator.MatchesRow(row, where);
 
     private static List<Dictionary<string, object>> ApplyJoinOrderBy(
         List<Dictionary<string, object>> rows, string orderClause)
@@ -6063,6 +6024,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private readonly bool _noEncrypt;
     private readonly Dictionary<string, object?> _parameters;
     private readonly Dictionary<string, object?> _normalizedParameters;
+    private readonly Dictionary<ExpressionNode, string?> _sharedConditionCache = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The group a HAVING condition is being evaluated for, so an aggregate call in it reads that group.</summary>
     private List<Dictionary<string, object>>? _aggregateGroup;
@@ -10097,6 +10059,14 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
     private bool EvaluateCondition(ExpressionNode condition, Dictionary<string, object> row)
     {
+        // Epic #989, step 1 follow-up: every shape the shared condition compiler covers is answered by it, not by the
+        // AST evaluator. Subqueries and the AST-only extensions (quantified comparisons, tuple IN, JSON predicates,
+        // the COLLATE wrapper) fail compilation and stay on the AST implementation below.
+        if (TryEvaluateWithSharedCondition(condition, row, out var sharedResult))
+        {
+            return sharedResult;
+        }
+
         return condition switch
         {
             BinaryExpressionNode binary => EvaluateBinaryExpression(binary, row),
@@ -10109,6 +10079,69 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             _ => throw new NotSupportedException($"Expression type '{condition.GetType().Name}' is not supported in AST WHERE evaluation.")
         };
     }
+
+    /// <summary>
+    /// Renders an AST condition once and evaluates it with the engine's shared condition compiler. Returns false for
+    /// subqueries and any shape the compiler does not cover, so the AST evaluator keeps those.
+    /// </summary>
+    private bool TryEvaluateWithSharedCondition(
+        ExpressionNode condition,
+        Dictionary<string, object> row,
+        out bool result)
+    {
+        result = false;
+        if (ContainsSubquery(condition))
+        {
+            return false;
+        }
+
+        if (!_sharedConditionCache.TryGetValue(condition, out var sql))
+        {
+            sql = null;
+            try
+            {
+                if (SqlParser.AstToSql(condition) is { } rendered)
+                {
+                    sql = ParameterBinder.Bind(rendered, _parameters);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException)
+            {
+                sql = null;
+            }
+
+            _sharedConditionCache[condition] = sql;
+        }
+
+        if (sql is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            return SqlScalarExpression.TryEvaluateAnyCondition(row, sql, out result);
+        }
+        catch (InvalidOperationException)
+        {
+            result = false;
+            return false;
+        }
+    }
+
+    private static bool ContainsSubquery(ExpressionNode? node) => node switch
+    {
+        null => false,
+        SubqueryExpressionNode => true,
+        BinaryExpressionNode binary => ContainsSubquery(binary.Left) || ContainsSubquery(binary.Right),
+        InExpressionNode inExpression => inExpression.Subquery is not null ||
+            ContainsSubquery(inExpression.Expression) || inExpression.Values.Any(ContainsSubquery),
+        CaseExpressionNode caseExpression => ContainsSubquery(caseExpression.Operand) ||
+            caseExpression.Whens.Any(w => ContainsSubquery(w.Condition) || ContainsSubquery(w.Result)) ||
+            ContainsSubquery(caseExpression.Else),
+        FunctionCallNode call => call.Arguments.Any(ContainsSubquery),
+        _ => false
+    };
 
     /// <summary>
     /// Three-valued evaluation of a WHERE condition (<see langword="true"/>, <see langword="false"/>, or

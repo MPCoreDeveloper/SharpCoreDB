@@ -269,11 +269,15 @@ public sealed class SubqueryExecutor
         WhereNode where,
         Dictionary<string, object>? outerRow)
     {
+        var predicate = SqlParser.AstToSql(where.Condition)
+            ?? throw new InvalidOperationException("Subquery WHERE condition cannot be rendered as SQL.");
+
         List<Dictionary<string, object>> filtered = [];
 
         foreach (var row in rows)
         {
-            if (EvaluateCondition(where.Condition, row, outerRow))
+            var evaluationRow = outerRow is null ? row : MergeRows(outerRow, row);
+            if (SqlWhereEvaluator.MatchesRow(evaluationRow, predicate))
             {
                 filtered.Add(row);
             }
@@ -282,111 +286,23 @@ public sealed class SubqueryExecutor
         return filtered;
     }
 
-    /// <summary>
-    /// Evaluates a condition expression with outer row binding.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private bool EvaluateCondition(
-        ExpressionNode condition,
-        Dictionary<string, object> row,
-        Dictionary<string, object>? outerRow)
+    /// <summary>Catalog row with the outer row's values available for correlated references (inner wins).</summary>
+    private static Dictionary<string, object> MergeRows(
+        Dictionary<string, object> outerRow,
+        Dictionary<string, object> innerRow)
     {
-        if (condition is BinaryExpressionNode binary)
+        var merged = new Dictionary<string, object>(outerRow.Count + innerRow.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in outerRow)
         {
-            var left = EvaluateExpression(binary.Left, row, outerRow);
-            var right = EvaluateExpression(binary.Right, row, outerRow);
-
-            return binary.Operator switch
-            {
-                "=" => CompareValues(left, right) == 0,
-                "!=" or "<>" => CompareValues(left, right) != 0,
-                "<" => CompareValues(left, right) < 0,
-                "<=" => CompareValues(left, right) <= 0,
-                ">" => CompareValues(left, right) > 0,
-                ">=" => CompareValues(left, right) >= 0,
-                "AND" => Convert.ToBoolean(left) && Convert.ToBoolean(right),
-                "OR" => Convert.ToBoolean(left) || Convert.ToBoolean(right),
-                _ => false
-            };
+            merged[key] = value;
         }
 
-        return false;
-    }
-
-    /// <summary>
-    /// Evaluates an expression with outer row binding.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private object? EvaluateExpression(
-        ExpressionNode? expr,
-        Dictionary<string, object> row,
-        Dictionary<string, object>? outerRow)
-    {
-        return expr switch
+        foreach (var (key, value) in innerRow)
         {
-            null => null,
-            LiteralNode literal => literal.Value,
-            ColumnReferenceNode colRef => GetColumnValue(colRef, row, outerRow),
-            _ => null
-        };
-    }
-
-    /// <summary>
-    /// Gets column value with outer row binding for correlated references.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private object? GetColumnValue(
-        ColumnReferenceNode colRef,
-        Dictionary<string, object> row,
-        Dictionary<string, object>? outerRow)
-    {
-        // Try current row first
-        if (row.TryGetValue(colRef.ColumnName, out var value))
-        {
-            return value;
+            merged[key] = value;
         }
 
-        // Try with table alias
-        if (colRef.TableAlias is not null)
-        {
-            var qualifiedName = $"{colRef.TableAlias}.{colRef.ColumnName}";
-            if (row.TryGetValue(qualifiedName, out value))
-            {
-                return value;
-            }
-
-            // Check outer row for correlated reference
-            if (outerRow is not null && outerRow.TryGetValue(qualifiedName, out value))
-            {
-                return value;
-            }
-
-            // Try without qualification in outer row
-            if (outerRow is not null && outerRow.TryGetValue(colRef.ColumnName, out value))
-            {
-                return value;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Compares two values for condition evaluation.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareValues(object? left, object? right)
-    {
-        if (left is null && right is null) return 0;
-        if (left is null) return -1;
-        if (right is null) return 1;
-
-        if (left is IComparable comparable && left.GetType() == right.GetType())
-        {
-            return comparable.CompareTo(right);
-        }
-
-        return string.Compare(left.ToString(), right.ToString(), StringComparison.Ordinal);
+        return merged;
     }
 
     /// <summary>
