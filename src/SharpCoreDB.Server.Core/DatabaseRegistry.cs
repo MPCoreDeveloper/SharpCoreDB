@@ -87,15 +87,9 @@ public sealed class DatabaseRegistry(
         // Match by enumeration instead of indexing the dictionary with the caller's string. The key comparison is
         // the same ordinal match ConcurrentDictionary used, but the returned instance is not tainted by the request
         // value in SonarCloud's S6680 flow (HTTP database name -> instance.Database.Flush() -> fixed-width loops).
-        foreach (var entry in _databases)
-        {
-            if (string.Equals(entry.Key, databaseName, StringComparison.Ordinal))
-            {
-                return entry.Value;
-            }
-        }
-
-        return null;
+        return _databases
+            .FirstOrDefault(entry => string.Equals(entry.Key, databaseName, StringComparison.Ordinal))
+            .Value;
     }
 
     /// <summary>
