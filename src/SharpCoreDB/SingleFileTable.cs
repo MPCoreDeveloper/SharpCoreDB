@@ -140,19 +140,20 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <summary>Whether <see cref="_uniqueKeySets"/> reflects the current schema; cleared whenever a definition changes.</summary>
     private bool _uniqueKeySetsBuilt;
 
-    /// <summary>One enforced unique column list: its column ordinals, its SQLite-shaped name and its present tuple keys.</summary>
-    /// <param name="columns">The column ordinals the list spans.</param>
+    /// <summary>The resolved specs handed to the shared <see cref="UniqueKeyRules"/> enforcement path.</summary>
+    private readonly List<UniqueKeyRules.UniqueKeySpec> _uniqueSpecs = [];
+
+    /// <summary>Maps one resolved spec to the single-file key set that holds its present keys.</summary>
+    private readonly Dictionary<UniqueKeyRules.UniqueKeySpec, UniqueKeySet> _uniqueSetBySpec = [];
+
+    /// <summary>One enforced unique column list: its shared spec, SQLite-shaped name and present tuple keys.</summary>
+    /// <param name="spec">The resolved key columns, collations and optional filter.</param>
     /// <param name="columnNames">The declared column names of the list.</param>
     /// <param name="displayName">The name SQLite reports in <c>UNIQUE constraint failed: …</c>.</param>
-    /// <param name="filter">
-    /// The predicate of a filtered unique index (issue #936), or <see langword="null"/> for a list that constrains every
-    /// row. A filtered set holds the keys of the rows that satisfy the predicate only, so a write is gated by the same
-    /// predicate before it looks at <see cref="Keys"/> — a row the predicate excludes is not in the index at all.
-    /// </param>
-    private sealed class UniqueKeySet(int[] columns, string[] columnNames, string displayName, string? filter)
+    private sealed class UniqueKeySet(UniqueKeyRules.UniqueKeySpec spec, string[] columnNames, string displayName)
     {
-        /// <summary>Gets the column ordinals the list spans.</summary>
-        internal int[] Columns { get; } = columns;
+        /// <summary>Gets the shared key specification.</summary>
+        internal UniqueKeyRules.UniqueKeySpec Spec { get; } = spec;
 
         /// <summary>Gets the declared column names of the list, for matching an <c>ON CONFLICT</c> target.</summary>
         internal string[] ColumnNames { get; } = columnNames;
@@ -161,7 +162,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         internal string DisplayName { get; } = displayName;
 
         /// <summary>Gets the predicate that decides which rows this list covers, or <see langword="null"/> for all rows.</summary>
-        internal string? Filter { get; } = filter;
+        internal string? Filter => this.Spec.Filter;
 
         /// <summary>Gets the tuple keys currently present, so a write is an O(1) membership test.</summary>
         internal HashSet<string> Keys { get; } = new(StringComparer.Ordinal);
@@ -170,9 +171,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         /// Whether <paramref name="row"/> is covered by this list: every row for a plain list, only the rows the
         /// predicate selects for a filtered one (issue #936).
         /// </summary>
-        /// <param name="table">The table, for its predicate evaluator.</param>
-        /// <param name="row">The row to test.</param>
-        /// <returns><see langword="true"/> when the list constrains <paramref name="row"/>.</returns>
         internal bool Covers(SingleFileTable table, Dictionary<string, object> row) =>
             this.Filter is null || table.MatchesPredicate(row, this.Filter);
     }
@@ -2082,20 +2080,22 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return null;
         }
 
-        var parts = new string[columnIndexes.Count];
-        for (int i = 0; i < parts.Length; i++)
+        var values = new object?[columnIndexes.Count];
+        var collations = new CollationType[columnIndexes.Count];
+        for (int i = 0; i < values.Length; i++)
         {
             int columnIndex = columnIndexes[i];
             if (columnIndex < 0 || columnIndex >= Columns.Count ||
-                !row.TryGetValue(Columns[columnIndex], out var value) || value is null or DBNull)
+                !row.TryGetValue(Columns[columnIndex], out var value))
             {
                 return null;
             }
 
-            parts[i] = CanonicalKeyPart(columnIndex, value);
+            values[i] = value;
+            collations[i] = columnIndex < ColumnCollations.Count ? ColumnCollations[columnIndex] : CollationType.Binary;
         }
 
-        return string.Join('\u001F', parts);
+        return UniqueKeyRules.CompositeKey(values, collations);
     }
 
     /// <summary>
@@ -2103,29 +2103,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <see cref="GetTupleKey(Dictionary{string, object}, IReadOnlyList{int})"/>).
     /// </summary>
     private string? GetTupleKey(Dictionary<string, object> row) => this.GetTupleKey(row, PrimaryKeyColumnIndexes);
-
-    /// <summary>
-    /// The canonical form of one key-column value for the tuple key, under the column's declared collation
-    /// (plan 009 D2): upper-invariant for <c>COLLATE NOCASE</c>, culture-upper for
-    /// <c>COLLATE UNICODE</c>, trailing whitespace trimmed for <c>COLLATE RTRIM</c>, invariant text otherwise.
-    /// Canonicalising here keeps the uniqueness set consistent with the collation-aware WHERE and ORDER BY
-    /// evaluators — a NOCASE key rejects <c>'bb'</c> after <c>'BB'</c> just as <c>WHERE k = 'BB'</c> finds both.
-    /// </summary>
-    /// <param name="columnIndex">Index of the key column.</param>
-    /// <param name="value">The row's value for that column.</param>
-    /// <returns>The canonical key part.</returns>
-    private string CanonicalKeyPart(int columnIndex, object value)
-    {
-        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
-        var collation = columnIndex < ColumnCollations.Count ? ColumnCollations[columnIndex] : CollationType.Binary;
-        return collation switch
-        {
-            CollationType.NoCase => text.ToUpperInvariant(),
-            CollationType.UnicodeCaseInsensitive => text.ToUpper(System.Globalization.CultureInfo.CurrentCulture),
-            CollationType.RTrim => text.TrimEnd(),
-            _ => text,
-        };
-    }
 
     /// <summary>
     /// Applies a fully validated multi-row UPDATE. The prospective primary-key tuple set is built first and
@@ -2284,20 +2261,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private void EnforceUniqueKeySets(Dictionary<string, object> row)
     {
         EnsureUniqueKeySets();
-
-        foreach (var set in _uniqueKeySets.Values)
+        if (_uniqueSpecs.Count == 0)
         {
-            if (!set.Covers(this, row))
-            {
-                continue; // issue #936: a filtered list does not cover a row its predicate excludes
-            }
-
-            var key = GetTupleKey(row, set.Columns);
-            if (key is not null && set.Keys.Contains(key))
-            {
-                throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
-            }
+            return;
         }
+
+        UniqueKeyRules.ValidateInsert(
+            _uniqueSpecs,
+            row,
+            (filter, candidate) => this.MatchesPredicate(candidate, filter),
+            UniqueKeySetHolds,
+            ThrowUniqueSetViolation);
     }
 
     /// <summary>
@@ -2308,33 +2282,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private void EnforceUniqueKeySetsForBatch(List<Dictionary<string, object>> rows)
     {
         EnsureUniqueKeySets();
-        if (_uniqueKeySets.Count == 0 || rows.Count == 0)
+        if (_uniqueSpecs.Count == 0 || rows.Count == 0)
         {
             return;
         }
 
-        foreach (var set in _uniqueKeySets.Values)
-        {
-            HashSet<string>? added = null;
-            foreach (var row in rows)
-            {
-                if (!set.Covers(this, row))
-                {
-                    continue; // issue #936: a filtered list does not cover a row its predicate excludes
-                }
-
-                var key = GetTupleKey(row, set.Columns);
-                if (key is null)
-                {
-                    continue;
-                }
-
-                if (set.Keys.Contains(key) || !(added ??= new HashSet<string>(StringComparer.Ordinal)).Add(key))
-                {
-                    throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
-                }
-            }
-        }
+        UniqueKeyRules.ValidateInsertBatch(
+            _uniqueSpecs,
+            rows,
+            (filter, candidate) => this.MatchesPredicate(candidate, filter),
+            UniqueKeySetHolds,
+            ThrowUniqueSetViolation);
     }
 
     /// <summary>
@@ -2347,39 +2305,41 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         List<(Dictionary<string, object> Row, Dictionary<string, object> Values)> matched)
     {
         EnsureUniqueKeySets();
-        if (_uniqueKeySets.Count == 0 || matched.Count == 0)
+        if (_uniqueSpecs.Count == 0 || matched.Count == 0)
         {
             return;
         }
 
-        foreach (var set in _uniqueKeySets.Values)
+        var transitions = new List<UniqueKeyRules.UniqueKeyTransition>(matched.Count);
+        foreach (var (row, values) in matched)
         {
-            var reserved = new HashSet<string>(set.Keys, StringComparer.Ordinal);
-            foreach (var (row, _) in matched)
+            var prospective = new Dictionary<string, object>(row);
+            var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var update in values)
             {
-                // Issue #936: only a row the predicate covers holds a key in the set.
-                if (set.Covers(this, row) && GetTupleKey(row, set.Columns) is { } oldKey)
-                {
-                    reserved.Remove(oldKey);
-                }
+                prospective[update.Key] = update.Value;
+                changed.Add(update.Key);
             }
 
-            foreach (var (row, values) in matched)
-            {
-                var prospective = new Dictionary<string, object>(row);
-                foreach (var update in values)
-                {
-                    prospective[update.Key] = update.Value;
-                }
-
-                if (set.Covers(this, prospective) &&
-                    GetTupleKey(prospective, set.Columns) is { } newKey && !reserved.Add(newKey))
-                {
-                    throw new InvalidOperationException($"UNIQUE constraint failed: {set.DisplayName}");
-                }
-            }
+            transitions.Add(new UniqueKeyRules.UniqueKeyTransition(row, prospective, changed));
         }
+
+        UniqueKeyRules.ValidateUpdate(
+            _uniqueSpecs,
+            transitions,
+            (filter, candidate) => this.MatchesPredicate(candidate, filter),
+            UniqueKeySetHolds,
+            ThrowUniqueSetViolation);
     }
+
+    private bool UniqueKeySetHolds(
+        UniqueKeyRules.UniqueKeySpec spec,
+        string key,
+        Dictionary<string, object> _) =>
+        this._uniqueSetBySpec[spec].Keys.Contains(key);
+
+    private void ThrowUniqueSetViolation(UniqueKeyRules.UniqueKeySpec spec, Dictionary<string, object> _) =>
+        throw new InvalidOperationException($"UNIQUE constraint failed: {this._uniqueSetBySpec[spec].DisplayName}");
 
     /// <summary>
     /// Checks that a <c>UNIQUE</c> index can be created over the current rows, without registering anything.
@@ -2393,6 +2353,11 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// A column does not exist, or the rows already contain a duplicate. SQLite refuses the index in both cases, and creating
     /// it here would leave a constraint the table cannot vouch for.
     /// </exception>
+    void ITable.VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter) =>
+        VerifyUniqueIndexCanBeCreated(columns, filter);
+
+    void ITable.RefreshUniqueConstraintIndexes(bool dropped) => InvalidateUniqueKeySets();
+
     internal void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter = null)
     {
         ArgumentNullException.ThrowIfNull(columns);
@@ -2406,20 +2371,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 return;
             }
 
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var row in _rowCache)
-            {
-                if (filter is not null && !MatchesPredicate(row, filter))
-                {
-                    continue; // the predicate keeps this row out of the index
-                }
-
-                if (GetTupleKey(row, ordinals) is { } key && !seen.Add(key))
-                {
-                    throw new InvalidOperationException(
-                        $"UNIQUE constraint failed: {string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}"))}");
-                }
-            }
+            var keyColumns = ordinals.Select(i => Columns[i]).ToArray();
+            var collations = ordinals
+                .Select(i => i < ColumnCollations.Count ? ColumnCollations[i] : CollationType.Binary)
+                .ToArray();
+            UniqueKeyRules.VerifyRowsUnique(
+                _rowCache,
+                keyColumns,
+                collations,
+                filter is null ? null : row => MatchesPredicate(row, filter),
+                (columns, _) => throw new InvalidOperationException(
+                    $"UNIQUE constraint failed: {string.Join(", ", columns.Select(column => $"{Name}.{column}"))}"));
         }
     }
 
@@ -2445,7 +2407,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             EnsureUniqueKeySets();
             foreach (var set in _uniqueKeySets.Values)
             {
-                if (set.Covers(this, row) && GetTupleKey(row, set.Columns) is { } key && set.Keys.Contains(key))
+                if (set.Covers(this, row) && set.Spec.KeyOf(row) is { } key && set.Keys.Contains(key))
                 {
                     return true;
                 }
@@ -2488,13 +2450,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     continue; // issue #936: a filtered list does not cover a row its predicate excludes
                 }
 
-                var key = GetTupleKey(row, set.Columns);
+                var key = set.Spec.KeyOf(row);
                 if (key is null || !set.Keys.Contains(key))
                 {
                     continue;
                 }
 
-                foreach (var existing in _rowCache.Where(existing => string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal)))
+                foreach (var existing in _rowCache.Where(existing => string.Equals(set.Spec.KeyOf(existing), key, StringComparison.Ordinal)))
                 {
                     conflicts.Add(existing);
                 }
@@ -2607,14 +2569,14 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 continue; // issue #936: a filtered list does not cover a row its predicate excludes
             }
 
-            var key = GetTupleKey(row, set.Columns);
+            var key = set.Spec.KeyOf(row);
             if (key is null || !set.Keys.Contains(key))
             {
                 continue;
             }
 
             return _rowCache
-                .Where(existing => string.Equals(GetTupleKey(existing, set.Columns), key, StringComparison.Ordinal))
+                .Where(existing => string.Equals(set.Spec.KeyOf(existing), key, StringComparison.Ordinal))
                 .Select(existing => GetPkKey(existing))
                 .FirstOrDefault();
         }
@@ -2654,6 +2616,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         _uniqueKeySetsBuilt = true;
         _uniqueKeySets.Clear();
+        _uniqueSpecs.Clear();
+        _uniqueSetBySpec.Clear();
 
         var declared = new List<(IReadOnlyList<string> Columns, string? Filter)>();
         foreach (var constraint in UniqueConstraints)
@@ -2678,11 +2642,19 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 continue;
             }
 
+            var columnNames = new string[ordinals.Length];
+            var collations = new CollationType[ordinals.Length];
+            for (int i = 0; i < ordinals.Length; i++)
+            {
+                columnNames[i] = Columns[ordinals[i]];
+                collations[i] = ordinals[i] < ColumnCollations.Count ? ColumnCollations[ordinals[i]] : CollationType.Binary;
+            }
+
+            var spec = new UniqueKeyRules.UniqueKeySpec(columnNames, collations, filter);
             var set = new UniqueKeySet(
-                ordinals,
-                [.. ordinals.Select(i => Columns[i])],
-                string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}")),
-                filter);
+                spec,
+                columnNames,
+                string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}")));
 
             foreach (var row in _rowCache)
             {
@@ -2691,7 +2663,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                     continue; // the predicate keeps this row out of the index
                 }
 
-                if (GetTupleKey(row, ordinals) is { } key)
+                if (spec.KeyOf(row) is { } key)
                 {
                     // A file written before this was enforced may already hold duplicates. The set describes what is there
                     // instead of making the database unopenable; every new write is checked strictly.
@@ -2702,6 +2674,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // A filtered index and a plain one can span the same columns, so the set is keyed by what it actually
             // enforces; the display name stays the SQLite-shaped one for the error message.
             _uniqueKeySets[filter is null ? set.DisplayName : $"{set.DisplayName} WHERE {filter}"] = set;
+            _uniqueSpecs.Add(spec);
+            _uniqueSetBySpec[spec] = set;
         }
     }
 
@@ -2823,7 +2797,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 continue; // issue #936: a row the predicate excludes holds no key in a filtered list
             }
 
-            if (GetTupleKey(row, set.Columns) is { } uniqueKey)
+            if (set.Spec.KeyOf(row) is { } uniqueKey)
             {
                 set.Keys.Add(uniqueKey);
             }
@@ -2858,7 +2832,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 continue; // issue #936: a row the predicate excludes holds no key in a filtered list
             }
 
-            if (GetTupleKey(row, set.Columns) is { } uniqueKey)
+            if (set.Spec.KeyOf(row) is { } uniqueKey)
             {
                 set.Keys.Remove(uniqueKey);
             }

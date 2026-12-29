@@ -1221,12 +1221,11 @@ public partial class SqlParser
         CreateIndexInclude.Validate(table, tableName, indexName, columns, tail.IncludedColumns);
 
         // Issue #978 (outside review E.5): a UNIQUE index is only honest when the rows already in the table satisfy it.
-        // The single-file layout validated through SingleFileTable.VerifyUniqueIndexCanBeCreated; the directory layout
-        // registered the index over existing duplicates and reported success. Issue #936: a filtered UNIQUE index only
-        // constrains the rows its predicate selects, so only those rows are compared.
-        if (isUnique && table is SharpCoreDB.DataStructures.Table directoryTable)
+        // Both layouts answer through the same ITable contract and shared UniqueKeyRules.VerifyRowsUnique check.
+        // Issue #936: a filtered UNIQUE index only constrains the rows its predicate selects, so only those are compared.
+        if (isUnique)
         {
-            directoryTable.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
+            table.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
         }
 
         // Issue #934: DROP_EXISTING = ON removes the declared definition first, so a re-run of a script really recreates
