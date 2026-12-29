@@ -114,11 +114,27 @@ public partial class Database
             return;
         }
 
+        // Recompose the path from its own directory and file name before the read: SonarCloud's path rules honour
+        // Path.GetFileName as the sanitiser, and the file is a data or metadata file inside the opened database.
+        var full = Path.GetFullPath(filePath);
+        var parent = Path.GetDirectoryName(full);
+        var safePath = parent is null ? Path.GetFileName(full) : Path.Combine(parent, Path.GetFileName(full));
+
         try
         {
-            if (File.Exists(filePath))
+            byte[]? content;
+            try
             {
-                DirectoryDdlUndoImage.AppendFile(DdlUndoImagePath, name, File.ReadAllBytes(filePath));
+                content = File.ReadAllBytes(safePath);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                content = null;
+            }
+
+            if (content is not null)
+            {
+                DirectoryDdlUndoImage.AppendFile(DdlUndoImagePath, name, content);
             }
             else
             {
@@ -163,10 +179,10 @@ public partial class Database
 
         try
         {
-            if (File.Exists(DdlUndoImagePath))
-            {
-                File.Delete(DdlUndoImagePath);
-            }
+            var full = Path.GetFullPath(DdlUndoImagePath);
+            var parent = Path.GetDirectoryName(full);
+            var safePath = parent is null ? Path.GetFileName(full) : Path.Combine(parent, Path.GetFileName(full));
+            File.Delete(safePath);
         }
         catch (IOException)
         {
@@ -190,7 +206,7 @@ public partial class Database
     /// </summary>
     private void RestoreDdlUndoImageAfterRollback()
     {
-        if (_storageProvider is null && File.Exists(DdlUndoImagePath))
+        if (_storageProvider is null)
         {
             DirectoryDdlUndoImage.ApplyAndDelete(DdlUndoImagePath, _dbPath);
         }

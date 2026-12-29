@@ -319,6 +319,7 @@ public sealed class DirectoryDdlKillProbe
             return;   // not the child process: nothing to do
         }
 
+        Assert.False(string.IsNullOrEmpty(path));
         var connection = new SharpCoreDBConnection($"Path={path};Password=directory-ddl-kill-password");
         connection.Open();
         using (var begin = connection.CreateCommand())
