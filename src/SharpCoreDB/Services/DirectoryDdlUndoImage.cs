@@ -58,7 +58,10 @@ internal static class DirectoryDdlUndoImage
         }
 
         byte[] name = Encoding.UTF8.GetBytes(safeName);
-        using var stream = new FileStream(imagePath, FileMode.Append, FileAccess.Write, FileShare.Read, bufferSize: 0);
+        var fullImage = Path.GetFullPath(imagePath);
+        var imageDirectory = Path.GetDirectoryName(fullImage);
+        var safeImagePath = imageDirectory is null ? Path.GetFileName(fullImage) : Path.Combine(imageDirectory, Path.GetFileName(fullImage));
+        using var stream = new FileStream(safeImagePath, FileMode.Append, FileAccess.Write, FileShare.Read, bufferSize: 0);
         if (stream.Length == 0)
         {
             stream.Write(Magic);
@@ -96,18 +99,31 @@ internal static class DirectoryDdlUndoImage
     internal static HashSet<string> ApplyAndDelete(string imagePath, string databaseRoot)
     {
         var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(imagePath))
-        {
-            return touched;
-        }
 
         // The root is rebuilt and every entry name re-applied through Path.GetFileName — the sanitiser
         // RecoverBatchUndoJournal uses — so an image entry can only name a file inside the database directory.
         var rootFull = Path.GetFullPath(databaseRoot);
         var rootParent = Path.GetDirectoryName(rootFull);
         var root = rootParent is null ? Path.GetFileName(rootFull) : Path.Combine(rootParent, Path.GetFileName(rootFull));
+        var imageFull = Path.GetFullPath(imagePath);
+        var imageParent = Path.GetDirectoryName(imageFull);
+        var image = imageParent is null ? Path.GetFileName(imageFull) : Path.Combine(imageParent, Path.GetFileName(imageFull));
 
-        using (var stream = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536))
+        FileStream? stream;
+        try
+        {
+            stream = new FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
+        }
+        catch (FileNotFoundException)
+        {
+            return touched;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return touched;
+        }
+
+        using (stream)
         {
             Span<byte> magic = stackalloc byte[Magic.Length];
             if (stream.Length >= Magic.Length && TryReadExactly(stream, magic) && magic.SequenceEqual(Magic))
@@ -118,7 +134,7 @@ internal static class DirectoryDdlUndoImage
 
         try
         {
-            File.Delete(imagePath);
+            File.Delete(image);
         }
         catch (IOException)
         {
