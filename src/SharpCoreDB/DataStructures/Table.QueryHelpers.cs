@@ -89,6 +89,43 @@ public partial class Table
     }
 
     /// <summary>
+    /// Converts the value half of a simple <c>column = value</c> predicate into the key a hash index of
+    /// <paramref name="type"/> stores. Returns <c>false</c> when the literal is not a direct value of that type —
+    /// <c>1e1</c> on an INTEGER column, <c>-(-10)</c>, <c>10.0</c> or a text literal — because SQLite's affinity
+    /// still decides those comparisons (issue #1098: <c>UPDATE … WHERE n = 1e1</c> took the hash-index fast path
+    /// with the unparsed text as key, found no entry and reported no row updated, while SELECT and DELETE answered
+    /// row 1). Callers fall back to the full predicate for such literals.
+    /// </summary>
+    /// <param name="value">The literal text, already unquoted.</param>
+    /// <param name="type">The column's declared type.</param>
+    /// <param name="key">The index key when the literal converts directly.</param>
+    /// <returns><c>true</c> when the key is usable for an index lookup.</returns>
+    private static bool TryConvertSimpleWhereKey(string value, DataType type, out object key)
+    {
+        switch (type)
+        {
+            case DataType.Integer when int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var integer):
+                key = integer;
+                return true;
+            case DataType.Long when long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longValue):
+                key = longValue;
+                return true;
+            case DataType.Real when double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var real):
+                key = real;
+                return true;
+            case DataType.Boolean when bool.TryParse(value, out var flag):
+                key = flag;
+                return true;
+            case DataType.Integer or DataType.Long or DataType.Real or DataType.Boolean:
+                key = string.Empty;
+                return false;
+            default:
+                key = ParseValueForHashLookup(value, type);
+                return true;
+        }
+    }
+
+    /// <summary>
     /// The acceptance rules this class applies to the <b>value half</b> of a simple <c>column = value</c>
     /// predicate: it must be non-empty, carry no further <c>'='</c> (one predicate holds one) and no
     /// space-delimited <c>AND</c>/<c>OR</c> token (a compound expression must not be mistaken for a value).

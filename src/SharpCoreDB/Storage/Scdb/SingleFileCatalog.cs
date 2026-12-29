@@ -368,6 +368,78 @@ internal sealed class SingleFileCatalog
         this._document.TableConstraintNames[tableName] = new Dictionary<string, string>(names, StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The per-table catalog entries captured before a table is replaced by <c>DROP TABLE</c> + <c>CREATE TABLE</c>
+    /// under the same name inside one transaction (issue #1097): the rollback has to put them back.
+    /// </summary>
+    internal sealed record TableCatalogEntry(
+        List<string> Checks,
+        List<string?> CheckNames,
+        Dictionary<string, string> ConstraintNames,
+        List<string?> GeneratedColumns,
+        List<string?> ColumnGenerationKinds,
+        List<PersistedIndexDto> Indexes,
+        List<List<string>> Uniques,
+        string? CreateSql,
+        List<SharpCoreDB.DataStructures.ForeignKeyConstraint> ForeignKeys,
+        long? AutoIncrement,
+        List<long> IdentitySeeds,
+        List<long> IdentitySteps);
+
+    /// <summary>Captures every catalog entry of one table (issue #1097).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>The captured entries to pass to <see cref="RestoreTableEntry"/>.</returns>
+    internal TableCatalogEntry CaptureTableEntry(string tableName)
+    {
+        var uniques = new List<List<string>>();
+        foreach (var constraint in this.GetTableUniques(tableName))
+        {
+            uniques.Add([.. constraint]);
+        }
+
+        var constraintNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in this.GetTableConstraintNames(tableName))
+        {
+            constraintNames[pair.Key] = pair.Value;
+        }
+
+        return new TableCatalogEntry(
+            [.. this.GetTableChecks(tableName)],
+            [.. this.GetTableCheckNames(tableName)],
+            constraintNames,
+            [.. this.GetTableGeneratedColumns(tableName)],
+            [.. this.GetTableColumnGenerationKinds(tableName)],
+            [.. this.GetTableIndexes(tableName)],
+            uniques,
+            this.GetTableSql(tableName),
+            [.. this.GetTableForeignKeys(tableName)],
+            this.GetTableAutoIncrement(tableName),
+            this.GetTableIdentitySeeds(tableName),
+            this.GetTableIdentitySteps(tableName));
+    }
+
+    /// <summary>Puts back every catalog entry captured by <see cref="CaptureTableEntry"/> (issue #1097).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="entry">The captured entries.</param>
+    internal void RestoreTableEntry(string tableName, TableCatalogEntry entry)
+    {
+        this.SetTableChecks(tableName, entry.Checks);
+        this.SetTableCheckNames(tableName, entry.CheckNames);
+        this.SetTableConstraintNames(tableName, entry.ConstraintNames);
+        this.SetTableGeneratedColumns(tableName, entry.GeneratedColumns);
+        this.SetTableColumnGenerationKinds(tableName, entry.ColumnGenerationKinds);
+        this.SetTableIndexes(tableName, entry.Indexes);
+        this.SetTableUniques(tableName, entry.Uniques);
+        this.SetTableSql(tableName, entry.CreateSql);
+        this.SetTableForeignKeys(tableName, entry.ForeignKeys);
+        if (entry.AutoIncrement is { } autoIncrement)
+        {
+            this.SetTableAutoIncrement(tableName, autoIncrement);
+        }
+
+        this.SetTableIdentity(tableName, entry.IdentitySeeds, entry.IdentitySteps);
+    }
+
     /// <summary>Drops a table's entry, as <c>DROP TABLE</c> does.</summary>
     /// <param name="tableName">The table name.</param>
     internal void RemoveTable(string tableName)

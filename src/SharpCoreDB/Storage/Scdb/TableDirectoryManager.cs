@@ -259,6 +259,24 @@ internal sealed class TableDirectoryManager : IDisposable
     }
 
     /// <summary>
+    /// Re-registers a table's directory entry captured before the table was replaced by a later
+    /// <c>CREATE TABLE</c> of the same name inside one transaction (issue #1097); the storage rollback restores the
+    /// entry's bytes, and this restores the in-memory view of them.
+    /// </summary>
+    /// <param name="tableName">The table name</param>
+    /// <param name="metadata">The entry from <see cref="GetTableMetadata"/></param>
+    internal void RestoreTableMetadata(string tableName, TableMetadataEntry metadata)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+        lock (_lock)
+        {
+            _tableCache[tableName] = metadata;
+            _isDirty = true;
+        }
+    }
+
+    /// <summary>
     /// Deletes a table from the directory.
     /// </summary>
     /// <param name="tableName">Name of the table to delete</param>

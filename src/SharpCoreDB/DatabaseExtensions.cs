@@ -219,6 +219,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     private readonly Dictionary<string, ITable> _tables = new(StringComparer.OrdinalIgnoreCase);
     private readonly TableDirectoryManager _tableDirectoryManager;
 
+    /// <summary>State of a single-file table dropped inside the open transaction (issue #1097).</summary>
+    private sealed class DroppedSingleFileTable
+    {
+        public required ITable Table { get; init; }
+
+        public TableMetadataEntry? DirectoryEntry { get; init; }
+
+        public SingleFileCatalog.TableCatalogEntry? CatalogEntry { get; init; }
+
+        public bool Recreated { get; set; }
+    }
+
+    /// <summary>
+    /// The tables dropped inside the open transaction, kept alive until COMMIT for ROLLBACK (issue #974), with the
+    /// directory and catalog entries a re-creation under the same name replaces (issue #1097).
+    /// </summary>
+    private readonly Dictionary<string, DroppedSingleFileTable> _transactionDroppedTables = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// The database's catalog objects (views, stored procedures, table-level CHECK constraints), persisted in the
     /// <c>sys:catalog</c> block. Nothing here is a table, which is why none of it can live in the table directory.
@@ -865,7 +883,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public SharpCoreDB.DataStructures.PreparedStatement Prepare(string sql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
 
         if (!_preparedPlans.TryGetValue(sql, out var plan))
         {
@@ -945,7 +963,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
 
         // A comment is whitespace (SqlComments); the plan's tokenized parts must not see one.
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
         var parser = GetSqlParser();
         if (_options.DatabaseConfig?.EnableCompiledPlanCache == false)
         {
@@ -967,7 +985,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
         // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
         if (sql is { Length: 0 })
         {
             return [];
@@ -1112,6 +1130,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             _storageProvider.BeginTransaction();
             _isBatchUpdateActive = true;
             Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
+            _transactionDroppedTables.Clear();              // issue #1097: dropped-table names belong to the transaction
         }
     }
 
@@ -1157,12 +1176,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 }
 
                 Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the schema changes committed with the rows
+                _transactionDroppedTables.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 _isBatchUpdateActive = false;
             }
             catch
             {
                 WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: ERROR during commit, rolling back\n");
                 Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): the commit did not happen, so neither does its DDL
+                _transactionDroppedTables.Clear();   // issue #1097: the dropped-table names belong to the transaction
 
                 // Rollback all tables. Issue #969: a table that is not in the transaction is skipped — a throw here
                 // stopped the loop before the storage rollback and left the connection inside the transaction, so
@@ -1230,7 +1251,17 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
-    public void CancelBatchUpdate()
+    public void CancelBatchUpdate() => CancelBatchUpdateCore(keepRecoveryImage: false);
+
+    /// <summary>
+    /// Rolls back the transaction a closed connection (or a disposed handle) left open while keeping the
+    /// transaction's undo image (issue #1097): the next open replays it harmlessly, which is the crash-recovery
+    /// contract of issue #928 that treats a disposed handle as a killed process. A SQL <c>ROLLBACK</c> still
+    /// clears the image through <see cref="CancelBatchUpdate"/>.
+    /// </summary>
+    internal void CancelBatchUpdateKeepingRecoveryImage() => CancelBatchUpdateCore(keepRecoveryImage: true);
+
+    private void CancelBatchUpdateCore(bool keepRecoveryImage)
     {
         lock (_batchUpdateLock)
         {
@@ -1247,6 +1278,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // is back in the catalogue before its cache and the file are restored below, and a table created since
                 // then leaves it before the row restore runs over the tables.
                 Services.DdlTransactionLog.For(this).RollbackAll();
+                _transactionDroppedTables.Clear();   // issue #1097: the dropped-table names belong to the transaction
 
                 // ✅ CRITICAL FIX: Rollback all tables BEFORE rolling back storage transaction
                 // This restores the cache to pre-transaction state. Issue #969: a table that is not in the
@@ -1283,8 +1315,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
                     // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no
                     // longer an undo — drop it, or a later open would restore this pre-transaction state over later
-                    // commits.
-                    singleFileProvider.DiscardTransactionUndoImage();
+                    // commits. A close keeps it instead (issue #1097): the next open's replay restores the same
+                    // pre-transaction pages, which is harmless and preserves the #928 crash-recovery contract.
+                    if (!keepRecoveryImage)
+                    {
+                        singleFileProvider.DiscardTransactionUndoImage();
+                    }
                 }
             }
             finally
@@ -1777,7 +1813,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
 
         // A comment is whitespace (SqlComments): the readers below never see one.
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
         if (sql is { Length: 0 })
         {
             return;
@@ -2373,6 +2409,20 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         table.SetFixedWidthInlineValueBytes(_options.DatabaseConfig?.FixedWidthInlineValueBytes ?? 0);
         table.CreateSql = SqliteSchemaText.Normalize(sql);
         DeclaredConstraintNames.Capture(table);
+
+        // Issue #1097: a table dropped earlier in the same transaction and re-created here under the same name.
+        // Its kept artifacts are cleared so the new table starts empty; the old block bytes are captured first, so
+        // ROLLBACK can put them back (in-process rollback restores what the undo actions write — the storage undo
+        // log is only replayed on the next open after a kill). The drop's commit teardown sees the name claimed and
+        // leaves the new table alone.
+        byte[]?[]? replacedDropBlocks = null;
+        if (_isBatchUpdateActive && _transactionDroppedTables.TryGetValue(tableName, out var replacedDrop))
+        {
+            replacedDrop.Recreated = true;
+            replacedDropBlocks = this.CaptureSingleFileTableArtifacts(tableName);
+            this.DeleteSingleFileTableArtifacts(tableName);
+        }
+
         _tables[tableName] = table;
 
         // Issue #969: a table created inside a transaction joins it. Without this it had no snapshot and its
@@ -2396,9 +2446,60 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // SQLite undoes it. Outside a transaction there is nothing to undo.
         if (_isBatchUpdateActive)
         {
-            Services.DdlTransactionLog.For(this).Record(undo: () => this.RemoveCreatedSingleFileTable(tableName, table));
+            var restoreBlocks = replacedDropBlocks;
+            Services.DdlTransactionLog.For(this).Record(undo: () =>
+            {
+                this.RemoveCreatedSingleFileTable(tableName, table);
+                if (restoreBlocks is not null)
+                {
+                    this.RestoreSingleFileTableArtifacts(tableName, restoreBlocks);
+                }
+            });
         }
     }
+
+    /// <summary>
+    /// Reads the bytes of a single-file table's name-keyed blocks (data, overflow, columns, indexes) before a
+    /// re-creation under the same name replaces them (issue #1097). A block that does not exist is recorded as
+    /// <see langword="null"/> so the rollback does not leave a block the old table never had.
+    /// </summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns>One entry per artifact suffix, in the order <see cref="SingleFileTableArtifactSuffixes"/>.</returns>
+    private byte[]?[] CaptureSingleFileTableArtifacts(string tableName)
+    {
+        var captured = new byte[]?[SingleFileTableArtifactSuffixes.Length];
+        for (int i = 0; i < SingleFileTableArtifactSuffixes.Length; i++)
+        {
+            var blockName = BlockNames.Table(tableName, SingleFileTableArtifactSuffixes[i]);
+            if (_storageProvider.BlockExists(blockName))
+            {
+                captured[i] = _storageProvider.ReadBlockAsync(blockName).GetAwaiter().GetResult();
+            }
+        }
+
+        return captured;
+    }
+
+    /// <summary>Puts back the blocks <see cref="CaptureSingleFileTableArtifacts"/> read (issue #1097).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <param name="captured">The captured bytes, one per suffix.</param>
+    private void RestoreSingleFileTableArtifacts(string tableName, byte[]?[] captured)
+    {
+        for (int i = 0; i < SingleFileTableArtifactSuffixes.Length; i++)
+        {
+            var blockName = BlockNames.Table(tableName, SingleFileTableArtifactSuffixes[i]);
+            if (captured[i] is { } bytes)
+            {
+                _storageProvider.WriteBlockAsync(blockName, bytes).GetAwaiter().GetResult();
+            }
+            else if (_storageProvider.BlockExists(blockName))
+            {
+                _storageProvider.DeleteBlockAsync(blockName).GetAwaiter().GetResult();
+            }
+        }
+    }
+
+    private static readonly string[] SingleFileTableArtifactSuffixes = ["data", "overflow", "columns", "indexes"];
 
     /// <summary>
     /// Removes a table whose CREATE TABLE was rolled back: the catalogue entry, the table directory entry, the
@@ -2996,9 +3097,49 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             if (_isBatchUpdateActive)
             {
                 _tables.Remove(tableName);
+
+                // Issue #1097: remember the dropped table's directory and catalog entries: a CREATE of the same
+                // name in this transaction replaces them, and ROLLBACK has to put them back.
+                var droppedState = new DroppedSingleFileTable
+                {
+                    Table = table,
+                    DirectoryEntry = _tableDirectoryManager.GetTableMetadata(tableName),
+                    CatalogEntry = _catalog.CaptureTableEntry(tableName),
+                };
+                _transactionDroppedTables[tableName] = droppedState;
+
                 Services.DdlTransactionLog.For(this).Record(
-                    undo: () => _tables[tableName] = table,
-                    commit: () => this.DeleteSingleFileTableArtifacts(tableName));
+                    undo: () =>
+                    {
+                        _tables[tableName] = table;
+                        if (droppedState.Recreated)
+                        {
+                            if (droppedState.DirectoryEntry is { } directoryEntry)
+                            {
+                                _tableDirectoryManager.RestoreTableMetadata(tableName, directoryEntry);
+                            }
+
+                            if (droppedState.CatalogEntry is { } catalogEntry)
+                            {
+                                _catalog.RestoreTableEntry(tableName, catalogEntry);
+                            }
+
+                            // In-process rollback restores what the undo actions write — persist the restored entries.
+                            _tableDirectoryManager.Flush();
+                            _catalog.Save();
+                        }
+                    },
+                    commit: () =>
+                    {
+                        // Issue #1097: when the transaction re-created a table under the same name, the artifacts
+                        // belong to the new table now — deleting them here deleted the re-created table.
+                        if (droppedState.Recreated)
+                        {
+                            return;
+                        }
+
+                        this.DeleteSingleFileTableArtifacts(tableName);
+                    });
                 return;
             }
 
@@ -3627,6 +3768,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // Rows (and the overflow arena) move through the table, which owns the row serialization.
         var renamed = table.RenameTo(newName);
 
+        // Issue #1097: a rename builds a new table object, so the open transaction's snapshot and flag move with it
+        // (otherwise COMMIT failed with "Table <new> is not in a transaction" and ROLLBACK left the update in place).
+        renamed.TakeTransactionFrom(table);
+
         _tableDirectoryManager.RenameTable(oldName, newName);
         _tableDirectoryManager.Flush();
 
@@ -3646,6 +3791,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         _tables.Remove(oldName);
         _tables[newName] = renamed;
+
+        // Issue #1097: a rename inside an open transaction joins the DDL log — ROLLBACK moves the table back under
+        // its old name (carrying the transaction state again), as SQLite undoes it.
+        if (_isBatchUpdateActive)
+        {
+            Services.DdlTransactionLog.For(this).Record(undo: () => this.RenameSingleFileTable(newName, oldName, renamed));
+        }
     }
 
     private void CopyBlock(string oldTableName, string newTableName, string suffix)

@@ -476,7 +476,7 @@ internal static class SqlInPredicate
             else if (IsLogicalKeywordAt(text, i, keyword, depth))
             {
                 parts.Add(text[start..i].Trim());
-                i += 1 + keyword.Length;
+                i += keyword.Length;
                 while (i < text.Length && char.IsWhiteSpace(text[i]))
                 {
                     i++;
@@ -494,21 +494,32 @@ internal static class SqlInPredicate
     }
 
     /// <summary>
-    /// True when <paramref name="keyword"/> (OR / AND) starts right after a top-level space at
-    /// <paramref name="index"/> and is followed by whitespace, e.g. <c>"col = 1 OR col = 2"</c>.
+    /// True when <paramref name="keyword"/> (OR / AND) is a whole word at the top level starting at
+    /// <paramref name="index"/>: <c>"col = 1 OR col = 2"</c>, and also the spellings without spaces around the
+    /// keyword that SQLite's lexer reads as the operator — <c>a='x'OR a='y'</c>, <c>(n&lt;20)OR(n&gt;25)</c>
+    /// (issue #1098). The keyword must end the previous token and start the next one (no identifier character on
+    /// either side) and must not be the last word of the text, so an incomplete <c>a = 1 OR</c> is not split into
+    /// a clause with an empty operand.
     /// </summary>
     private static bool IsLogicalKeywordAt(string text, int index, string keyword, int depth)
     {
-        if (depth != 0 || text[index] is not (' ' or '\t'))
+        if (depth != 0)
         {
             return false;
         }
 
-        var after = index + 1 + keyword.Length;
+        if (index > 0 && IsWordChar(text[index - 1]))
+        {
+            return false;
+        }
+
+        int after = index + keyword.Length;
         return after < text.Length
-            && text.AsSpan(index + 1, keyword.Length).Equals(keyword.AsSpan(), StringComparison.OrdinalIgnoreCase)
-            && char.IsWhiteSpace(text[after]);
+            && text.AsSpan(index, keyword.Length).Equals(keyword.AsSpan(), StringComparison.OrdinalIgnoreCase)
+            && !IsWordChar(text[after]);
     }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
 
     /// <summary>
     /// Evaluates a raw IN value list (e.g. <c>('a', 'b')</c>, <c>(1,2,3)</c> or

@@ -222,10 +222,19 @@ public partial class Table
         InvalidateVirtualRowIdCache();
     }
 
+    /// <summary>Takes the full schema state for a DDL undo action (issue #1097: <c>DROP COLUMN</c> inside a transaction).</summary>
+    /// <returns>The snapshot <see cref="RestoreDdlSchemaSnapshot"/> restores.</returns>
+    internal KeySchemaSnapshot CaptureDdlSchemaSnapshot() => CaptureKeySchema();
+
+    /// <summary>Restores the schema state captured before a DDL statement ran (issue #1097).</summary>
+    /// <param name="snapshot">The snapshot from <see cref="CaptureDdlSchemaSnapshot"/>.</param>
+    internal void RestoreDdlSchemaSnapshot(KeySchemaSnapshot snapshot) => RestoreKeySchema(snapshot);
+
     private KeySchemaSnapshot CaptureKeySchema() => new(
         [.. Columns], [.. ColumnTypes], [.. IsAuto], [.. AutoIncrementSeeds], [.. AutoIncrementSteps], [.. IsNotNull],
         [.. DefaultValues], [.. DefaultExpressions], [.. ColumnCheckExpressions], [.. GeneratedColumnExpressions],
         [.. ColumnGenerationKinds], [.. ColumnCollations], [.. ColumnLocaleNames], new Dictionary<int, long>(AutoIncrementCounters),
+        [.. UniqueConstraints.Select(static constraint => new List<string>(constraint))], [.. ForeignKeys],
         PrimaryKeyIndex, HasInternalRowId, Index);
 
     private void RestoreKeySchema(KeySchemaSnapshot snapshot)
@@ -244,13 +253,15 @@ public partial class Table
         ColumnCollations = snapshot.ColumnCollations;
         ColumnLocaleNames = snapshot.ColumnLocaleNames;
         AutoIncrementCounters = snapshot.AutoIncrementCounters;
+        UniqueConstraints = snapshot.UniqueConstraints;
+        ForeignKeys = snapshot.ForeignKeys;
         PrimaryKeyIndex = snapshot.PrimaryKeyIndex;
         HasInternalRowId = snapshot.HasInternalRowId;
         Index = snapshot.Index;
         InvalidateSchemaCaches();
     }
 
-    private sealed record KeySchemaSnapshot(
+    internal sealed record KeySchemaSnapshot(
         List<string> Columns,
         List<DataType> ColumnTypes,
         List<bool> IsAuto,
@@ -265,6 +276,8 @@ public partial class Table
         List<CollationType> ColumnCollations,
         List<string?> ColumnLocaleNames,
         Dictionary<int, long> AutoIncrementCounters,
+        List<List<string>> UniqueConstraints,
+        List<ForeignKeyConstraint> ForeignKeys,
         int PrimaryKeyIndex,
         bool HasInternalRowId,
         IIndex<string, long> Index);

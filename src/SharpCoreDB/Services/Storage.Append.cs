@@ -2048,6 +2048,60 @@ public partial class Storage
     }
 
     /// <summary>
+    /// Re-keys the transaction buffers of <paramref name="oldPath"/> to <paramref name="newPath"/> after a table's
+    /// data file was renamed inside an open transaction (issue #1097, <c>ALTER TABLE … RENAME TO</c>): an append
+    /// or in-place overwrite buffered before the rename has to be flushed at COMMIT to the file's current path —
+    /// left under the old name the update was written to a file that no longer exists and was lost.
+    /// </summary>
+    /// <param name="oldPath">The data file path before the rename.</param>
+    /// <param name="newPath">The data file path after the rename.</param>
+    internal void RenameTransactionBufferPath(string oldPath, string newPath)
+    {
+        if (string.IsNullOrEmpty(oldPath) || string.IsNullOrEmpty(newPath) ||
+            string.Equals(oldPath, newPath, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lock (appendLock)
+        {
+            MoveKey(bufferedAppends, oldPath, newPath);
+            MoveKey(cachedFileLengths, oldPath, newPath);
+            MoveKey(bufferedFileBaseLengths, oldPath, newPath);
+            MoveKey(bufferedTombstones, oldPath, newPath);
+
+            if (headerPendingFiles.Remove(oldPath))
+            {
+                headerPendingFiles.Add(newPath);
+            }
+
+            if (bufferedOverwrites.TryRemove(oldPath, out var overwrites))
+            {
+                bufferedOverwrites[newPath] = overwrites;
+            }
+
+            var uniformKeys = bufferedUniformTombstones.Keys
+                .Where(key => string.Equals(key.Path, oldPath, StringComparison.Ordinal))
+                .ToList();
+            foreach (var key in uniformKeys)
+            {
+                if (bufferedUniformTombstones.Remove(key, out var tombstoneOffsets))
+                {
+                    bufferedUniformTombstones[(newPath, key.SlotSize)] = tombstoneOffsets;
+                }
+            }
+        }
+
+        static void MoveKey<TValue>(Dictionary<string, TValue> map, string oldKey, string newKey)
+        {
+            if (map.Remove(oldKey, out var value))
+            {
+                map[newKey] = value;
+            }
+        }
+    }
+
+    /// <summary>
     /// B7: writes every buffered in-place overwrite to disk. Called when the transaction is
     /// committed (after the buffered appends are flushed).
     /// </summary>

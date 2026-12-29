@@ -28,6 +28,14 @@ public static class PersistenceConstants
     /// </summary>
     public const string BatchCommitFileName = "batch.commit";
 
+    /// <summary>
+    /// The durable undo image of DDL executed inside a directory-layout transaction (issue #1097): the pre-DDL bytes
+    /// of every file a schema change rewrites, renames or deletes, and the names of files a CREATE added. Present only
+    /// while a transaction with DDL is open or died with the process; an open that finds no committed transaction
+    /// restores the files from it before the row undo journal runs, and a committed transaction discards it.
+    /// </summary>
+    public const string DdlUndoFileName = "ddl.undo";
+
     /// <summary>The name of the write-ahead log file.</summary>
     public const string WalFileName = "wal.log";
 

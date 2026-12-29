@@ -143,6 +143,20 @@ public partial class Table
         => _storageEngine?.GetMetrics(); // ✅ C# 15 expression-bodied
 
     /// <summary>
+    /// Releases the table's storage engine handles without retiring the table (issue #1097): a table dropped inside
+    /// an open transaction is kept alive for ROLLBACK, but a table re-created under the same name inside that
+    /// transaction needs the data file path, and the restored dropped table opens it again through
+    /// <see cref="GetOrCreateStorageEngine"/> when it comes back on rollback.
+    /// </summary>
+    internal void ReleaseStorageEngineHandles()
+    {
+        lock (_engineLock)
+        {
+            DisposeStorageEngine();
+        }
+    }
+
+    /// <summary>
     /// Disposes the storage engine (called from Table.Dispose).
     /// </summary>
     private void DisposeStorageEngine()

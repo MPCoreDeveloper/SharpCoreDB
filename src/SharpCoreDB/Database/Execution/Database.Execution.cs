@@ -106,7 +106,7 @@ public partial class Database
     private bool TryExecuteOutsideParser(ref string sql, out string written)
     {
         written = sql;
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
 
         // MERGE INTO … USING … ON … WHEN [NOT] MATCHED THEN … (ANSI SQL item D7) runs through its own reader on both
         // layouts.
@@ -561,7 +561,7 @@ public partial class Database
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters = null)
     {
         // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
         if (sql is { Length: 0 })
         {
             return [];
@@ -597,7 +597,7 @@ public partial class Database
     public List<Dictionary<string, object>> ExecuteQuery(string sql, Dictionary<string, object?>? parameters, bool noEncrypt)
     {
         // A comment is whitespace (SqlComments); a statement that is nothing but comments returns no rows.
-        sql = SqlQualifiedNames.Normalize(SqlComments.Strip(sql));
+        sql = SqlStatementText.Normalize(sql);
         if (sql is { Length: 0 })
         {
             return [];
