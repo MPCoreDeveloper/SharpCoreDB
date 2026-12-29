@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A CQRS aggregate that raises two events in the same clock tick no longer loses the second one in the outbox.** `OutboxEventPublisher` builds the message id from `aggregateId-eventType-TimestampUtc.Ticks`; on macOS `DateTimeOffset.UtcNow` has ~1 ms resolution, so two back-to-back `RaiseEvent` calls shared a tick, the second message id collided and the store rejected it as a duplicate (`AggregateRoot_PublishPendingEventsToOutboxAsync_PublishesAllEvents`: Expected 2, Actual 1 - the macOS CI flake). `AggregateRoot.RaiseEvent` now keeps per-aggregate timestamps strictly increasing (a shared tick is bumped by one tick), so every raised event has its own id.
+
 ### Changed
 
 - **The OrchardCore example moved to its own repository (issue #990).** `Examples/Web/Orchardcore` was 2,502 of the repository's 5,426 tracked files (46 %); it now lives at [MPCoreDeveloper/SharpCoreDB.OrchardCoreExample](https://github.com/MPCoreDeveloper/SharpCoreDB.OrchardCoreExample) with its package pins (`OrchardCore.Application.Cms.Targets` 3.0.1, the `SixLabors.ImageSharp` / `MySqlConnector` / `Microsoft.Identity.Web` transient pins) and its preview feeds in its own `Directory.Packages.props` and `NuGet.Config`. The folder left the tracked tree, the `.slnx`, and `Directory.Packages.props` lost the 13 package pins only the example used; `Examples/README.md` links to the new home.
