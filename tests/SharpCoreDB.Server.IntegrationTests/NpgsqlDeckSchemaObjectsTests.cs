@@ -29,6 +29,67 @@ public sealed class NpgsqlDeckSchemaObjectsTests
     [Theory]
     [InlineData(Directory)]
     [InlineData(SingleFile)]
+    public async Task ObjectTree_PartitionsRead_ListsNoPartitions(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        await ExecuteAsync(connection, "CREATE TABLE orders (id INTEGER PRIMARY KEY, total DECIMAL)");
+
+        var partitions = await RowsAsync(connection,
+            "SELECT n.nspname, c.relname, CAST(c.relkind AS text), pn.nspname, p.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_class c "
+            + "JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_inherits i ON i.inhrelid=c.oid LEFT JOIN pg_class p ON p.oid=i.inhparent "
+            + "AND p.relkind='p' LEFT JOIN pg_namespace pn ON pn.oid=p.relnamespace WHERE c.relkind='p' OR p.oid IS NOT NULL");
+        var inherits = await RowsAsync(connection, "SELECT inhrelid, inhparent, inhseqno, inhdetachpending FROM pg_catalog.pg_inherits");
+
+        Assert.Empty(partitions);
+        Assert.Empty(inherits);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
+    public async Task ShowDdl_TableThatIsNoPartition_ReadsNoParentAndItsIndexes(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        await ExecuteAsync(connection, "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER)");
+        await ExecuteAsync(connection, "CREATE INDEX ix_orders_customer ON orders(customer_id)");
+
+        var partitioning = await RowsAsync(connection,
+            "SELECT quote_ident(pn.nspname) || '.' || quote_ident(p.relname), pg_get_expr(c.relpartbound, c.oid), "
+            + "CASE WHEN c.relkind='p' THEN pg_get_partkeydef(c.oid) END FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            + "LEFT JOIN pg_inherits i ON i.inhrelid=c.oid AND c.relispartition LEFT JOIN pg_class p ON p.oid=i.inhparent "
+            + "LEFT JOIN pg_namespace pn ON pn.oid=p.relnamespace WHERE n.nspname=@schema AND c.relname=@name",
+            ("schema", "public"), ("name", "orders"));
+        var indexes = await RowsAsync(connection,
+            "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace "
+            + "WHERE n.nspname=@schema AND c.relname=@name AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid=i.indexrelid) "
+            + "AND NOT EXISTS (SELECT 1 FROM pg_inherits ii WHERE ii.inhrelid=i.indexrelid) ORDER BY 1",
+            ("schema", "public"), ("name", "orders"));
+
+        Assert.Equal(["NULL|NULL|NULL"], partitioning);
+        Assert.Equal("CREATE INDEX ix_orders_customer ON public.orders", Assert.Single(indexes)[..48]);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
+    public async Task QuoteIdent_PlainMixedCaseAndReservedNames_QuotesAsPostgreSqlDoes(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        await ExecuteAsync(connection, "CREATE TABLE names (plain_1 INTEGER PRIMARY KEY, \"MixedCase\" TEXT, \"two words\" TEXT, \"order\" TEXT, \"1st\" TEXT)");
+
+        var rows = await RowsAsync(connection,
+            "SELECT quote_ident(a.attname), pg_catalog.quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
+            + "WHERE c.relname=@name AND a.attnum>0 ORDER BY a.attnum", ("name", "names"));
+
+        Assert.Equal(["plain_1|names", "\"MixedCase\"|names", "\"two words\"|names", "\"order\"|names", "\"1st\"|names"], rows);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
     public async Task ShowDdlColumns_IdentityAndComputedColumns_ReportTheirKindAndExpression(string mode)
     {
         await using var server = await DeckServer.StartAsync(mode);

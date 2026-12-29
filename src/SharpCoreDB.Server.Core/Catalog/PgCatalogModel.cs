@@ -274,6 +274,8 @@ internal sealed class PgCatalogModel
         }
 
         m.Add("pg_depend", PgCatalogService.PgDependColumns, deps);
+        // The engine has no partitions or table inheritance, so no relation has a parent.
+        m.Add("pg_inherits", PgCatalogService.PgInheritsColumns, []);
         m.Add("pg_description", PgCatalogService.PgDescriptionColumns, []);
         m.Add("pg_stat_user_tables", PgCatalogService.PgStatUserTablesColumns, []);
         m.Add("pg_enum", ["oid", "enumtypid", "enumsortorder", "enumlabel"], []);
@@ -563,7 +565,7 @@ internal sealed class PgCatalogModel
         return $"CREATE {(idx.Unique ? "UNIQUE " : "")}INDEX {QuoteIfNeeded(idx.Name)} ON {QuoteIfNeeded(schema)}.{QuoteIfNeeded(table)} USING {IndexMethod(idx)} ({string.Join(", ", idx.Columns.Select(QuoteIfNeeded))})";
     }
 
-    private static readonly HashSet<string> ReservedWords = new(StringComparer.Ordinal)
+    internal static readonly HashSet<string> ReservedWords = new(StringComparer.Ordinal)
     {
         "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "both", "case", "cast", "check", "collate", "column",
         "constraint", "create", "current_date", "current_time", "current_timestamp", "current_user", "default", "desc",

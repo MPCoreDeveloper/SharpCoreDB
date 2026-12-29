@@ -90,6 +90,7 @@ internal static class PgCatalogTypes
             (Int2, "pronargs pronargdefaults"), (OidVector, "proargtypes"), (OidArray, "proallargtypes protrftypes"),
             (TextArray, "proconfig")),
         ["pg_depend"] = Declare((Oid, "classid objid refclassid refobjid"), (Int4, "objsubid refobjsubid"), (Char, "deptype")),
+        ["pg_inherits"] = Declare((Oid, "inhrelid inhparent"), (Int4, "inhseqno"), (Bool, "inhdetachpending")),
         ["pg_description"] = Declare((Oid, "objoid classoid"), (Int4, "objsubid")),
         ["pg_stat_user_tables"] = Declare(
             (Oid, "relid"), (Name, "schemaname relname"),

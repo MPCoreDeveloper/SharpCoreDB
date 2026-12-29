@@ -88,6 +88,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_catalog.pg_sequence",
         "pg_catalog.pg_attrdef",
         "pg_catalog.pg_depend",
+        "pg_catalog.pg_inherits",
         "pg_catalog.pg_am",
         "pg_catalog.pg_roles",
         "pg_catalog.pg_user",
@@ -107,6 +108,7 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         "pg_sequence",
         "pg_attrdef",
         "pg_depend",
+        "pg_inherits",
         "pg_roles",
         "pg_user",
         "pg_database",
@@ -657,6 +659,11 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     internal static readonly string[] PgDependColumns =
     [
         "classid", "objid", "objsubid", "refclassid", "refobjid", "refobjsubid", "deptype"
+    ];
+
+    internal static readonly string[] PgInheritsColumns =
+    [
+        "inhrelid", "inhparent", "inhseqno", "inhdetachpending"
     ];
 
 }
