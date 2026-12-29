@@ -504,7 +504,12 @@ public sealed class BinaryProtocolHandler(
                 return null;
             }
 
-            if (passwordMessage.Type != (byte)'p' || !TryReadPassword(passwordMessage.Payload, out var password))
+            string password;
+            try
+            {
+                password = ReadPassword(passwordMessage);
+            }
+            catch (InvalidDataException)
             {
                 _logger.LogWarning(
                     "Binary protocol client sent an invalid password message for user '{User}'",
@@ -676,24 +681,22 @@ public sealed class BinaryProtocolHandler(
     }
 
     /// <summary>
-    /// Reads a PostgreSQL PasswordMessage payload: a single null-terminated password string.
+    /// Reads a PostgreSQL PasswordMessage: a single bounded, null-terminated password string.
     /// </summary>
-    private static bool TryReadPassword(byte[] payload, out string password)
+    private static string ReadPassword(ProtocolMessage message)
     {
-        password = string.Empty;
-        if (payload.Length is < 1 or > MaxPasswordMessageLength)
+        if (message.Type != (byte)'p' || message.Payload.Length is < 1 or > MaxPasswordMessageLength)
         {
-            return false;
+            throw new InvalidDataException("Expected a PostgreSQL PasswordMessage.");
         }
 
-        var terminator = Array.IndexOf(payload, (byte)0);
-        if (terminator != payload.Length - 1)
+        var terminator = Array.IndexOf(message.Payload, (byte)0);
+        if (terminator != message.Payload.Length - 1)
         {
-            return false;
+            throw new InvalidDataException("Malformed PostgreSQL PasswordMessage.");
         }
 
-        password = Encoding.UTF8.GetString(payload, 0, terminator);
-        return true;
+        return Encoding.UTF8.GetString(message.Payload, 0, terminator);
     }
 
     /// <summary>
