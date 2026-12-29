@@ -1,7 +1,7 @@
 # SharpCoreDB Compatibility Smoke Tests
 
 **Location:** `tests/CompatibilitySmoke/`
-**Version:** v1.9.5
+**Version:** 2.3.21
 **Purpose:** Validate protocol handshake, simple query, and metadata discovery against a live SharpCoreDB Server instance.
 
 ---
@@ -13,7 +13,7 @@ The smoke tests cover three compatibility layers:
 | Layer | Tests |
 |---|---|
 | **HTTP REST API** | Health check, JWT authentication, SELECT 1 query, `information_schema` discovery (tables/columns/schemata) |
-| **Binary Protocol (TCP)** | TCP connect, SSL negotiation (SSLRequest/S handshake), PostgreSQL startup message exchange |
+| **Binary Protocol (TCP)** | TCP connect, SSL negotiation (SSLRequest/S handshake), PostgreSQL startup + SCRAM-SHA-256 SASL exchange |
 | **Output** | JSON results file (`smoke-results.json`), coloured terminal output, CI-friendly exit codes |
 
 ---
@@ -116,14 +116,15 @@ Server ready.
   ✓  JWT authentication  45ms
   ✓  HTTP simple query (SELECT 1)  18ms
   ✓  Metadata discovery (information_schema)  22ms
+  ✓  HTTP backup round-trip (full → incremental → restore)  65ms
 
 ── PostgreSQL Binary Protocol ────────────────
   ✓  Binary protocol TCP connect (127.0.0.1:5433)  3ms
   ✓  Binary protocol SSL negotiation  4ms
-  ✓  Binary protocol startup handshake  8ms
+  ✓  Binary protocol startup handshake  14ms (SCRAM-SHA-256 over TLS)
 
 ── Summary ───────────────────────────────────
-  7/7 tests passed
+  8/8 tests passed
   Results written to smoke-results.json
 ```
 
@@ -169,7 +170,7 @@ The binary protocol requires TLS (the server must answer `SSLRequest` with `S`).
 
 ### `JWT authentication` returns `401`
 
-The password hash in `appsettings.smoke.json` must match the SHA-256 hash of `admin123`. Verify the `smokeadmin` user entry is present in the `Security.Users` array.
+The `PasswordHash` in `appsettings.smoke.json` must match `admin123` (legacy SHA-256 hex works for REST/gRPC; a `pbkdf2-sha256` hash is preferred). For PostgreSQL-wire login the user also needs a matching `ScramVerifier` or a `pbkdf2-sha256` `PasswordHash` from which the SCRAM keys are derived. Verify the `smokeadmin` entry is present in `Security.Users`.
 
 ### Server exits with `Failed to decrypt database metadata`
 

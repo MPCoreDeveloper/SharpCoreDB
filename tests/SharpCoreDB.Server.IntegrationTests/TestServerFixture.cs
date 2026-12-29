@@ -100,6 +100,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     public ConcurrencyMode ConcurrencyMode { get; init; } = ConcurrencyMode.SingleWriter;
 
     /// <summary>
+    /// Gets whether the wire listener is configured to fall back to the legacy cleartext password challenge over TLS
+    /// when a user has no SCRAM-SHA-256 verifier. Defaults to <see langword="false"/>.
+    /// </summary>
+    public bool AllowCleartextPasswordFallback { get; init; }
+
+    /// <summary>
     /// Initializes the in-process test server.
     /// </summary>
     public async ValueTask InitializeAsync()
@@ -150,12 +156,35 @@ public sealed class TestServerFixture : IAsyncLifetime
                 TlsCertificatePassword = TestTlsPassword,
                 MinimumTlsVersion = "Tls12",
                 JwtSecretKey = "integration-test-secret-key-32chars!!",
+                AllowCleartextPasswordFallback = AllowCleartextPasswordFallback,
                 Users =
                 [
-                    new UserConfiguration { Username = "admin", PasswordHash = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9", Role = "admin" },
-                    new UserConfiguration { Username = "writer", PasswordHash = "0a42b8f38c2c1b24ac890f9f72abb8a186160e9a7e909237a84734660154487b", Role = "writer" },
-                    new UserConfiguration { Username = "reader", PasswordHash = "128a1cb71e153e042708de7ea043d9a030fc1a83fa258788e7ef7aa23309eb72", Role = "reader" },
-                    new UserConfiguration { Username = "test-user", PasswordHash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Role = "admin" },
+                    new UserConfiguration
+                    {
+                        Username = "admin",
+                        PasswordHash = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+                        ScramVerifier = ScramSha256.CreateVerifier("admin123"),
+                        Role = "admin",
+                    },
+                    new UserConfiguration
+                    {
+                        Username = "writer",
+                        PasswordHash = ConfiguredUserPasswordHasher.Hash("writer123"),
+                        Role = "writer",
+                    },
+                    new UserConfiguration
+                    {
+                        Username = "reader",
+                        PasswordHash = "128a1cb71e153e042708de7ea043d9a030fc1a83fa258788e7ef7aa23309eb72",
+                        ScramVerifier = ScramSha256.CreateVerifier("reader123"),
+                        Role = "reader",
+                    },
+                    new UserConfiguration
+                    {
+                        Username = "test-user",
+                        PasswordHash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                        Role = "admin",
+                    },
                 ],
             },
         };

@@ -43,33 +43,45 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task HandleConnectionAsync_WithStartupWithoutPassword_ShouldChallengeForPassword()
+    public async Task HandleConnectionAsync_WithPbkdf2PasswordHash_ShouldAuthenticateWithDerivedScramKeys()
     {
-        // Arrange / Act: a startup message must not authenticate on its own; the first response is the password challenge.
-        var challenge = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
-        {
-            await stream.WriteAsync(StartupPacket("admin", "testdb"), cancellationToken);
-            return await ReadBackendMessageAsync(stream, cancellationToken);
-        });
+        var messages = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await StartAsync(stream, cancellationToken, user: "writer", password: "writer123"));
 
-        // Assert
-        Assert.Equal((byte)'R', challenge.Type);
-        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload)); // AuthenticationCleartextPassword
+        var authenticationOk = Assert.Single(messages.Where(static message => message.Type == (byte)'R'));
+        Assert.Equal(0, BinaryPrimitives.ReadInt32BigEndian(authenticationOk.Payload));
+        Assert.Equal((byte)'Z', messages[^1].Type);
     }
 
     [Fact]
-    public async Task HandleConnectionAsync_WithOversizedPasswordMessage_ShouldRejectBeforeReadingPayload()
+    public async Task HandleConnectionAsync_WithStartupWithoutPassword_ShouldChallengeWithScram()
+    {
+        // Arrange / Act: a startup message must not authenticate on its own; the first response is AuthenticationSASL.
+        var challenge = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await RequestAuthenticationAsync(stream, "admin", "testdb", cancellationToken));
+
+        // Assert
+        Assert.Equal((byte)'R', challenge.Type);
+        Assert.Equal(10, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload)); // AuthenticationSASL
+        var mechanisms = Encoding.ASCII.GetString(challenge.Payload, 4, challenge.Payload.Length - 4)
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["SCRAM-SHA-256"], mechanisms);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithOversizedSaslMessage_ShouldRejectBeforeReadingPayload()
     {
         var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
-            await stream.WriteAsync(StartupPacket("admin", "testdb"), cancellationToken);
-            var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
+            var challenge = await RequestAuthenticationAsync(stream, "admin", "testdb", cancellationToken);
             Assert.Equal((byte)'R', challenge.Type);
+            Assert.Equal(10, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
+            Assert.False(_fixture.AllowCleartextPasswordFallback);
 
-            // Declare a 1025-byte payload (above the 1024-byte authentication bound) but send no payload bytes.
+            // Declare a 5000-byte payload (above the 4096-byte SASL bound) but send no payload bytes.
             var oversizedHeader = new byte[5];
             oversizedHeader[0] = (byte)'p';
-            BinaryPrimitives.WriteInt32BigEndian(oversizedHeader.AsSpan(1, 4), 4 + 1025);
+            BinaryPrimitives.WriteInt32BigEndian(oversizedHeader.AsSpan(1, 4), 4 + 5000);
             await stream.WriteAsync(oversizedHeader, cancellationToken);
 
             return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
@@ -83,20 +95,103 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     public async Task HandleConnectionAsync_WithWrongPassword_ShouldReturnFatalAuthenticationError()
     {
         var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
-            await AuthenticateExpectingErrorAsync(stream, "admin", "wrong-password", cancellationToken));
+        {
+            var response = await StartScramExpectingErrorAsync(
+                stream, "admin", "testdb", "wrong-password", cancellationToken);
+            return ParseErrorFields(response);
+        });
 
         Assert.Equal("FATAL", error["S"]);
         Assert.Equal("28P01", error["C"]);
+        Assert.Contains(
+            _fixture.TenantSecurityAuditStore!.GetRecent(50),
+            auditEvent => auditEvent.Principal == "admin" &&
+                auditEvent.Protocol == "Binary" &&
+                auditEvent.DecisionCode == "LOGIN_INVALID_PASSWORD" &&
+                !auditEvent.IsAllowed);
     }
 
     [Fact]
     public async Task HandleConnectionAsync_WithUnknownUser_ShouldReturnFatalAuthenticationError()
     {
         var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
-            await AuthenticateExpectingErrorAsync(stream, "missing-user", "any-password", cancellationToken));
+        {
+            var response = await StartScramExpectingErrorAsync(
+                stream, "missing-user", "testdb", "any-password", cancellationToken);
+            return ParseErrorFields(response);
+        });
 
         Assert.Equal("FATAL", error["S"]);
         Assert.Equal("28P01", error["C"]);
+        Assert.Contains(
+            _fixture.TenantSecurityAuditStore!.GetRecent(50),
+            auditEvent => auditEvent.Principal == "missing-user" &&
+                auditEvent.Protocol == "Binary" &&
+                auditEvent.DecisionCode == "LOGIN_USER_NOT_FOUND" &&
+                !auditEvent.IsAllowed);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithLegacyOnlyUser_ShouldRejectScramWithoutCleartextDowngrade()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            var response = await StartScramExpectingErrorAsync(
+                stream, "test-user", "testdb", "test", cancellationToken);
+            return ParseErrorFields(response);
+        });
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("28P01", error["C"]);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithMalformedSaslMechanism_ShouldReturnProtocolViolation()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            var challenge = await RequestAuthenticationAsync(stream, "admin", "testdb", cancellationToken);
+            Assert.Equal((byte)'R', challenge.Type);
+            Assert.Equal(10, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
+            await stream.WriteAsync(
+                SaslInitialResponsePacket("PLAIN", "not-scram"), cancellationToken);
+            return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+        });
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("08P01", error["C"]);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithExplicitCleartextFallback_ShouldAllowLegacyHashLogin()
+    {
+        var fallbackFixture = new TestServerFixture { AllowCleartextPasswordFallback = true };
+        await fallbackFixture.InitializeAsync();
+        try
+        {
+            var messages = await ConverseAsync(fallbackFixture, async (stream, cancellationToken) =>
+            {
+                var challenge = await RequestAuthenticationAsync(stream, "test-user", "testdb", cancellationToken);
+                Assert.Equal((byte)'R', challenge.Type);
+                Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload)); // explicit legacy fallback
+                await stream.WriteAsync(PasswordPacket("test"), cancellationToken);
+                return await ReadUntilReadyAsync(stream, cancellationToken);
+            });
+
+            var authenticationOk = Assert.Single(messages.Where(static message => message.Type == (byte)'R'));
+            Assert.Equal(0, BinaryPrimitives.ReadInt32BigEndian(authenticationOk.Payload));
+            Assert.Equal((byte)'Z', messages[^1].Type);
+
+            // Even with the migration fallback enabled, a SCRAM-capable user is never downgraded to cleartext.
+            var adminChallenge = await ConverseAsync(fallbackFixture, async (stream, cancellationToken) =>
+                await RequestAuthenticationAsync(stream, "admin", "testdb", cancellationToken));
+            Assert.Equal((byte)'R', adminChallenge.Type);
+            Assert.Equal(10, BinaryPrimitives.ReadInt32BigEndian(adminChallenge.Payload));
+        }
+        finally
+        {
+            await fallbackFixture.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -141,9 +236,9 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     {
         var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
-            await stream.WriteAsync(StartupPacket("admin", "missing-db"), cancellationToken);
-            await AnswerPasswordChallengeAsync(stream, "admin123", cancellationToken);
-            return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+            var response = await StartScramExpectingErrorAsync(
+                stream, "admin", "missing-db", "admin123", cancellationToken);
+            return ParseErrorFields(response);
         });
 
         // Assert
@@ -182,23 +277,6 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
 
         // Assert
         Assert.Equal("SELECT 1", commandTag);
-    }
-
-    private static async Task AnswerPasswordChallengeAsync(
-        Stream stream, string password, CancellationToken cancellationToken)
-    {
-        var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
-        Assert.Equal((byte)'R', challenge.Type);
-        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
-        await stream.WriteAsync(PasswordPacket(password), cancellationToken);
-    }
-
-    private static async Task<Dictionary<string, string>> AuthenticateExpectingErrorAsync(
-        Stream stream, string user, string password, CancellationToken cancellationToken)
-    {
-        await stream.WriteAsync(StartupPacket(user, "testdb"), cancellationToken);
-        await AnswerPasswordChallengeAsync(stream, password, cancellationToken);
-        return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
     }
 
     private async Task<TResult> ExecuteRawConversationAsync<TResult>(

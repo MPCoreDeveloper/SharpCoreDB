@@ -1,6 +1,6 @@
 # SharpCoreDB Server — Installation Guide
 
-**Version:** 1.7.0  
+**Version:** 2.3.21  
 **Platforms:** Windows, Linux, macOS, Docker  
 **Requirements:** .NET 11 Runtime
 
@@ -87,7 +87,7 @@ The `docker-compose.yml` exposes two ports:
 | 5001 | gRPC (HTTP/2 + HTTP/3) | Primary protocol — high-performance streaming |
 | 8443 | HTTPS REST API | Secondary — JSON/HTTP for web clients |
 | 8443 | WebSocket (`/ws`) | Tertiary — real-time JSON streaming |
-| 5433 | PostgreSQL wire (binary) | Opt-in — set `EnableBinaryProtocol=true` (TLS and password authentication are enforced); add `-p 5433:5433` |
+| 5433 | PostgreSQL wire (binary) | Opt-in — set `EnableBinaryProtocol=true` (TLS and SCRAM-SHA-256 authentication are enforced); add `-p 5433:5433` |
 
 #### Environment Variables
 

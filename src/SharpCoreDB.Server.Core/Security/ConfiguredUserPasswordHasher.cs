@@ -31,6 +31,27 @@ public static class ConfiguredUserPasswordHasher
         return $"{Prefix}${Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
+    /// <summary>
+    /// Gets the SCRAM-SHA-256 verifier material for a configured user. An explicit
+    /// <see cref="UserConfiguration.ScramVerifier"/> is preferred; otherwise a versioned PBKDF2-SHA256 hash is
+    /// converted directly because its derived bytes are the SCRAM salted password. Legacy unsalted SHA-256 hashes
+    /// cannot produce a SCRAM verifier.
+    /// </summary>
+    /// <param name="user">The configured user.</param>
+    /// <param name="credential">The verifier material when available.</param>
+    /// <returns><see langword="true"/> when SCRAM-SHA-256 authentication can be completed for the user.</returns>
+    public static bool TryGetScramCredential(UserConfiguration user, out ScramSha256Credential credential)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        if (!string.IsNullOrWhiteSpace(user.ScramVerifier))
+        {
+            return ScramSha256.TryParseVerifier(user.ScramVerifier, out credential);
+        }
+
+        return ScramSha256.TryDeriveFromPbkdf2Hash(user.PasswordHash, out credential);
+    }
+
     /// <summary>Verifies a password against a versioned PHC hash or a legacy SHA-256 hex hash.</summary>
     /// <param name="password">The plaintext password.</param>
     /// <param name="configuredHash">The configured hash record.</param>
