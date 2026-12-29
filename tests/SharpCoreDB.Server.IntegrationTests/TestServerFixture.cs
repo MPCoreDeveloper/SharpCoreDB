@@ -58,6 +58,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     /// <summary>Gets the row-level policy repository (the master database's catalog) the SQL surface writes to (issue #916).</summary>
     public RowLevelPolicyRepository? PolicyRepository { get; private set; }
 
+    /// <summary>Gets the database-grants repository wired into binary, gRPC, and REST authorization.</summary>
+    public DatabaseGrantsRepository? GrantsRepository { get; private set; }
+
+    /// <summary>Gets the database authorization service wired into the binary handler and session manager.</summary>
+    public DatabaseAuthorizationService? AuthorizationService { get; private set; }
+
     /// <summary>
     /// Gets the MetricsCollector instance for observability assertions.
     /// </summary>
@@ -199,6 +205,11 @@ public sealed class TestServerFixture : IAsyncLifetime
         services.AddSingleton<TenantBackupRestoreService>();
         services.AddSingleton<TenantMigrationPlanningService>();
         services.AddSingleton<PgCatalogService>();
+        services.AddSingleton(sp => new DatabaseGrantsRepository(
+            sp.GetRequiredService<DatabaseRegistry>().GetDatabase("master")!,
+            sp.GetRequiredService<TenantSecurityAuditService>(),
+            sp.GetRequiredService<ILogger<DatabaseGrantsRepository>>()));
+        services.AddSingleton<DatabaseAuthorizationService>();
         services.AddSingleton<SessionManager>();
         services.AddSingleton<RbacService>();
         services.AddSingleton<UserAuthenticationService>();
@@ -217,12 +228,17 @@ public sealed class TestServerFixture : IAsyncLifetime
         _serviceProvider = services.BuildServiceProvider();
 
         DatabaseRegistry = _serviceProvider.GetRequiredService<DatabaseRegistry>();
-        SessionManager = _serviceProvider.GetRequiredService<SessionManager>();
         TokenService = _serviceProvider.GetRequiredService<JwtTokenService>();
         TenantSecurityAuditStore = _serviceProvider.GetRequiredService<TenantSecurityAuditStore>();
 
         // Initialize databases
         await DatabaseRegistry.InitializeAsync(CancellationToken.None);
+
+        // Database grants are wired the way the server host wires them; the empty table preserves role-governed users.
+        GrantsRepository = _serviceProvider.GetRequiredService<DatabaseGrantsRepository>();
+        await GrantsRepository.InitializeGrantsSchemaAsync(CancellationToken.None);
+        AuthorizationService = _serviceProvider.GetRequiredService<DatabaseAuthorizationService>();
+        SessionManager = _serviceProvider.GetRequiredService<SessionManager>();
 
         // Issue #916: the row-level policy engine and its catalog repository (the master database), wired the way the
         // server host wires them, so CREATE POLICY / DROP POLICY / ALTER TABLE … ENABLE ROW LEVEL SECURITY work over
@@ -279,6 +295,7 @@ public sealed class TestServerFixture : IAsyncLifetime
             _serviceProvider!.GetRequiredService<MetricsCollector>(),
             _serviceProvider!.GetRequiredService<ILogger<BinaryProtocolHandler>>(),
             _binaryProtocolTlsOptions!,
+            databaseAuthorizationService: AuthorizationService,
             rowLevelPolicyEngine: PolicyEngine,
             rowLevelPolicyRepository: PolicyRepository);
     }
@@ -299,7 +316,8 @@ public sealed class TestServerFixture : IAsyncLifetime
             _serviceProvider!.GetRequiredService<PgCatalogService>(),
             _serviceProvider!.GetRequiredService<MetricsCollector>(),
             logger,
-            _binaryProtocolTlsOptions!);
+            _binaryProtocolTlsOptions!,
+            databaseAuthorizationService: AuthorizationService);
     }
 
     /// <summary>
@@ -325,6 +343,15 @@ public sealed class TestServerFixture : IAsyncLifetime
             ?? throw new InvalidOperationException("testdb not found");
         await using var conn = await db.GetConnectionAsync(CancellationToken.None);
         conn.Database.ExecuteSQL(sql);
+    }
+
+    /// <summary>Executes a setup query directly on the test database (assertion helper).</summary>
+    public async Task<List<Dictionary<string, object>>> QuerySetupSqlAsync(string sql)
+    {
+        var db = DatabaseRegistry!.GetDatabase("testdb")
+            ?? throw new InvalidOperationException("testdb not found");
+        await using var conn = await db.GetConnectionAsync(CancellationToken.None);
+        return conn.Database.ExecuteQuery(sql, []);
     }
 
     /// <summary>

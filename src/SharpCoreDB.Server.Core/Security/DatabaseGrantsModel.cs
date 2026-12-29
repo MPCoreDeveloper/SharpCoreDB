@@ -557,6 +557,65 @@ public sealed class DatabaseAuthorizationService(
     }
 
     /// <summary>
+    /// Evaluates the opt-in grant rule for one session operation in a single repository read: a principal with no
+    /// active grants is governed by its role, while a principal with active grants must hold a matching grant for the
+    /// session tenant/database carrying the required permission (or <see cref="DatabasePermission.Admin"/>).
+    /// Repository failures fail closed.
+    /// </summary>
+    public async Task<bool> AuthorizeSessionOperationAsync(
+        string tenantId,
+        string databaseName,
+        string principal,
+        DatabasePermission requiredPermission,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(databaseName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal);
+
+        try
+        {
+            var grants = await grantsRepository
+                .GetPrincipalGrantsAsync(principal, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (grants.Count == 0)
+            {
+                return true;
+            }
+
+            foreach (var grant in grants)
+            {
+                if (!string.Equals(grant.TenantId, tenantId, StringComparison.Ordinal) ||
+                    !string.Equals(grant.DatabaseName, databaseName, StringComparison.Ordinal) ||
+                    !string.Equals(grant.Principal, principal, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if ((grant.Permission & DatabasePermission.Admin) == DatabasePermission.Admin ||
+                    (grant.Permission & requiredPermission) == requiredPermission)
+                {
+                    return true;
+                }
+            }
+
+            logger.LogWarning(
+                "Session grant check denied {Permission} for principal '{Principal}' on database '{DatabaseName}' for tenant '{TenantId}'",
+                requiredPermission,
+                LogText.OneLine(principal),
+                LogText.OneLine(databaseName),
+                LogText.OneLine(tenantId));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Session grant check failed for principal '{Principal}' on database '{DatabaseName}'", LogText.OneLine(principal), LogText.OneLine(databaseName));
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Determines whether a principal owns at least one active grant anywhere.
     /// <para>
     /// Grants are opt-in per principal: <c>SessionManager.CreateSessionAsync</c> enforces them only for a
