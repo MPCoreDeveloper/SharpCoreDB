@@ -163,9 +163,9 @@ The default smoke config (`appsettings.smoke.json`) uses:
 
 On Linux, `dotnet dev-certs https --trust` requires root or the `ca-certificates` package. Use `-p smoketest` without `--trust` in headless CI environments — the smoke tests pass `--no-verify-tls` to bypass certificate validation.
 
-### `Binary protocol SSL negotiation` fails with `unexpected response: b'N'`
+### `Binary protocol SSL negotiation` fails
 
-The server returned `N` (TLS not supported). Confirm `EnableBinaryProtocol: true` and `TlsEnabled: true` in the smoke config.
+The binary protocol requires TLS (the server must answer `SSLRequest` with `S`). Confirm `EnableBinaryProtocol: true` and `TlsEnabled: true` in the smoke config; plaintext fallback is not supported.
 
 ### `JWT authentication` returns `401`
 

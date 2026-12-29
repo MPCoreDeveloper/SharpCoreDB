@@ -115,7 +115,7 @@ reduced to one database:
 | `GrpcPort` | int | `5001` | gRPC over TLS port |
 | `EnableGrpc` | bool | `true` | Flagship protocol |
 | `EnableGrpcHttp3` | bool | `true` | gRPC over HTTP/3 (QUIC) |
-| `EnableBinaryProtocol` | bool | `true` | Secondary binary protocol |
+| `EnableBinaryProtocol` | bool | `false` | Opt-in PostgreSQL-wire endpoint (TLS 1.2+ and password authentication required) |
 | `BinaryProtocolPort` | int | `5433` | Binary-protocol port |
 | `EnableHttpsApi` | bool | `true` | REST/JSON over HTTPS |
 | `HttpsApiPort` | int | `8443` | REST/JSON port |
@@ -326,7 +326,7 @@ services:
     ports:
       - "5001:5001"   # gRPC over TLS
       - "8443:8443"   # HTTPS REST API
-      - "5433:5433"   # PostgreSQL-wire binary protocol (EnableBinaryProtocol, on by default)
+      - "5433:5433"   # PostgreSQL-wire binary protocol (opt-in: EnableBinaryProtocol=true)
     volumes:
       - ./data:/data
       - ./certs:/certs

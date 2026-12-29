@@ -8,6 +8,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SharpCoreDB.Server.Core;
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
@@ -24,8 +27,12 @@ namespace SharpCoreDB.Server.IntegrationTests;
 /// </summary>
 public sealed class TestServerFixture : IAsyncLifetime
 {
+    private const string TestTlsPassword = "integration-test-pass";
     private readonly string _testDataDir;
     private ServiceProvider? _serviceProvider;
+    private string _testTlsCertificatePath = string.Empty;
+    private X509Certificate2? _binaryProtocolCertificate;
+    private BinaryProtocolTlsOptions? _binaryProtocolTlsOptions;
 
     /// <summary>Gets the gRPC DatabaseService under test.</summary>
     public SharpCoreDB.Server.Protocol.DatabaseService.DatabaseServiceClient? Client { get; private set; }
@@ -98,6 +105,8 @@ public sealed class TestServerFixture : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         Directory.CreateDirectory(_testDataDir);
+        _testTlsCertificatePath = Path.Combine(_testDataDir, "server-test.pfx");
+        CreateServerCertificate(_testTlsCertificatePath, TestTlsPassword);
 
         var services = new ServiceCollection();
 
@@ -137,8 +146,9 @@ public sealed class TestServerFixture : IAsyncLifetime
             Security = new SecurityConfiguration
             {
                 TlsEnabled = true,
-                TlsCertificatePath = "dummy.pem",
-                TlsPrivateKeyPath = "dummy.key",
+                TlsCertificatePath = _testTlsCertificatePath,
+                TlsCertificatePassword = TestTlsPassword,
+                MinimumTlsVersion = "Tls12",
                 JwtSecretKey = "integration-test-secret-key-32chars!!",
                 Users =
                 [
@@ -151,6 +161,10 @@ public sealed class TestServerFixture : IAsyncLifetime
         };
 
         services.AddSingleton(Options.Create(testConfig));
+        _binaryProtocolCertificate = ServerTlsCertificateLoader.Load(testConfig.Security);
+        _binaryProtocolTlsOptions = new BinaryProtocolTlsOptions(
+            _binaryProtocolCertificate,
+            ServerTlsCertificateLoader.ResolveEnabledProtocols(testConfig.Security.MinimumTlsVersion));
         services.AddSingleton<DatabaseRegistry>();
         services.AddSingleton<TenantQuotaEnforcementService>();
         services.AddSingleton<TenantBackupRestoreService>();
@@ -235,6 +249,7 @@ public sealed class TestServerFixture : IAsyncLifetime
             _serviceProvider!.GetRequiredService<PgCatalogService>(),
             _serviceProvider!.GetRequiredService<MetricsCollector>(),
             _serviceProvider!.GetRequiredService<ILogger<BinaryProtocolHandler>>(),
+            _binaryProtocolTlsOptions!,
             rowLevelPolicyEngine: PolicyEngine,
             rowLevelPolicyRepository: PolicyRepository);
     }
@@ -254,7 +269,8 @@ public sealed class TestServerFixture : IAsyncLifetime
             _serviceProvider!.GetRequiredService<TenantAuthorizationPolicyService>(),
             _serviceProvider!.GetRequiredService<PgCatalogService>(),
             _serviceProvider!.GetRequiredService<MetricsCollector>(),
-            logger);
+            logger,
+            _binaryProtocolTlsOptions!);
     }
 
     /// <summary>
@@ -297,6 +313,9 @@ public sealed class TestServerFixture : IAsyncLifetime
             await _serviceProvider.DisposeAsync();
         }
 
+        _binaryProtocolCertificate?.Dispose();
+        _binaryProtocolCertificate = null;
+
         try
         {
             if (Directory.Exists(_testDataDir))
@@ -308,5 +327,27 @@ public sealed class TestServerFixture : IAsyncLifetime
         {
             // Best-effort cleanup
         }
+    }
+
+    private static void CreateServerCertificate(string path, string password)
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var subjectAlternativeNames = new SubjectAlternativeNameBuilder();
+        subjectAlternativeNames.AddDnsName("localhost");
+        subjectAlternativeNames.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(subjectAlternativeNames.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+            critical: false));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") },
+            critical: false));
+
+        using var certificate = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-5),
+            DateTimeOffset.UtcNow.AddDays(1));
+        File.WriteAllBytes(path, certificate.Export(X509ContentType.Pfx, password));
     }
 }

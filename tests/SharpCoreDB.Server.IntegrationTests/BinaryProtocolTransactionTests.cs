@@ -284,7 +284,7 @@ public sealed class BinaryProtocolTransactionTests : IAsyncLifetime
     }
 
     /// <summary>Sends Parse, Bind and Execute of one statement on the unnamed statement and portal, without Sync.</summary>
-    private static async Task SendExecuteAsync(NetworkStream stream, string sql, CancellationToken cancellationToken)
+    private static async Task SendExecuteAsync(Stream stream, string sql, CancellationToken cancellationToken)
     {
         await stream.WriteAsync(ParsePacket(string.Empty, sql), cancellationToken);
         await stream.WriteAsync(BindPacket(string.Empty, string.Empty), cancellationToken);
@@ -308,13 +308,13 @@ public sealed class BinaryProtocolTransactionTests : IAsyncLifetime
         await Task.Delay(250, cancellationToken);
     }
 
-    private static async Task CreateTableAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateTableAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS tx_rows (id INTEGER)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM tx_rows", cancellationToken);
     }
 
-    private static async Task<string> CountAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task<string> CountAsync(Stream stream, CancellationToken cancellationToken)
     {
         var messages = await QueryAsync(stream, "SELECT COUNT(*) FROM tx_rows", cancellationToken);
         return Encoding.UTF8.GetString(DataRowCells(messages.Single(static m => m.Type == (byte)'D'))[0]!);

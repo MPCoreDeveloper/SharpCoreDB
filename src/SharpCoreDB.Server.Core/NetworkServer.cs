@@ -14,6 +14,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 
 namespace SharpCoreDB.Server.Core;
 
@@ -60,6 +61,10 @@ public sealed class NetworkServer(
     // Protocol handlers
     private TcpListener? _binaryProtocolListener;
     private BinaryProtocolHandler? _binaryProtocolHandler;
+    private X509Certificate2? _binaryProtocolCertificate;
+    private readonly ConcurrentDictionary<long, Task> _binaryConnectionTasks = new();
+    private long _binaryConnectionSequence;
+    private Task? _binaryAcceptLoop;
 
     /// <summary>
     /// Gets the server status.
@@ -132,6 +137,55 @@ public sealed class NetworkServer(
 
         // Stop protocol listeners
         _binaryProtocolListener?.Stop();
+
+        var acceptLoop = _binaryAcceptLoop;
+        _binaryAcceptLoop = null;
+        if (acceptLoop is not null)
+        {
+            var acceptLoopTimedOut = false;
+            try
+            {
+                await acceptLoop.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            catch (TimeoutException)
+            {
+                acceptLoopTimedOut = true;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+                // The listener was stopped as part of shutdown.
+            }
+
+            if (acceptLoopTimedOut)
+            {
+                _logger.LogWarning("Timed out waiting for the binary protocol accept loop to stop.");
+            }
+        }
+
+        var binaryConnections = _binaryConnectionTasks.Values.ToArray();
+        if (binaryConnections.Length > 0)
+        {
+            var connectionsTimedOut = false;
+            try
+            {
+                await Task.WhenAll(binaryConnections).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            }
+            catch (TimeoutException)
+            {
+                connectionsTimedOut = true;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException or IOException)
+            {
+                // A connection that ends with shutdown cancellation needs no further action.
+            }
+
+            if (connectionsTimedOut)
+            {
+                _logger.LogWarning(
+                    "Timed out waiting for {Count} binary protocol connection(s) to stop.",
+                    binaryConnections.Length);
+            }
+        }
 
         // Close all connections gracefully
         var closeTasks = _connections.Values.Select(conn => CloseConnectionAsync(conn));
@@ -287,29 +341,34 @@ public sealed class NetworkServer(
         // the SQL surface (CREATE POLICY …) writes through the same repository, so a policy survives a restart.
         await _rowLevelPolicyRepository.InitializePolicySchemaAsync(cancellationToken);
 
-        // Initialize binary protocol handler
-        _binaryProtocolHandler = new BinaryProtocolHandler(
-            _databaseRegistry,
-            _sessionManager,
-            _authService,
-            _tenantAuthorizationPolicyService,
-            _pgCatalogService,
-            _metricsCollector,
-            _loggerFactory.CreateLogger<BinaryProtocolHandler>(),
-            rowLevelPolicyEngine: _rowLevelPolicyEngine,
-            rowLevelPolicyRepository: _rowLevelPolicyRepository);
-
         if (_config.EnableBinaryProtocol)
         {
+            _binaryProtocolCertificate ??= ServerTlsCertificateLoader.Load(_config.Security);
+            var tlsOptions = new BinaryProtocolTlsOptions(
+                _binaryProtocolCertificate,
+                ServerTlsCertificateLoader.ResolveEnabledProtocols(_config.Security.MinimumTlsVersion));
+
+            _binaryProtocolHandler = new BinaryProtocolHandler(
+                _databaseRegistry,
+                _sessionManager,
+                _authService,
+                _tenantAuthorizationPolicyService,
+                _pgCatalogService,
+                _metricsCollector,
+                _loggerFactory.CreateLogger<BinaryProtocolHandler>(),
+                tlsOptions,
+                rowLevelPolicyEngine: _rowLevelPolicyEngine,
+                rowLevelPolicyRepository: _rowLevelPolicyRepository);
+
             // Start binary protocol listener (PostgreSQL compatible)
             _binaryProtocolListener = new TcpListener(IPAddress.Parse(_config.BindAddress), _config.BinaryProtocolPort);
             _binaryProtocolListener.Start();
 
-            _logger.LogInformation("Binary protocol listener started on {Address}:{Port}",
+            _logger.LogInformation("Binary protocol listener started on {Address}:{Port} with TLS and password authentication",
                 _config.BindAddress, _config.BinaryProtocolPort);
 
             // Start accepting binary protocol connections
-            _ = Task.Run(() => AcceptBinaryConnectionsAsync(_shutdownCts.Token), _shutdownCts.Token);
+            _binaryAcceptLoop = Task.Run(() => AcceptBinaryConnectionsAsync(_shutdownCts.Token), CancellationToken.None);
         }
         else
         {
@@ -329,9 +388,13 @@ public sealed class NetworkServer(
             try
             {
                 var client = await _binaryProtocolListener.AcceptTcpClientAsync(cancellationToken);
-                _ = Task.Run(() => HandleBinaryConnectionAsync(client, cancellationToken), cancellationToken);
+                StartBinaryConnection(client, cancellationToken);
             }
             catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
             {
                 break;
             }
@@ -340,6 +403,34 @@ public sealed class NetworkServer(
                 _logger.LogError(ex, "Error accepting binary protocol connection");
             }
         }
+    }
+
+    /// <summary>
+    /// Starts and tracks one binary protocol connection so shutdown can await in-flight handshakes before the
+    /// listener's certificate and cancellation source are disposed.
+    /// </summary>
+    private void StartBinaryConnection(TcpClient client, CancellationToken cancellationToken)
+    {
+        var connectionId = Interlocked.Increment(ref _binaryConnectionSequence);
+        var startSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = Task.Run(
+            async () =>
+            {
+                await startSignal.Task.ConfigureAwait(false);
+                try
+                {
+                    await HandleBinaryConnectionAsync(client, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _binaryConnectionTasks.TryRemove(connectionId, out _);
+                }
+            },
+            CancellationToken.None);
+
+        // Register before releasing the task so StopAsync cannot miss a connection that finishes immediately.
+        _binaryConnectionTasks[connectionId] = task;
+        startSignal.SetResult();
     }
 
     /// <summary>
@@ -384,7 +475,16 @@ public sealed class NetworkServer(
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
-        _shutdownCts?.Dispose();
+
+        // If a handler outlived the bounded stop wait, leave the certificate and CTS alive rather than disposing
+        // resources a running handshake may still be using.
+        if (_binaryConnectionTasks.IsEmpty)
+        {
+            _binaryProtocolCertificate?.Dispose();
+            _binaryProtocolCertificate = null;
+            _shutdownCts?.Dispose();
+            _shutdownCts = null;
+        }
     }
 }
 

@@ -95,9 +95,14 @@ public sealed class PgWireSessionLifecycleTests : IAsyncLifetime
 
             await using var handler = _fixture.CreateBinaryProtocolHandler(logger);
             var serverTask = handler.HandleConnectionAsync(serverClient, cancellationToken);
-            await using var stream = client.GetStream();
+            await using var rawStream = client.GetStream();
+            await using var stream = await NegotiateTlsAsync(rawStream, cancellationToken);
 
             await stream.WriteAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
+            var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
+            Assert.Equal((byte)'R', challenge.Type);
+            Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
+            await stream.WriteAsync(PasswordPacket("admin123"), cancellationToken);
             var error = ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
 
             Assert.Equal("FATAL", error["S"]);
@@ -139,7 +144,7 @@ public sealed class PgWireSessionLifecycleTests : IAsyncLifetime
         }
     }
 
-    private static async Task<BackendMessage> ReadBackendMessageAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task<BackendMessage> ReadBackendMessageAsync(Stream stream, CancellationToken cancellationToken)
     {
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, cancellationToken);

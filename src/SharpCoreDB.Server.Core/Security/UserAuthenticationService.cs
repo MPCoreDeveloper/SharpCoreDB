@@ -38,6 +38,28 @@ public sealed class UserAuthenticationService(
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
+        return AuthenticateCore(username, password, sessionId, protocol: "Auth");
+    }
+
+    /// <summary>
+    /// Authenticates a PostgreSQL-wire client without issuing a JWT. The binary protocol uses the same
+    /// configured-user hashes, per-principal lockout, and security audit trail as the other login paths.
+    /// </summary>
+    /// <param name="username">Configured username supplied in the startup message.</param>
+    /// <param name="password">Password supplied in the PasswordMessage over TLS.</param>
+    /// <returns>Authentication result with the configured role when successful.</returns>
+    public AuthenticationResult AuthenticateForBinaryProtocol(string username, string password)
+    {
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            return AuthenticationResult.Failed("Invalid username or password");
+        }
+
+        return AuthenticateCore(username, password, sessionId: null, protocol: "Binary");
+    }
+
+    private AuthenticationResult AuthenticateCore(string username, string password, string? sessionId, string protocol)
+    {
         // Hardening: per-principal lockout. The IP rate limiter bounds request volume but not a slow,
         // distributed guess against one account, so a locked principal is refused before any hashing.
         var throttleDecision = _failedLoginThrottle.Evaluate(username);
@@ -56,7 +78,8 @@ public sealed class UserAuthenticationService(
                 principal: username,
                 isAllowed: false,
                 code: "LOGIN_THROTTLED",
-                reason: $"Too many failed attempts; retry after {throttleDecision.RetryAfterSeconds} seconds");
+                reason: $"Too many failed attempts; retry after {throttleDecision.RetryAfterSeconds} seconds",
+                protocol);
 
             return AuthenticationResult.Throttled(throttleDecision.RetryAfterSeconds);
         }
@@ -74,7 +97,8 @@ public sealed class UserAuthenticationService(
                 principal: username,
                 isAllowed: false,
                 code: "LOGIN_USER_NOT_FOUND",
-                reason: "User not found");
+                reason: "User not found",
+                protocol);
 
             return AuthenticationResult.Failed("Invalid username or password");
         }
@@ -89,14 +113,17 @@ public sealed class UserAuthenticationService(
                 principal: username,
                 isAllowed: false,
                 code: "LOGIN_INVALID_PASSWORD",
-                reason: "Password hash mismatch");
+                reason: "Password hash mismatch",
+                protocol);
 
             return AuthenticationResult.Failed("Invalid username or password");
         }
 
         var role = ParseRole(user.Role);
         var tenantScope = BuildTenantScope(user, role);
-        var token = _tokenService.GenerateToken(username, sessionId, user.Role, tenantScope);
+        var token = sessionId is null
+            ? null
+            : _tokenService.GenerateToken(username, sessionId, user.Role, tenantScope);
 
         // A successful sign-in clears the failure history so a legitimate user who mistyped a few times
         // is not locked out later in the same window.
@@ -112,9 +139,12 @@ public sealed class UserAuthenticationService(
             principal: username,
             isAllowed: true,
             code: "LOGIN_OK",
-            reason: "Authentication succeeded");
+            reason: "Authentication succeeded",
+            protocol);
 
-        return AuthenticationResult.Succeeded(token, role);
+        return token is null
+            ? AuthenticationResult.Succeeded(role)
+            : AuthenticationResult.Succeeded(token, role);
     }
 
     /// <summary>
@@ -245,7 +275,8 @@ public sealed class UserAuthenticationService(
         string principal,
         bool isAllowed,
         string code,
-        string reason)
+        string reason,
+        string protocol)
     {
         _securityAuditService.Emit(new TenantSecurityAuditEvent(
             TimestampUtc: DateTime.UtcNow,
@@ -253,7 +284,7 @@ public sealed class UserAuthenticationService(
             TenantId: string.IsNullOrWhiteSpace(tenantId) ? "default" : tenantId,
             DatabaseName: "n/a",
             Principal: principal,
-            Protocol: "Auth",
+            Protocol: protocol,
             IsAllowed: isAllowed,
             DecisionCode: code,
             Reason: reason));
@@ -291,6 +322,13 @@ public sealed class AuthenticationResult
     {
         IsAuthenticated = true,
         Token = token,
+        Role = role,
+    };
+
+    /// <summary>Creates a successful authentication result for a protocol that does not issue a JWT.</summary>
+    public static AuthenticationResult Succeeded(DatabaseRole role) => new()
+    {
+        IsAuthenticated = true,
         Role = role,
     };
 

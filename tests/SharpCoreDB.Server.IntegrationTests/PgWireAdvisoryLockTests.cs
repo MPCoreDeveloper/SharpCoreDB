@@ -483,7 +483,7 @@ public sealed class PgWireAdvisoryLockTests : IAsyncLifetime
     }
 
     /// <summary>Runs one raw-protocol conversation and returns what the last statement answered.</summary>
-    private Task<List<BackendMessage>> RawQueryAsync(Func<NetworkStream, CancellationToken, Task<List<BackendMessage>>> conversation) =>
+    private Task<List<BackendMessage>> RawQueryAsync(Func<Stream, CancellationToken, Task<List<BackendMessage>>> conversation) =>
         ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
             await StartAsync(stream, cancellationToken);

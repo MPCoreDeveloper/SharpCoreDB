@@ -89,7 +89,7 @@ public sealed class BinaryProtocolDescribeOnceTests : IAsyncLifetime
     }
 
     /// <summary>Parses statement <c>s1</c>, binds portal <c>p1</c> and describes it, reading up to its RowDescription.</summary>
-    private static async Task DescribePortalAsync(NetworkStream stream, string sql, string?[] parameters, CancellationToken cancellationToken)
+    private static async Task DescribePortalAsync(Stream stream, string sql, string?[] parameters, CancellationToken cancellationToken)
     {
         await stream.WriteAsync(ParsePacket("s1", sql), cancellationToken);
         await stream.WriteAsync(BindPacket("p1", "s1", parameters), cancellationToken);
@@ -99,7 +99,7 @@ public sealed class BinaryProtocolDescribeOnceTests : IAsyncLifetime
         Assert.Contains(messages, static m => m.Type == (byte)'T');
     }
 
-    private static async Task<List<string>> ExecutePortalAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task<List<string>> ExecutePortalAsync(Stream stream, CancellationToken cancellationToken)
     {
         await stream.WriteAsync(ExecutePacket("p1"), cancellationToken);
         await stream.WriteAsync(SyncPacket(), cancellationToken);
@@ -107,7 +107,7 @@ public sealed class BinaryProtocolDescribeOnceTests : IAsyncLifetime
         return [.. messages.Where(static m => m.Type == (byte)'D').Select(static m => Encoding.UTF8.GetString(DataRowCells(m)[0]!))];
     }
 
-    private static async Task CreateFixtureAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateFixtureAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS describe_once (id INTEGER)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM describe_once", cancellationToken);

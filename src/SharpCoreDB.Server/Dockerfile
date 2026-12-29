@@ -111,9 +111,8 @@ ENV ASPNETCORE_URLS="https://+:5001;https://+:8443" \
     DOTNET_EnableDiagnostics=0 \
     DOTNET_gcServer=1
 
-# Expose gRPC (5001) and HTTPS API (8443) ports. 5433 is the PostgreSQL-wire binary protocol listener, which
-# ServerConfiguration enables by default (EnableBinaryProtocol, BinaryProtocolPort = 5433) — leaving it out
-# of EXPOSE hid a working endpoint from anyone reading the image, so publishing it needed a guess.
+# Expose gRPC (5001) and HTTPS API (8443) ports. 5433 is the opt-in PostgreSQL-wire binary protocol
+# listener (EnableBinaryProtocol=true, BinaryProtocolPort=5433, TLS and password required).
 EXPOSE 5001 8443 5433
 
 # Health check

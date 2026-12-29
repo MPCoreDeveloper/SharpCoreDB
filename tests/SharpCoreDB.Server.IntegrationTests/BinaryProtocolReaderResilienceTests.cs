@@ -59,6 +59,28 @@ public sealed class BinaryProtocolReaderResilienceTests
     }
 
     [Fact]
+    public async Task ReadMessageAsync_WithBoundedLimit_WhenLengthExceedsLimit_ThrowsBeforeReadingPayload()
+    {
+        // Type 'p' plus a length of 1029 (1025 payload bytes), above the 1024-byte authentication bound.
+        // No payload bytes are scripted: the reader must reject the header before trying to allocate or read them.
+        using var reader = new BinaryProtocolReader(
+            new ScriptedStream(Bytes([(byte)'p']), Bytes([0, 0, 4, 5])));
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => reader.ReadMessageAsync(1024, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task ReadMessageAsync_WithBoundedLimit_WhenEncodedLengthIsBelowHeader_ThrowsInvalidDataException()
+    {
+        using var reader = new BinaryProtocolReader(
+            new ScriptedStream(Bytes([(byte)'p']), Bytes([0, 0, 0, 3])));
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => reader.ReadMessageAsync(1024, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task ReadMessageAsync_WhenTheMessageArrivesInPieces_ReassemblesIt()
     {
         // Every byte in its own read: the frame is type 'Q', length 7 (itself + the 3 payload bytes), payload "SEL".

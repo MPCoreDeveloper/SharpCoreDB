@@ -99,7 +99,7 @@ public sealed class BinaryProtocolDescribeStatementTests : IAsyncLifetime
             return await ReadUntilReadyAsync(stream, cancellationToken);
         });
 
-    private static async Task CreateFixtureAsync(System.Net.Sockets.NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateFixtureAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS describe_stmt (id INTEGER, note TEXT)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM describe_stmt", cancellationToken);

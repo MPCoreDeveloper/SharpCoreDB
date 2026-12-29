@@ -305,19 +305,40 @@ def test_http_backup_roundtrip(
 
 def _make_ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     return ctx
 
 
+def _read_exact(sock, length: int) -> bytes:
+    """Read exactly ``length`` bytes from a SSL/TCP stream, which may return partial chunks."""
+    data = bytearray()
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            raise RuntimeError("connection closed while reading a PostgreSQL message")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _read_backend_message(sock) -> bytes:
+    """Read one complete PostgreSQL backend message (type + length + payload)."""
+    header = _read_exact(sock, 5)
+    message_length = struct.unpack(">I", header[1:5])[0]
+    if message_length < 4:
+        raise RuntimeError(f"invalid PostgreSQL message length: {message_length}")
+    return header + _read_exact(sock, message_length - 4)
+
+
 def _send_startup_message(sock, user: str, database: str) -> bytes:
-    """Build and send a PostgreSQL startup message, return server response bytes."""
+    """Build and send a PostgreSQL startup message, return one complete server response message."""
     params = f"user\x00{user}\x00database\x00{database}\x00\x00"
     encoded = params.encode("utf-8")
     length = 4 + 4 + len(encoded)
     msg = struct.pack(">II", length, 196608) + encoded
     sock.sendall(msg)
-    return sock.recv(4096)
+    return _read_backend_message(sock)
 
 
 def test_binary_tcp_connect(host: str, port: int, report: SmokeReport) -> None:
@@ -333,7 +354,7 @@ def test_binary_tcp_connect(host: str, port: int, report: SmokeReport) -> None:
 
 
 def test_binary_ssl_request(host: str, port: int, report: SmokeReport) -> None:
-    """Send SSLRequest and verify server responds with 'S' or 'N' (valid PostgreSQL responses)."""
+    """Send SSLRequest and verify the server requires TLS by answering 'S'."""
     t0 = time.perf_counter()
     try:
         with socket.create_connection((host, port), timeout=5) as sock:
@@ -342,12 +363,11 @@ def test_binary_ssl_request(host: str, port: int, report: SmokeReport) -> None:
             sock.sendall(ssl_request)
             response = sock.recv(1)
             elapsed = (time.perf_counter() - t0) * 1000
-            # 'S' = TLS supported, 'N' = TLS not supported (both are valid protocol responses)
-            ok = response in (b"S", b"N")
+            ok = response == b"S"
             if response == b"S":
                 msg = "server accepted TLS"
             elif response == b"N":
-                msg = "server declined TLS (plain TCP fallback)"
+                msg = "server declined TLS (plain TCP fallback is no longer supported)"
             else:
                 msg = f"unexpected response: {response!r}"
             report.add(TestResult("Binary protocol SSL negotiation", ok, msg, elapsed))
@@ -357,32 +377,32 @@ def test_binary_ssl_request(host: str, port: int, report: SmokeReport) -> None:
 
 
 def test_binary_startup_handshake(host: str, port: int, user: str, database: str, report: SmokeReport) -> None:
-    """Complete PostgreSQL startup message exchange (TLS or plain TCP fallback)."""
+    """Complete the TLS upgrade and verify the server demands password authentication."""
     t0 = time.perf_counter()
     ctx = _make_ssl_context()
     try:
         with socket.create_connection((host, port), timeout=10) as sock:
-            # 1. SSLRequest
+            # 1. SSLRequest must be upgraded; plaintext startup is refused by the server.
             sock.sendall(struct.pack(">II", 8, 80877103))
             ssl_response = sock.recv(1)
+            if ssl_response != b"S":
+                raise RuntimeError(f"TLS is required; SSLRequest answered {ssl_response!r}")
 
-            if ssl_response == b"S":
-                # 2a. Upgrade to TLS
-                with ctx.wrap_socket(sock, server_hostname=None) as ssock:
-                    response = _send_startup_message(ssock, user, database)
-            elif ssl_response == b"N":
-                # 2b. Server declined TLS — fall back to plain TCP startup
-                response = _send_startup_message(sock, user, database)
-            else:
-                raise RuntimeError(f"Unexpected SSL response: {ssl_response!r}")
+            # 2. Upgrade to TLS and send startup.
+            with ctx.wrap_socket(sock, server_hostname=None) as ssock:
+                response = _send_startup_message(ssock, user, database)
 
             elapsed = (time.perf_counter() - t0) * 1000
 
-            # Valid PostgreSQL responses: 'R' (auth), 'E' (error), 'K' (backend key)
+            # The only valid next response is AuthenticationCleartextPassword (R, auth type 3);
+            # the server must not accept the startup before validating credentials.
+            ok = (
+                response[:1] == b"R"
+                and len(response) >= 9
+                and struct.unpack(">I", response[5:9])[0] == 3
+            )
             first_byte = response[:1] if response else b""
-            ok = first_byte in (b"R", b"K", b"S", b"E")  # E = auth error is still a valid handshake
-            tls_mode = "TLS" if ssl_response == b"S" else "plain TCP"
-            msg = f"server responded with message type={first_byte!r} ({tls_mode})"
+            msg = f"server responded with message type={first_byte!r} over TLS (password challenge)"
             report.add(TestResult("Binary protocol startup handshake", ok, msg, elapsed))
     except Exception as e:
         elapsed = (time.perf_counter() - t0) * 1000
