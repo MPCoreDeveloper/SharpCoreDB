@@ -14,6 +14,8 @@ public abstract class AggregateRoot
 {
     private readonly List<EventAppendEntry> _pendingEvents = [];
 
+    private long _lastEventTimestampTicks;
+
     /// <summary>
     /// Gets current aggregate version.
     /// </summary>
@@ -34,11 +36,23 @@ public abstract class AggregateRoot
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
 
+        // Two events raised in the same clock tick must not share a timestamp: the outbox message id is built
+        // from aggregateId-eventType-TimestampUtc.Ticks (OutboxEventPublisher.PublishToOutboxAsync), so a shared
+        // tick made the second event look like a duplicate and the outbox dropped it (macOS UtcNow has ~1 ms
+        // resolution, so two back-to-back RaiseEvent calls landed in the same tick).
+        long nowTicks = DateTimeOffset.UtcNow.Ticks;
+        if (nowTicks <= _lastEventTimestampTicks)
+        {
+            nowTicks = _lastEventTimestampTicks + 1;
+        }
+
+        _lastEventTimestampTicks = nowTicks;
+
         _pendingEvents.Add(new EventAppendEntry(
             eventType,
             payload,
             metadata,
-            DateTimeOffset.UtcNow));
+            new DateTimeOffset(nowTicks, TimeSpan.Zero)));
 
         Version++;
     }
