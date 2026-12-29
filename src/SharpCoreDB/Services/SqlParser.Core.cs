@@ -833,17 +833,18 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
             // Issue #1061: the single-file layout keeps its rows in a decoded cache rather than in record pages, so the
             // rows are materialised from the same simple WHERE condition and enumerated through the same struct shape.
-            if (table is SingleFileTable singleFile)
+            // The ITable member answers null for layouts without a cache-backed struct path.
+            string? cachedWhere = null;
+            if (plan.SimpleSelect.WhereColumn is not null &&
+                !TryBuildSimpleWhereStr(plan.SimpleSelect, parameters, out cachedWhere))
             {
-                string? singleFileWhere = null;
-                if (plan.SimpleSelect.WhereColumn is not null &&
-                    !TryBuildSimpleWhereStr(plan.SimpleSelect, parameters, out singleFileWhere))
-                {
-                    return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
-                }
+                return new DataStructures.StructRowQueryEnumerable(null, null, false, 0, null);
+            }
 
+            if (table.MaterializeStructRows(cachedWhere) is { } cachedRows)
+            {
                 return new DataStructures.StructRowQueryEnumerable(
-                    DataStructures.SingleFileStructRows.Materialize(singleFile, singleFileWhere),
+                    cachedRows,
                     plan.SimpleSelect.Offset ?? 0,
                     plan.SimpleSelect.Limit);
             }

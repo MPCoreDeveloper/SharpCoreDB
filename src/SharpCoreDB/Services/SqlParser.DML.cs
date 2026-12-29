@@ -1197,7 +1197,7 @@ public partial class SqlParser
         bool useBatchedInsert = conflictPolicy is not (InsertConflictPolicy.Replace or InsertConflictPolicy.Ignore)
             && onConflictClause is null
             && allRowValues.Count >= MinRowsForBatchedInsert
-            && (tableAsTable is { CanUseBatchedInsert: true } || table is SingleFileTable)
+            && table.CanUseBatchedInsert
             && !HasTriggersFor(tableName, TriggerEvent.Insert);
         List<Dictionary<string, object>>? batchedRows = useBatchedInsert
             ? new List<Dictionary<string, object>>(allRowValues.Count)
@@ -3665,17 +3665,9 @@ public partial class SqlParser
 
         List<Dictionary<string, object>> ReadRows(ITable table)
         {
-            if (includeHidden)
+            if (includeHidden && table is Table or SingleFileTable)
             {
-                if (table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
-                {
-                    return tableWithRowId.SelectIncludingRowId(where: null, orderBy: null, asc: true, false);
-                }
-
-                if (table is SingleFileTable singleFileTable)
-                {
-                    return singleFileTable.SelectIncludingRowId(where: null, orderBy: null, asc: true, false);
-                }
+                return table.SelectIncludingRowId(where: null, orderBy: null, asc: true, false);
             }
 
             return table.Select(where: null, orderBy: null, asc: true, false);
@@ -6183,14 +6175,9 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         includeHidden |= ReadsHiddenColumns;
         List<Dictionary<string, object>> ReadRows()
         {
-            if (includeHidden && table is Table tableWithRowId && tableWithRowId.HasInternalRowId)
+            if (includeHidden && table is Table or SingleFileTable)
             {
-                return tableWithRowId.SelectIncludingRowId(where: null, orderBy: null, asc: true, _noEncrypt);
-            }
-
-            if (includeHidden && table is SingleFileTable singleFileTable)
-            {
-                return singleFileTable.SelectIncludingRowId(where: null, orderBy: null, asc: true, _noEncrypt);
+                return table.SelectIncludingRowId(where: null, orderBy: null, asc: true, _noEncrypt);
             }
 
             return table.Select(where: null, orderBy: null, asc: true, _noEncrypt);

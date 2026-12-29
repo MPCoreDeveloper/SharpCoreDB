@@ -790,6 +790,90 @@ public interface ITable
     /// <returns>True if the entry was removed.</returns>
     bool RemoveMetadata(string key);
 
+    // ── Layout lifecycle and write-batch members ────────────────────────────
+    // Defaults keep third-party and test-double implementations source-compatible; the concrete
+    // single-file and directory tables override the members that drive their storage.
+
+    /// <summary>Gets whether this table uses the single-file layout's name-keyed storage blocks and schema persistence.</summary>
+    bool UsesSingleFileStorage => false;
+
+    /// <summary>
+    /// Materialises the rows a simple SELECT matches as <see cref="StructRow"/> values when the layout keeps a decoded
+    /// cache rather than record pages. Returns <see langword="null"/> when the layout has no cache-backed struct path.
+    /// </summary>
+    /// <param name="where">The simple condition, or <see langword="null"/> for every row.</param>
+    /// <returns>The materialised rows, or <see langword="null"/>.</returns>
+    List<StructRow>? MaterializeStructRows(string? where) => null;
+
+    /// <summary>Gets or sets whether writes flush immediately. Defaults to <see langword="true"/>.</summary>
+    bool AutoFlush { get => true; set { /* Intentionally ignored in this implementation. */ } }
+
+    /// <summary>Gets whether this table is inside a table-level transaction. Defaults to <see langword="false"/>.</summary>
+    bool IsInTransaction => false;
+
+    /// <summary>Begins a table-level transaction (no-op for a table without one).</summary>
+    void BeginTransaction() { }
+
+    /// <summary>Commits a table-level transaction (no-op for a table without one).</summary>
+    void CommitTransaction() { }
+
+    /// <summary>Rolls back a table-level transaction (no-op for a table without one).</summary>
+    void RollbackTransaction() { }
+
+    /// <summary>Persists the restored cache after a rollback (no-op for a table without one).</summary>
+    void PersistRestoredStateAfterRollback() { }
+
+    /// <summary>Reloads the in-memory cache from storage (no-op for a table without one).</summary>
+    void ReloadFromStorage() { }
+
+    /// <summary>Flushes the table's cached rows to storage. Defaults to <see cref="Flush()"/>.</summary>
+    void FlushCache() => Flush();
+
+    /// <summary>
+    /// Applies a batch of primary-key-keyed updates to the table. Defaults to a no-op for implementations without a
+    /// cached-row batch path.
+    /// </summary>
+    /// <param name="updates">The updates keyed by primary-key value.</param>
+    void UpdateBatch(Dictionary<object, Dictionary<string, object>> updates) { }
+
+    /// <summary>Gets whether a multi-row statement may take the batched INSERT path.</summary>
+    bool CanUseBatchedInsert => false;
+
+    /// <summary>
+    /// Renames the table's persisted storage identity, returning the resulting table. Defaults to refusing because a
+    /// table without a name-keyed storage identity only needs its in-memory catalogue entry re-keyed.
+    /// </summary>
+    /// <param name="newName">The new table name.</param>
+    /// <returns>The table under the new name.</returns>
+    ITable RenameStorageTable(string newName) =>
+        throw new NotSupportedException($"{GetType().Name} does not support a storage-level rename.");
+
+    /// <summary>Moves an open table-level transaction from <paramref name="source"/> to this table.</summary>
+    /// <param name="source">The table whose transaction state moves here.</param>
+    void TakeTransactionFrom(ITable source) { }
+
+    /// <summary>
+    /// Finds the row key of a stored row that conflicts with <paramref name="row"/> on a unique key or the primary key.
+    /// Used by the shared <c>ON CONFLICT</c> / <c>INSERT OR IGNORE|REPLACE</c> paths.
+    /// </summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <param name="conflictTargetColumns">The <c>ON CONFLICT (columns)</c> target, or <see langword="null"/> for any key.</param>
+    /// <returns>The conflicting row's primary-key value, or <see langword="null"/>.</returns>
+    object? FindConflictingKey(Dictionary<string, object> row, IReadOnlyList<string>? conflictTargetColumns = null) => null;
+
+    /// <summary>Whether inserting <paramref name="row"/> conflicts with a stored row on a unique key or primary key.</summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns><see langword="true"/> when the insert would conflict.</returns>
+    bool InsertWouldConflict(Dictionary<string, object> row) => false;
+
+    /// <summary>
+    /// Deletes every stored row that conflicts with <paramref name="row"/> on a unique key or primary key, returning
+    /// the number of rows removed. Implements SQLite's <c>INSERT OR REPLACE</c> conflict policy.
+    /// </summary>
+    /// <param name="row">The row about to be inserted.</param>
+    /// <returns>The number of conflicting rows removed.</returns>
+    int DeleteRowsConflictingWithInsert(Dictionary<string, object> row) => 0;
+
     // ── Private helper singleton ─────────────────────────────────────────────
 
     /// <summary>

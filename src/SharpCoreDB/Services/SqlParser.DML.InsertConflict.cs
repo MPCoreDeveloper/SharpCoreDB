@@ -89,25 +89,9 @@ public partial class SqlParser
             }
         }
 
-        if (table is SingleFileTable singleFile)
+        if (table.FindConflictingKey(row, conflictTargetColumns) is { } conflictingKey)
         {
-            // Single-file storage has no index objects; its unique-key sets and modelled primary-key tuple answer the
-            // conflict (the primary-key column above already covered the key-typed form).
-            if (singleFile.FindConflictingPrimaryKeyKey(row, conflictTargetColumns) is { } singleFileKey)
-            {
-                conflictingPrimaryKey = singleFileKey;
-                conflictMessage = "Duplicate key value violates a UNIQUE constraint";
-                return true;
-            }
-
-            return false;
-        }
-
-        if (table is Table concreteTable &&
-            concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns,
-                out conflictingPrimaryKey) &&
-            conflictingPrimaryKey is not null)
-        {
+            conflictingPrimaryKey = conflictingKey;
             conflictMessage = "Duplicate key value violates a UNIQUE constraint";
             return true;
         }
@@ -494,46 +478,13 @@ public partial class SqlParser
             return false;
         }
 
-        if (table is SingleFileTable singleFile)
+        if (conflictPolicy is InsertConflictPolicy.Ignore)
         {
-            if (conflictPolicy is InsertConflictPolicy.Ignore)
-            {
-                return singleFile.InsertWouldConflict(row);
-            }
-
-            singleFile.DeleteRowsConflictingWithInsert(row);
-            return false;
+            return table.InsertWouldConflict(row) || FindConflictingPrimaryKey(table, row) is not null;
         }
 
-        if (table is Table concreteTable)
+        if (table.DeleteRowsConflictingWithInsert(row) > 0)
         {
-            if (conflictPolicy is InsertConflictPolicy.Ignore)
-            {
-                return FindConflictingPrimaryKey(concreteTable, row) is not null ||
-                    (concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var conflictPk) &&
-                     conflictPk is not null);
-            }
-
-            // OR REPLACE: the new row can conflict with several rows (two UNIQUE columns held by different rows, or
-            // the primary key and a UNIQUE value) — delete one conflicting row and look again until none is left.
-            for (int attempt = 0; attempt < 64; attempt++)
-            {
-                if (FindConflictingPrimaryKey(concreteTable, row) is { } sameKey)
-                {
-                    concreteTable.DeleteByPrimaryKey(sameKey);
-                    continue;
-                }
-
-                if (concreteTable.TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var uniqueConflictingPk) &&
-                    uniqueConflictingPk is not null)
-                {
-                    concreteTable.DeleteByPrimaryKey(uniqueConflictingPk);
-                    continue;
-                }
-
-                break;
-            }
-
             return false;
         }
 
@@ -543,7 +494,7 @@ public partial class SqlParser
             return false;
         }
 
-        return conflictPolicy is InsertConflictPolicy.Ignore || !table.DeleteByPrimaryKey(pk);
+        return !table.DeleteByPrimaryKey(pk);
     }
 
     /// <summary>

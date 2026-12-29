@@ -8,6 +8,7 @@ namespace SharpCoreDB.DataStructures;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using SharpCoreDB.Interfaces;
 
 /// <summary>
 /// Table partial — uniqueness of the PRIMARY KEY and of UNIQUE constraints (single- and multi-column) on every write path.
@@ -694,6 +695,68 @@ public partial class Table
         {
             EnsureUniqueConstraintIndexes();
         }
+    }
+
+    bool ITable.CanUseBatchedInsert => this.CanUseBatchedInsert;
+
+    object? ITable.FindConflictingKey(Dictionary<string, object> row, IReadOnlyList<string>? conflictTargetColumns)
+    {
+        bool pkTargeted = conflictTargetColumns is null ||
+            conflictTargetColumns.Count == 0 ||
+            (this.PrimaryKeyIndex >= 0 && this.PrimaryKeyIndex < this.Columns.Count &&
+             conflictTargetColumns.Contains(this.Columns[this.PrimaryKeyIndex], StringComparer.OrdinalIgnoreCase));
+        if (pkTargeted && this.FindPrimaryKeyConflictValue(row) is { } pkConflict)
+        {
+            return pkConflict;
+        }
+
+        var targets = conflictTargetColumns is null ? null : new List<string>(conflictTargetColumns);
+        return TryGetConflictingUniquePrimaryKey(row, targets, out var conflictingPrimaryKey) && conflictingPrimaryKey is not null
+            ? conflictingPrimaryKey
+            : null;
+    }
+
+    bool ITable.InsertWouldConflict(Dictionary<string, object> row) =>
+        this.FindPrimaryKeyConflictValue(row) is not null ||
+        (TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var uniqueConflictingPk) &&
+         uniqueConflictingPk is not null);
+
+    int ITable.DeleteRowsConflictingWithInsert(Dictionary<string, object> row)
+    {
+        int removed = 0;
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            object? conflicting = this.FindPrimaryKeyConflictValue(row);
+            if (conflicting is null &&
+                TryGetConflictingUniquePrimaryKey(row, conflictTargetColumns: null, out var uniqueConflictingPk) &&
+                uniqueConflictingPk is not null)
+            {
+                conflicting = uniqueConflictingPk;
+            }
+
+            if (conflicting is null || !this.DeleteByPrimaryKey(conflicting))
+            {
+                break;
+            }
+
+            removed++;
+        }
+
+        return removed;
+    }
+
+    private object? FindPrimaryKeyConflictValue(Dictionary<string, object> row)
+    {
+        if (this.PrimaryKeyIndex < 0 || this.PrimaryKeyIndex >= this.Columns.Count)
+        {
+            return null;
+        }
+
+        var column = this.Columns[this.PrimaryKeyIndex];
+        return row.TryGetValue(column, out var value) && value is not null and not DBNull &&
+               this.FindByPrimaryKey(value) is not null
+            ? value
+            : null;
     }
 
     internal void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter = null)

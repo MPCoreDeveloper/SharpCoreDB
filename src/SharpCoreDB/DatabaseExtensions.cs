@@ -1121,10 +1121,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             // ✅ CRITICAL FIX: Begin transaction on all tables before starting storage transaction
             foreach (var table in _tables.Values)
             {
-                if (table is SingleFileTable sft)
-                {
-                    sft.BeginTransaction();
-                }
+                table.BeginTransaction();
             }
 
             _storageProvider.BeginTransaction();
@@ -1151,11 +1148,8 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // This flushes pending changes to storage
                 foreach (var table in _tables.Values)
                 {
-                    if (table is SingleFileTable sft)
-                    {
-                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: Committing table {sft.Name}\n");
-                        sft.CommitTransaction();
-                    }
+                    WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: Committing table {table.Name}\n");
+                    table.CommitTransaction();
                 }
 
                 _storageProvider.CommitTransactionAsync().GetAwaiter().GetResult();
@@ -1167,12 +1161,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // so subsequent queries see the committed data
                 foreach (var table in _tables.Values)
                 {
-                    if (table is SingleFileTable sft)
-                    {
-                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: Reloading table {sft.Name}, current rows = {sft.GetCachedRowCount()}\n");
-                        sft.ReloadFromStorage();
-                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: After reload table {sft.Name}, rows = {sft.GetCachedRowCount()}\n");
-                    }
+                    WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: Reloading table {table.Name}, current rows = {table.GetCachedRowCount()}\n");
+                    table.ReloadFromStorage();
+                    WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] EndBatchUpdate: After reload table {table.Name}, rows = {table.GetCachedRowCount()}\n");
                 }
 
                 Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the schema changes committed with the rows
@@ -1192,9 +1183,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 {
                     foreach (var table in _tables.Values)
                     {
-                        if (table is SingleFileTable sft && sft.IsInTransaction)
+                        if (table.IsInTransaction)
                         {
-                            sft.RollbackTransaction();
+                            table.RollbackTransaction();
                         }
                     }
 
@@ -1219,10 +1210,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         foreach (var table in _tables.Values)
         {
-            if (table is SingleFileTable sft)
-            {
-                sft.PersistRestoredStateAfterRollback();
-            }
+            table.PersistRestoredStateAfterRollback();
         }
 
         if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
@@ -1286,10 +1274,10 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // connection inside the transaction.
                 foreach (var table in _tables.Values)
                 {
-                    if (table is SingleFileTable sft && sft.IsInTransaction)
+                    if (table.IsInTransaction)
                     {
-                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back table {sft.Name}\n");
-                        sft.RollbackTransaction();
+                        WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back table {table.Name}\n");
+                        table.RollbackTransaction();
                     }
                 }
 
@@ -1299,10 +1287,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 // row inserted inside the transaction may already have reached the data block (issue #546).
                 foreach (var table in _tables.Values)
                 {
-                    if (table is SingleFileTable sft)
-                    {
-                        sft.PersistRestoredStateAfterRollback();
-                    }
+                    table.PersistRestoredStateAfterRollback();
                 }
 
                 if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
@@ -1368,10 +1353,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // Flush all table row caches to storage before flushing the provider to disk
         foreach (var table in _tables.Values)
         {
-            if (table is SingleFileTable sft)
-            {
-                sft.FlushCache();
-            }
+            table.FlushCache();
         }
 
         PersistAutoIncrementCounters();
@@ -1674,10 +1656,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // This ensures dirty data is persisted to disk before shutdown
         foreach (var table in _tables.Values)
         {
-            if (table is SingleFileTable sft)
-            {
-                sft.FlushCache();
-            }
+            table.FlushCache();
         }
 
         // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
@@ -2589,9 +2568,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
-    private static List<ColumnDefinitionEntry> BuildColumnEntries(SingleFileTable table)
+    private static List<ColumnDefinitionEntry> BuildColumnEntries(ITable table)
     {
-        var keyColumns = table.PrimaryKeyColumnIndexes;
+        var keyColumns = table.PrimaryKeyOrdinals;
         var columnEntries = new List<ColumnDefinitionEntry>(table.Columns.Count);
 
         for (int i = 0; i < table.Columns.Count; i++)
@@ -2641,7 +2620,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// in-memory table only and a reopen lost it (issue #546 follow-up).
     /// </summary>
     /// <param name="table">The table whose altered schema is persisted.</param>
-    private void PersistSingleFileSchema(SingleFileTable table)
+    private void PersistSingleFileSchema(ITable table)
     {
         table.Flush();
         _tableDirectoryManager.UpdateColumnDefinitions(
@@ -3143,10 +3122,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 return;
             }
 
-            if (table is SingleFileTable sft)
-            {
-                sft.FlushCache(); // Ensure pending data is flushed before removal
-            }
+            table.FlushCache(); // Ensure pending data is flushed before removal
             _tables.Remove(tableName);
             this.DeleteSingleFileTableArtifacts(tableName);
         }
@@ -3418,10 +3394,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         _catalog.SetTableUniques(tableName, table.UniqueConstraints);
         _catalog.SetTableSql(tableName, table.CreateSql);
         _catalog.SetTableForeignKeys(tableName, table.ForeignKeys);
-        if (table is SingleFileTable singleFileTable)
-        {
-            _catalog.SetTableIdentity(tableName, singleFileTable.AutoIncrementSeeds, singleFileTable.AutoIncrementSteps);
-        }
+        _catalog.SetTableIdentity(tableName, table.AutoIncrementSeeds, table.AutoIncrementSteps);
 
         _catalog.Save();
     }
@@ -3458,11 +3431,11 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             var newName = DataStructures.QualifiedName.RenameTarget(oldName, UnquoteSingleFileIdentifier(renameTo.Groups[2].Value));
             if (_tables.TryGetValue(oldName, out var tblToRename))
             {
-                if (tblToRename is SingleFileTable singleFileTable)
+                if (tblToRename.UsesSingleFileStorage)
                 {
                     // A rename persists: the blocks are name-keyed, so they move with the table and the old name's
                     // blocks are removed (issue #546 follow-up: this used to change the in-memory dictionary only).
-                    RenameSingleFileTable(oldName, newName, singleFileTable);
+                    RenameSingleFileTable(oldName, newName, tblToRename);
                 }
                 else
                 {
@@ -3493,9 +3466,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 tbl.RenameColumn(oldCol, newCol);
                 DeclaredConstraintNames.Synchronize(tbl, oldCol, newCol);
-                if (tbl is SingleFileTable singleFile)
+                if (tbl.UsesSingleFileStorage)
                 {
-                    PersistSingleFileSchema(singleFile);
+                    PersistSingleFileSchema(tbl);
                 }
 
                 // The table's own foreign keys and the keys that reference the column follow it, saved with their tables.
@@ -3522,9 +3495,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
             var defaultText = alterDefault.Groups["value"].Success ? alterDefault.Groups["value"].Value.Trim() : null;
             SqlDefaultClause.ApplyColumnDefault(defaultTable, tableName, colName, defaultText);
-            if (defaultTable is SingleFileTable singleFileDefaults)
+            if (defaultTable.UsesSingleFileStorage)
             {
-                PersistSingleFileSchema(singleFileDefaults);
+                PersistSingleFileSchema(defaultTable);
             }
 
             return;
@@ -3544,9 +3517,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             }
 
             TableKeyAlterations.Add(_tables, keyTable, tableName, addedKey!);
-            if (keyTable is SingleFileTable singleFileKey)
+            if (keyTable.UsesSingleFileStorage)
             {
-                PersistSingleFileSchema(singleFileKey);
+                PersistSingleFileSchema(keyTable);
             }
 
             return;
@@ -3571,9 +3544,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 : null;
 
             TableConstraintAlterations.AddCheckConstraint(constraintTable, tableName, declaredName, expression);
-            if (constraintTable is SingleFileTable singleFileConstraint)
+            if (constraintTable.UsesSingleFileStorage)
             {
-                PersistSingleFileSchema(singleFileConstraint);
+                PersistSingleFileSchema(constraintTable);
             }
 
             return;
@@ -3592,9 +3565,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 var addedColumn = ParseAddedColumn(addCol.Groups["definition"].Value);
                 tbl.AddColumn(addedColumn);
-                if (tbl is SingleFileTable singleFile)
+                if (tbl.UsesSingleFileStorage)
                 {
-                    PersistSingleFileSchema(singleFile);
+                    PersistSingleFileSchema(tbl);
                 }
 
                 // Issue #974 (D1): ALTER TABLE … ADD COLUMN inside an open transaction joins it — ROLLBACK removes
@@ -3605,9 +3578,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     {
                         tbl.DropColumn(addedColumn.Name);
                         DeclaredConstraintNames.Synchronize(tbl);
-                        if (tbl is SingleFileTable undoneTable)
+                        if (tbl.UsesSingleFileStorage)
                         {
-                            PersistSingleFileSchema(undoneTable);
+                            PersistSingleFileSchema(tbl);
                         }
                     });
                 }
@@ -3634,9 +3607,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 UnquoteSingleFileIdentifier(dropConstraint.Groups["name"].Value),
                 dropConstraint.Groups["ifExists"].Success,
                 dropConstraint.Groups["behavior"].Value.Equals("CASCADE", StringComparison.OrdinalIgnoreCase));
-            if (constraintTable is SingleFileTable singleFileDropped)
+            if (constraintTable.UsesSingleFileStorage)
             {
-                PersistSingleFileSchema(singleFileDropped);
+                PersistSingleFileSchema(constraintTable);
             }
 
             // CASCADE dropped the referencing foreign keys of other tables: they and their recorded text are saved too.
@@ -3660,9 +3633,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             {
                 tbl.DropColumn(colName);
                 DeclaredConstraintNames.Synchronize(tbl);
-                if (tbl is SingleFileTable singleFile)
+                if (tbl.UsesSingleFileStorage)
                 {
-                    PersistSingleFileSchema(singleFile);
+                    PersistSingleFileSchema(tbl);
                 }
             }
             return;
@@ -3753,7 +3726,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 isPasswordMode: true,
                 _options.CryptoPolicy ?? Services.Cryptography.CryptoPolicy.Default);
 
-    private void RenameSingleFileTable(string oldName, string newName, SingleFileTable table)
+    private void RenameSingleFileTable(string oldName, string newName, ITable table)
     {
         if (_tables.ContainsKey(newName))
         {
@@ -3765,7 +3738,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         CopyBlock(oldName, newName, "indexes");
 
         // Rows (and the overflow arena) move through the table, which owns the row serialization.
-        var renamed = table.RenameTo(newName);
+        var renamed = table.RenameStorageTable(newName);
 
         // Issue #1097: a rename builds a new table object, so the open transaction's snapshot and flag move with it
         // (otherwise COMMIT failed with "Table <new> is not in a transaction" and ROLLBACK left the update in place).
