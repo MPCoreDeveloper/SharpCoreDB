@@ -503,23 +503,15 @@ internal static class TableKeyAlterations
     /// <summary>A key's comparable form under each column's collation, length-prefixed so the parts stay distinct.</summary>
     private static string CanonicalKey(ITable table, List<int> ordinals, List<object?> values)
     {
-        var key = new StringBuilder();
+        var collations = new CollationType[values.Count];
         for (int i = 0; i < values.Count; i++)
         {
-            var text = values[i] as string ?? Convert.ToString(values[i], CultureInfo.InvariantCulture) ?? string.Empty;
-            var collation = ordinals[i] >= 0 && ordinals[i] < table.ColumnCollations.Count
+            collations[i] = ordinals[i] >= 0 && ordinals[i] < table.ColumnCollations.Count
                 ? table.ColumnCollations[ordinals[i]]
                 : CollationType.Binary;
-            text = collation switch
-            {
-                CollationType.NoCase or CollationType.UnicodeCaseInsensitive => text.ToUpperInvariant(),
-                CollationType.RTrim => text.TrimEnd(),
-                _ => text,
-            };
-            key.Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(text);
         }
 
-        return key.ToString();
+        return UniqueKeyRules.CompositeKey(values, collations) ?? string.Empty;
     }
 
     private static void AfterUniqueChange(ITable table, bool dropped)

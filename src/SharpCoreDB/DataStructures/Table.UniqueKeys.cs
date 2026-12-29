@@ -196,7 +196,7 @@ public partial class Table
         {
             EnsureIndexLoaded(column);
             this.hashIndexes.TryGetValue(column, out var hashIndex);
-            var seen = new HashSet<string>(UniqueKeyComparer(column));
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int r = 0; r < rowCount; r++)
             {
                 var value = valueAt(r, column);
@@ -205,7 +205,7 @@ public partial class Table
                     continue; // NULLs never conflict, as in SQLite
                 }
 
-                if (!seen.Add(UniqueKey(value)) || (hashIndex is not null && HashIndexHoldsLiveRow(hashIndex, value)))
+                if (!seen.Add(UniqueKey(column, value)) || (hashIndex is not null && HashIndexHoldsLiveRow(hashIndex, value)))
                 {
                     throw DuplicateUniqueValue(column, value);
                 }
@@ -345,7 +345,7 @@ public partial class Table
         if (this.PrimaryKeyIndex >= 0)
         {
             var pkColumn = this.Columns[this.PrimaryKeyIndex];
-            ValidateKeyColumnChanges(changes, pkColumn, StringComparer.Ordinal, (key, _) => IsPrimaryKeyTaken(key),
+            ValidateKeyColumnChanges(changes, pkColumn, value => UniqueKey(pkColumn, value), (key, _) => IsPrimaryKeyTaken(key),
                 isPrimaryKey: true);
         }
 
@@ -356,7 +356,7 @@ public partial class Table
             ValidateKeyColumnChanges(
                 changes,
                 column,
-                UniqueKeyComparer(column),
+                value => UniqueKey(column, value),
                 (_, value) => hashIndex is not null && hashIndex.ContainsKey(value),
                 isPrimaryKey: false);
         }
@@ -549,12 +549,12 @@ public partial class Table
     private static void ValidateKeyColumnChanges(
         IReadOnlyList<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)> changes,
         string column,
-        StringComparer comparer,
+        Func<object, string> canonicalKey,
         Func<string, object, bool> isTaken,
         bool isPrimaryKey)
     {
-        var claimed = new HashSet<string>(comparer);
-        var released = new HashSet<string>(comparer);
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var released = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (rows, updates) in changes)
         {
             if (rows.Count == 0 || !TryGetUpdateValue(updates, column, out var newValue) || newValue is null or DBNull)
@@ -562,7 +562,7 @@ public partial class Table
                 continue;
             }
 
-            var newKey = UniqueKey(newValue);
+            var newKey = canonicalKey(newValue);
             if (rows.Count > 1)
             {
                 throw isPrimaryKey
@@ -572,8 +572,8 @@ public partial class Table
             }
 
             var oldValue = rows[0].TryGetValue(column, out var current) ? current : null;
-            var oldKey = oldValue is null or DBNull ? null : UniqueKey(oldValue);
-            if (oldKey is not null && comparer.Equals(oldKey, newKey))
+            var oldKey = oldValue is null or DBNull ? null : canonicalKey(oldValue);
+            if (oldKey is not null && string.Equals(oldKey, newKey, StringComparison.Ordinal))
             {
                 continue; // the row keeps its own value
             }
@@ -737,30 +737,23 @@ public partial class Table
 
     private bool CompositeComponentEquals(string column, object? stored, object? value) =>
         stored is not null and not DBNull && value is not null and not DBNull &&
-        UniqueKeyComparer(column).Equals(UniqueKey(stored), UniqueKey(value));
+        string.Equals(UniqueKey(column, stored), UniqueKey(column, value), StringComparison.Ordinal);
 
     /// <summary>The composite key of <paramref name="values"/>, or <c>null</c> when any of its columns is NULL.</summary>
     private string? CompositeKey(List<string> constraint, Dictionary<string, object> values)
     {
-        var key = new System.Text.StringBuilder();
-        foreach (var column in constraint)
+        var parts = new object?[constraint.Count];
+        var collations = new CollationType[constraint.Count];
+        for (int i = 0; i < constraint.Count; i++)
         {
-            if (!values.TryGetValue(column, out var value) || value is null or DBNull)
-            {
-                return null;
-            }
-
-            var text = UniqueKey(value);
-            if (ReferenceEquals(UniqueKeyComparer(column), StringComparer.OrdinalIgnoreCase))
-            {
-                text = text.ToUpperInvariant();
-            }
-
-            // Length-prefixed, so ("ab", "c") and ("a", "bc") stay distinct.
-            key.Append(text.Length).Append(':').Append(text);
+            parts[i] = values.TryGetValue(constraint[i], out var value) ? value : null;
+            int ordinal = this.Columns.IndexOf(constraint[i]);
+            collations[i] = ordinal >= 0 && ordinal < this.ColumnCollations.Count
+                ? this.ColumnCollations[ordinal]
+                : CollationType.Binary;
         }
 
-        return key.ToString();
+        return UniqueKeyRules.CompositeKey(parts, collations);
     }
 
     /// <summary>
@@ -791,20 +784,22 @@ public partial class Table
             keyColumns.Add(declared);
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in SelectInternal(where: null, orderBy: null, asc: true, noEncrypt: false))
-        {
-            if (filter is not null && !this.WhereEvaluator.Matches(row, filter))
+        var collations = keyColumns
+            .Select(column =>
             {
-                continue; // the predicate keeps this row out of the index
-            }
-
-            if (CompositeKey(keyColumns, row) is { } key && !seen.Add(key))
-            {
-                throw new InvalidOperationException(
-                    $"UNIQUE constraint failed: {string.Join(", ", keyColumns.Select(column => $"{Name}.{column}"))}");
-            }
-        }
+                int ordinal = this.Columns.IndexOf(column);
+                return ordinal >= 0 && ordinal < this.ColumnCollations.Count
+                    ? this.ColumnCollations[ordinal]
+                    : CollationType.Binary;
+            })
+            .ToArray();
+        UniqueKeyRules.VerifyRowsUnique(
+            SelectInternal(where: null, orderBy: null, asc: true, noEncrypt: false),
+            keyColumns,
+            collations,
+            filter is null ? null : row => this.WhereEvaluator.Matches(row, filter),
+            (columns, _) => throw new InvalidOperationException(
+                $"UNIQUE constraint failed: {string.Join(", ", columns.Select(column => $"{Name}.{column}"))}"));
     }
 
     private static bool TouchesAnyColumn(Dictionary<string, object> updates, List<string> columns)
@@ -833,16 +828,14 @@ public partial class Table
         this.PrimaryKeyIndex >= 0 &&
         column.Equals(this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Compares unique keys with the column's collation: case-insensitively for NOCASE columns.</summary>
-    private StringComparer UniqueKeyComparer(string column)
+    /// <summary>Canonical unique-key text under the column's declared collation (shared rules, epic #989 step 2).</summary>
+    private string UniqueKey(string column, object value)
     {
         int index = this.Columns.IndexOf(column);
         var collation = index >= 0 && index < this.ColumnCollations.Count
             ? this.ColumnCollations[index]
             : CollationType.Binary;
-        return collation is CollationType.NoCase or CollationType.UnicodeCaseInsensitive
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
+        return UniqueKeyRules.CanonicalPart(value, collation);
     }
 
     private static string UniqueKey(object value) =>

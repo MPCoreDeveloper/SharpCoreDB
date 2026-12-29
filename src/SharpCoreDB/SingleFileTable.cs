@@ -2116,15 +2116,8 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     /// <returns>The canonical key part.</returns>
     private string CanonicalKeyPart(int columnIndex, object value)
     {
-        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
         var collation = columnIndex < ColumnCollations.Count ? ColumnCollations[columnIndex] : CollationType.Binary;
-        return collation switch
-        {
-            CollationType.NoCase => text.ToUpperInvariant(),
-            CollationType.UnicodeCaseInsensitive => text.ToUpper(System.Globalization.CultureInfo.CurrentCulture),
-            CollationType.RTrim => text.TrimEnd(),
-            _ => text,
-        };
+        return UniqueKeyRules.CanonicalPart(value, collation);
     }
 
     /// <summary>
@@ -2406,20 +2399,17 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
                 return;
             }
 
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var row in _rowCache)
-            {
-                if (filter is not null && !MatchesPredicate(row, filter))
-                {
-                    continue; // the predicate keeps this row out of the index
-                }
-
-                if (GetTupleKey(row, ordinals) is { } key && !seen.Add(key))
-                {
-                    throw new InvalidOperationException(
-                        $"UNIQUE constraint failed: {string.Join(", ", ordinals.Select(i => $"{Name}.{Columns[i]}"))}");
-                }
-            }
+            var keyColumns = ordinals.Select(i => Columns[i]).ToArray();
+            var collations = ordinals
+                .Select(i => i < ColumnCollations.Count ? ColumnCollations[i] : CollationType.Binary)
+                .ToArray();
+            UniqueKeyRules.VerifyRowsUnique(
+                _rowCache,
+                keyColumns,
+                collations,
+                filter is null ? null : row => MatchesPredicate(row, filter),
+                (columns, _) => throw new InvalidOperationException(
+                    $"UNIQUE constraint failed: {string.Join(", ", columns.Select(column => $"{Name}.{column}"))}"));
         }
     }
 
