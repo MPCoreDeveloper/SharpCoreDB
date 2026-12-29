@@ -1619,8 +1619,7 @@ public partial class Table
                 var colIdx = this.Columns.IndexOf(simpleWhereColumn);
                 if (colIdx >= 0)
                 {
-                    var key = ParseValueForHashLookup(simpleWhereValue.ToString() ?? string.Empty, this.ColumnTypes[colIdx]);
-                    if (key is not null)
+                    if (TryConvertSimpleWhereKey(simpleWhereValue.ToString() ?? string.Empty, this.ColumnTypes[colIdx], out var key))
                     {
                         var positions = hashIndex.LookupPositions(key);
                         this.RecordIndexSeek(simpleWhereColumn, positions.Count);
@@ -2639,8 +2638,7 @@ public partial class Table
                 EnsureIndexLoaded(whereCol);
                 if (this.hashIndexes.TryGetValue(whereCol, out var hashIndex) && colIdx >= 0)
                 {
-                    var key = ParseValueForHashLookup(whereVal?.ToString() ?? string.Empty, this.ColumnTypes[colIdx]);
-                    if (key != null)
+                    if (TryConvertSimpleWhereKey(whereVal?.ToString() ?? string.Empty, this.ColumnTypes[colIdx], out var key))
                     {
                         foreach (var pos in hashIndex.LookupPositions(key))
                         {
@@ -4579,11 +4577,10 @@ public partial class Table
                         var colIdx = this.Columns.IndexOf(deleteWhereCol);
                         if (colIdx >= 0)
                         {
-                            var key = ParseValueForHashLookup(
+                            if (TryConvertSimpleWhereKey(
                                 deleteWhereVal?.ToString() ?? string.Empty,
-                                this.ColumnTypes[colIdx]);
-
-                            if (key != null)
+                                this.ColumnTypes[colIdx],
+                                out var key))
                             {
                                 foreach (var pos in deleteHashIndex.LookupPositions(key))
                                 {
@@ -4688,11 +4685,10 @@ public partial class Table
                         var colIdx = this.Columns.IndexOf(col);
                         if (colIdx >= 0)
                         {
-                            var key = ParseValueForHashLookup(
+                            if (TryConvertSimpleWhereKey(
                                 val?.ToString() ?? string.Empty,
-                                this.ColumnTypes[colIdx]);
-
-                            if (key != null)
+                                this.ColumnTypes[colIdx],
+                                out var key))
                             {
                                 foreach (var pos in hashIndex.LookupPositionsUnsafe(key))
                                 {
@@ -4846,8 +4842,7 @@ public partial class Table
                         var colIdx = this.Columns.IndexOf(col);
                         if (colIdx >= 0)
                         {
-                            var key = ParseValueForHashLookup(value, this.ColumnTypes[colIdx]);
-                            if (key != null)
+                            if (TryConvertSimpleWhereKey(value, this.ColumnTypes[colIdx], out var key))
                             {
                                 // W1: when this is the ONLY index the delete core must maintain (no
                                 // PK tree, a single loaded hash index whose key is the condition
@@ -6575,10 +6570,9 @@ public partial class Table
                 return false;
             }
 
-            var key = ParseValueForHashLookup(value?.ToString() ?? string.Empty, this.ColumnTypes[colIdx]);
-            if (key is null)
+            if (!TryConvertSimpleWhereKey(value?.ToString() ?? string.Empty, this.ColumnTypes[colIdx], out var key))
             {
-                return true; // no matches — the lookup was handled
+                return false; // a literal that needs SQLite's affinity rules: the WHERE path owns the answer
             }
 
             var engine = GetOrCreateStorageEngine();

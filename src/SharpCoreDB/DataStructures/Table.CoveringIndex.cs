@@ -140,10 +140,9 @@ public partial class Table
                 return false;
             }
 
-            var key = ParseValueForHashLookup(value?.ToString() ?? string.Empty, this.ColumnTypes[colIdx]);
-            if (key is null)
+            if (!TryConvertSimpleWhereKey(value?.ToString() ?? string.Empty, this.ColumnTypes[colIdx], out var key))
             {
-                return true; // no value can match: the answered result is the empty set
+                return false; // a literal that needs SQLite's affinity rules: the row-reading path owns the answer
             }
 
             var positions = hashIndex.LookupPositions(key);

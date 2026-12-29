@@ -1244,6 +1244,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     {
         if (_disposed) return;
 
+        RollbackOpenBatchTransactionOnDispose();
         PersistBeforeDispose();
 
         if (_storageProvider is not null)
@@ -1267,6 +1268,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         if (disposing)
         {
+            RollbackOpenBatchTransactionOnDispose();
             PersistBeforeDispose();
 
             // ✅ SCDB Phase 1: Dispose storage provider if using SCDB mode
@@ -1276,6 +1278,29 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         }
 
         _disposed = true;
+    }
+
+    /// <summary>
+    /// Rolls back a single-writer transaction still open when the database is disposed (issue #1097): closing a
+    /// database with an open transaction discards its uncommitted writes, as SQLite rolls back the transaction of a
+    /// closed connection. The transaction's active flag is shared by database path, so leaving it behind made the
+    /// next open refuse <c>BEGIN</c> with "Batch update already active" and kept the uncommitted rows in the file.
+    /// </summary>
+    private void RollbackOpenBatchTransactionOnDispose()
+    {
+        if (!_batchUpdateActive)
+        {
+            return;
+        }
+
+        try
+        {
+            CancelBatchUpdateKeepingRecoveryImage();
+        }
+        catch (Exception)
+        {
+            // Dispose must still release the handles; a failed rollback must not hide the disposal.
+        }
     }
 
     /// <summary>

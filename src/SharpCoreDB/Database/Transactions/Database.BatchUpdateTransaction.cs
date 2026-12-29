@@ -74,6 +74,49 @@ public partial class Database
     private Dictionary<string, List<(object PrimaryKey, long StoragePosition)>> _batchInsertedRows 
         => GetBatchState().InsertedRows;
 
+    /// <summary>State of a table dropped inside the open batch transaction (issue #1097).</summary>
+    private sealed class DroppedTableState
+    {
+        public required Interfaces.ITable Table { get; init; }
+
+        public bool Recreated { get; set; }
+    }
+
+    /// <summary>
+    /// The tables dropped inside the open transaction, kept alive until COMMIT for ROLLBACK (issue #974), and the
+    /// flag recording whether the transaction re-created a table under the same name (issue #1097).
+    /// </summary>
+    private readonly Dictionary<string, DroppedTableState> _droppedTablesInTransaction = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Records a table dropped inside the open transaction so a later CREATE of the same name can claim it.</summary>
+    /// <param name="tableName">The dropped table's name.</param>
+    /// <param name="table">The dropped table object, kept alive for rollback.</param>
+    internal void MarkTableDroppedInTransaction(string tableName, Interfaces.ITable table) =>
+        _droppedTablesInTransaction[tableName] = new DroppedTableState { Table = table };
+
+    /// <summary>
+    /// Claims the name of a table dropped inside the same transaction for a CREATE (issue #1097): the new table
+    /// takes over the data file, and the dropped table's commit teardown must leave the name alone.
+    /// </summary>
+    /// <param name="tableName">The table name being created.</param>
+    /// <returns>The dropped table object, or <see langword="null"/> when no table of that name was dropped.</returns>
+    internal Interfaces.ITable? ClaimDroppedTableForRecreate(string tableName)
+    {
+        if (!_droppedTablesInTransaction.TryGetValue(tableName, out var state))
+        {
+            return null;
+        }
+
+        state.Recreated = true;
+        return state.Table;
+    }
+
+    /// <summary>Whether the open transaction re-created a table under a name it dropped (issue #1097).</summary>
+    /// <param name="tableName">The table name.</param>
+    /// <returns><c>true</c> when the name belongs to a table created later in the same transaction.</returns>
+    internal bool IsTableRecreatedInTransaction(string tableName) =>
+        _droppedTablesInTransaction.TryGetValue(tableName, out var state) && state.Recreated;
+
     /// <summary>
     /// The undo journal of the active batch transaction (issue #928). A batch transaction's INSERTs reach the record
     /// file before the transaction commits; the journal names them (data file + storage position) so an open after a
@@ -118,6 +161,7 @@ public partial class Database
             OpenBatchUndoJournal();
             _batchUpdateActive = true;
             Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
+            _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
         }
     }
 
@@ -148,6 +192,7 @@ public partial class Database
             OpenBatchUndoJournal();
             _batchUpdateActive = true;
             Services.DdlTransactionLog.For(this).Clear();   // issue #974 (D1): a new transaction starts with an empty DDL undo log
+            _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
         }
     }
 
@@ -181,16 +226,19 @@ public partial class Database
                 CloseBatchUndoJournal(deleteFile: true);                // issue #928: committed — the journal is no longer an undo
                 DeleteBatchCommitLog();                                 // the data is on disk: the log is spent
                 Services.DdlTransactionLog.For(this).Commit();          // issue #974 (D1): the schema changes committed with the rows
+                _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
             }
             catch
             {
                 if (flushStarted)
                 {
                     Services.DdlTransactionLog.For(this).Commit();   // the commit log finishes this commit at the next open
+                    _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 }
                 else
                 {
                     Services.DdlTransactionLog.For(this).RollbackAll();   // nothing was applied: undo the DDL too
+                    _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                     DeleteBatchCommitLog();   // nothing was applied; an unterminated log would only repeat this
                 }
 
@@ -228,6 +276,7 @@ public partial class Database
             // Undo the inserts before the storage rollback discards the transaction buffer: the records
             // are already on disk, so an index-only removal is resurrected by the next reopen.
             Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): the transaction's DDL is undone with its rows
+            _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
             RemoveInsertedRowsForRollback();
 
             storage.Rollback();
@@ -246,6 +295,7 @@ public partial class Database
             DeleteBatchCommitLog();                    // issue #930: a rollback never commits, so no commit log may survive
             CloseBatchUndoJournal(deleteFile: true);   // issue #928: the inserts are tombstoned — the journal is done
             Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): DDL of this transaction is undone
+            _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
             _batchUpdateActive = false;
         }
     }
@@ -371,6 +421,7 @@ public partial class Database
                 CloseBatchUndoJournal(deleteFile: true);   // issue #928: committed and flushed — the journal is no longer an undo
                 DeleteBatchCommitLog();                    // issue #930: the data is on disk, so the commit log is spent
                 Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the schema changes commit with the rows
+                _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 _batchUpdateActive = false;
             }
             catch
@@ -382,6 +433,7 @@ public partial class Database
                     CloseBatchUndoJournal(deleteFile: true);
                     DeleteBatchCommitLog();
                     Services.DdlTransactionLog.For(this).Commit();   // issue #974 (D1): the commit stands, so does its DDL
+                    _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 }
                 else if (flushStarted)
                 {
@@ -389,6 +441,7 @@ public partial class Database
                     // the next open finishes the commit instead of leaving the transaction half applied (issue #930).
                     CloseBatchUndoJournal(deleteFile: false);
                     Services.DdlTransactionLog.For(this).Commit();   // the next open finishes a commit: its DDL stands too
+                    _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 }
                 else
                 {
@@ -396,6 +449,7 @@ public partial class Database
                     DeleteBatchCommitLog();                    // nothing was applied: the undo journal rolls back
                     CloseBatchUndoJournal(deleteFile: false);  // the file may still hold the inserts: let the next open undo them
                     Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): nothing applied, undo the DDL too
+                    _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 }
 
                 _batchUpdateActive = false;
@@ -416,6 +470,26 @@ public partial class Database
     {
         (storage as Services.Storage)?.DiscardTransactionBuffers(dataFile);
         _batchInsertedRows.Remove(tableName);
+    }
+
+    /// <summary>
+    /// Re-keys the storage transaction buffers and the batch-insert journal after a table was renamed inside the
+    /// open transaction (issue #1097): rows written before the rename were recorded against the old data file and
+    /// table name, and would otherwise be flushed to the old path at COMMIT (losing the update) or miss the
+    /// rollback tombstones.
+    /// </summary>
+    /// <param name="oldTableName">The table name before the rename.</param>
+    /// <param name="newTableName">The table name after the rename.</param>
+    /// <param name="oldDataFile">The data file path before the rename.</param>
+    /// <param name="newDataFile">The data file path after the rename.</param>
+    internal void RenameTransactionStateForTable(string oldTableName, string newTableName, string oldDataFile, string newDataFile)
+    {
+        (storage as Services.Storage)?.RenameTransactionBufferPath(oldDataFile, newDataFile);
+        if (!string.Equals(oldTableName, newTableName, StringComparison.OrdinalIgnoreCase) &&
+            _batchInsertedRows.Remove(oldTableName, out var rows))
+        {
+            _batchInsertedRows[newTableName] = rows;
+        }
     }
 
     /// <summary>
@@ -447,7 +521,17 @@ public partial class Database
     /// All buffered changes are discarded.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void CancelBatchUpdate()
+    public void CancelBatchUpdate() => CancelBatchUpdateCore(keepRecoveryImage: false);
+
+    /// <summary>
+    /// Rolls back the transaction a closed connection (or a disposed database handle) left open, keeping the
+    /// transaction's recovery artifacts (the batch undo journal) on disk (issue #1097): the next open replays them
+    /// harmlessly, which is the crash-recovery contract of issue #928 that treats a disposed handle as a killed
+    /// process. A SQL <c>ROLLBACK</c> still removes the journal through <see cref="CancelBatchUpdate"/>.
+    /// </summary>
+    internal void CancelBatchUpdateKeepingRecoveryImage() => CancelBatchUpdateCore(keepRecoveryImage: true);
+
+    private void CancelBatchUpdateCore(bool keepRecoveryImage)
     {
         if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
         {
@@ -466,6 +550,7 @@ public partial class Database
                 // is back in the catalogue before the table loop below restores its mode and indexes, and a table
                 // created since then leaves it before its rows are rolled back.
                 Services.DdlTransactionLog.For(this).RollbackAll();
+                _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
 
                 // Same rule as the EF path: the file is the source of truth after a reopen, so the
                 // inserted records are tombstoned before the buffer is discarded.
@@ -498,13 +583,15 @@ public partial class Database
 
                 _batchInsertedRows.Clear();
                 DeleteBatchCommitLog();                    // issue #930: a cancelled transaction never commits
-                CloseBatchUndoJournal(deleteFile: true);   // issue #928: the rows are tombstoned — the journal is done
+                CloseBatchUndoJournal(deleteFile: !keepRecoveryImage);   // issue #928: the rows are tombstoned — the journal is done (a close keeps it for the next open's idempotent replay, issue #1097)
                 Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): DDL of this transaction is undone
+                _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 _batchUpdateActive = false;
             }
             catch
             {
                 Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): even a failed rollback must not leave DDL half applied
+                _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 _batchUpdateActive = false;
                 throw;
             }

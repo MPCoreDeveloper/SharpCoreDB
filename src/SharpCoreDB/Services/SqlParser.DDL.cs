@@ -94,6 +94,31 @@ public partial class SqlParser
             throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
+        // Issue #1097: DROP TABLE followed by CREATE TABLE of the same name inside one transaction. The dropped
+        // table's object and data file stay alive until COMMIT so ROLLBACK can restore them; the new table needs
+        // the same path and a fresh file. Capture the pre-transaction bytes (the rollback image), release the kept
+        // object's handles and transaction buffers, and put those bytes back when a rollback undoes this CREATE.
+        var createTransaction = this.Database is { IsBatchUpdateActive: true } activeCreateDatabase ? activeCreateDatabase : null;
+        var replacedDroppedTable = createTransaction?.ClaimDroppedTableForRecreate(tableName);
+        byte[]? replacedDropFileBytes = null;
+        string? replacedDropFilePath = null;
+        if (replacedDroppedTable is not null)
+        {
+            replacedDropFilePath = replacedDroppedTable.DataFile;
+            if (!string.IsNullOrEmpty(replacedDropFilePath) && File.Exists(replacedDropFilePath))
+            {
+                replacedDropFileBytes = File.ReadAllBytes(replacedDropFilePath);
+                createTransaction!.DiscardTransactionBuffersAfterRewrite(tableName, replacedDropFilePath);
+                File.Delete(replacedDropFilePath);
+            }
+
+            if (replacedDroppedTable is Table droppedTable)
+            {
+                droppedTable.ReleaseStorageEngineHandles();
+                droppedTable.InvalidateDataFileHandles();
+            }
+        }
+
         // CREATE TABLE name AS SELECT … (CTAS): the query supplies the column names and row values; the result columns
         // infer the column types. It reached the column-list path with no parentheses and crashed on the substring.
         if (TryReadCreateTableAsSelect(sql, out _, out _, out var ctasSelect))
@@ -611,7 +636,23 @@ public partial class SqlParser
         // next flush, so a rolled-back table is never persisted.
         if (this.Database is { IsBatchUpdateActive: true } transactionDatabase)
         {
-            DdlTransactionLog.For(transactionDatabase).Record(undo: () => this.RemoveCreatedTable(tableName, table));
+            var restoreBytes = replacedDropFileBytes;
+            var restorePath = replacedDropFilePath;
+            DdlTransactionLog.For(transactionDatabase).Record(undo: () =>
+            {
+                if (restoreBytes is not null && restorePath is not null)
+                {
+                    // The new table's journal positions belong to the file about to be removed, not to the restored one.
+                    transactionDatabase.DiscardTransactionBuffersAfterRewrite(tableName, restorePath);
+                }
+
+                this.RemoveCreatedTable(tableName, table);
+
+                if (restoreBytes is not null && restorePath is not null)
+                {
+                    File.WriteAllBytes(restorePath, restoreBytes);
+                }
+            });
         }
     }
 
@@ -1294,9 +1335,20 @@ public partial class SqlParser
         if (this.Database is { IsBatchUpdateActive: true } transactionDatabase)
         {
             this.tables.Remove(tableName);
+            transactionDatabase.MarkTableDroppedInTransaction(tableName, table);
             DdlTransactionLog.For(transactionDatabase).Record(
                 undo: () => this.tables[tableName] = table,
-                commit: () => this.DisposeDroppedTable(table, dataFile));
+                commit: () =>
+                {
+                    // Issue #1097: when the transaction re-created a table under the dropped name, the data file and
+                    // the name now belong to the new table — tearing them down here deleted the re-created table.
+                    if (transactionDatabase.IsTableRecreatedInTransaction(tableName))
+                    {
+                        return;
+                    }
+
+                    this.DisposeDroppedTable(table, dataFile);
+                });
             wal?.Log(sql);
             return;
         }
@@ -1490,6 +1542,10 @@ public partial class SqlParser
                 }
             }
             
+            // Issue #1097: the transaction's storage buffers are laid out against the data file that is about to
+            // move, and an open transaction records the rename as a DDL step so ROLLBACK moves the table back.
+            var createSqlBeforeRename = table.CreateSql;
+
             // FIXED: Update table metadata BEFORE file rename to maintain consistency
             table.Name = newName;
             table.DataFile = newFile;
@@ -1545,6 +1601,30 @@ public partial class SqlParser
 
             // The children's foreign keys follow the parent to its new name, as SQLite rewrites them.
             ForeignKeyRenames.TableRenamed(this.tables.Values, tableName, newName);
+
+            // Issue #1097: inside an open transaction the rename joins the DDL log — ROLLBACK moves the table and
+            // its data file back under the old name — and the transaction buffers (buffers and batch-insert journal)
+            // follow the moved data file, so an UPDATE before the rename still commits to the renamed file.
+            if (this.Database is { IsBatchUpdateActive: true } renameTransaction)
+            {
+                renameTransaction.RenameTransactionStateForTable(tableName, newName, oldFile, newFile);
+                DdlTransactionLog.For(renameTransaction).Record(undo: () =>
+                {
+                    this.tables.Remove(newName);
+                    this.tables[tableName] = table;
+                    table.Name = tableName;
+                    table.DataFile = oldFile;
+                    table.CreateSql = createSqlBeforeRename;
+
+                    if (File.Exists(newFile) && !string.Equals(oldFile, newFile, StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Move(newFile, oldFile, overwrite: true);
+                    }
+
+                    ForeignKeyRenames.TableRenamed(this.tables.Values, newName, tableName);
+                    renameTransaction.RenameTransactionStateForTable(newName, tableName, newFile, oldFile);
+                });
+            }
 
             wal?.Log(sql);
         }
@@ -1678,12 +1758,57 @@ public partial class SqlParser
                     ? ReadRowsForSchemaChange(shapeDropTable)
                     : null;
 
+            // Issue #1097: inside an open transaction the rewrite replaces rows the storage transaction buffers are
+            // laid out against, and the schema change needs an undo entry. Capture the pre-ALTER schema and bytes (the
+            // ADD COLUMN path does the same) so ROLLBACK restores the column and its values, and the buffers of the
+            // old layout are dropped instead of being re-applied at the wrong offsets at COMMIT (which left only the
+            // rows this transaction had touched: UPDATE; DROP COLUMN; COMMIT kept row 1 alone).
+            var dropInTransaction = this.Database is { IsBatchUpdateActive: true };
+            var dropSchemaSnapshot = dropInTransaction && table is Table ? ((Table)table).CaptureDdlSchemaSnapshot() : null;
+            byte[]? bytesBeforeDrop = dropInTransaction &&
+                rowsBeforeDrop is not null &&
+                !string.IsNullOrEmpty(table.DataFile) && File.Exists(table.DataFile)
+                    ? File.ReadAllBytes(table.DataFile)
+                    : null;
+
             table.DropColumn(colName);
             DeclaredConstraintNames.Synchronize(table);
 
             if (rowsBeforeDrop is not null && table is Table dropped)
             {
+                if (bytesBeforeDrop is not null && this.Database is { } preDropDatabase)
+                {
+                    preDropDatabase.DiscardTransactionBuffersAfterRewrite(tableName, dropped.DataFile);
+                }
+
                 dropped.RewriteRecordsForSchemaChange(rowsBeforeDrop);
+
+                if (bytesBeforeDrop is not null && this.Database is { } postDropDatabase)
+                {
+                    postDropDatabase.DiscardTransactionBuffersAfterRewrite(tableName, dropped.DataFile);
+                    dropped.RebuildPrimaryKeyIndexFromDisk();
+                    dropped.RebuildIndexesAfterRollback();
+                }
+            }
+
+            if (this.Database is { IsBatchUpdateActive: true } dropTransaction &&
+                dropSchemaSnapshot is not null && table is Table dropUndoTable)
+            {
+                var bytesForUndo = bytesBeforeDrop;
+                DdlTransactionLog.For(dropTransaction).Record(undo: () =>
+                {
+                    dropUndoTable.RestoreDdlSchemaSnapshot(dropSchemaSnapshot);
+                    DeclaredConstraintNames.Synchronize(dropUndoTable);
+                    if (bytesForUndo is not null)
+                    {
+                        // Put the exact pre-DROP bytes back: the storage transaction buffers are laid out against
+                        // that file, so the storage rollback that follows still applies — and discards — them.
+                        dropUndoTable.InvalidateDataFileHandles();
+                        File.WriteAllBytes(dropUndoTable.DataFile, bytesForUndo);
+                        dropUndoTable.RebuildPrimaryKeyIndexFromDisk();
+                        dropUndoTable.RebuildIndexesAfterRollback();
+                    }
+                });
             }
 
             wal?.Log(sql);

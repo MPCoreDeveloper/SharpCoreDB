@@ -58,6 +58,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private readonly IStorageProvider _storageProvider = storageProvider ?? throw new ArgumentNullException(nameof(storageProvider));
     private readonly DatabaseConfig? _config;
     private readonly Lock _tableLock = new();
+    private SqlWhereEvaluator? _whereEvaluator;
+
+    /// <summary>
+    /// The shared WHERE evaluator over this table's schema (column order, collations, locales) — the same
+    /// <see cref="SqlWhereEvaluator"/> the directory <c>Table</c> and <c>MvccTable</c> call, so a predicate means
+    /// the same in either storage layout (epic #989 step 1).
+    /// </summary>
+    private SqlWhereEvaluator WhereEvaluator =>
+        _whereEvaluator ??= new SqlWhereEvaluator(() => Columns, () => ColumnCollations, () => ColumnLocaleNames);
 
     /// <inheritdoc />
     /// <remarks>
@@ -167,10 +176,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         internal bool Covers(SingleFileTable table, Dictionary<string, object> row) =>
             this.Filter is null || table.MatchesPredicate(row, this.Filter);
     }
-
-    // Comparison operators in precedence order for simple-condition fast-path parsing
-    // (must match EvaluateSingleCondition's ordering: >= before >, etc.).
-    private static readonly string[] SingleFileConditionOperators = [">=", "<=", "!=", "<>", "=", ">", "<"];
 
     private bool _isDirty;
     private long _nextId = 1;
@@ -741,16 +746,7 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             return rows;
         }
 
-        // Fast path: a simple "col op value" condition is parsed ONCE and
-        // evaluated per row without per-row regex/IN/AND/OR parsing. A column that declares a non-binary
-        // collation keeps the condition off it: the compiled predicate compares ordinally, so a NOCASE
-        // column would miss the case-insensitive matches the declared collation promises.
-        var fastPredicate = ConditionTouchesNonBinaryCollation(condition)
-            ? null
-            : TryCreateSimpleConditionPredicate(condition);
-        return fastPredicate is not null
-            ? rows.Where(fastPredicate)
-            : rows.Where(row => EvaluateCondition(row, condition));
+        return rows.Where(row => EvaluateCondition(row, condition));
     }
 
     private IEnumerable<Dictionary<string, object>> ApplyOrderBy(
@@ -2006,6 +2002,27 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             _transactionSnapshot = null;
             _isInTransaction = false;
             _isDirty = false; // Clear dirty flag since we discarded changes
+        }
+    }
+
+    /// <summary>
+    /// Moves the open transaction state of <paramref name="source"/> to this table: a rename builds a new
+    /// <see cref="SingleFileTable"/> (<see cref="RenameTo"/>), and without the snapshot and the in-transaction flag
+    /// COMMIT refused with "Table v is not in a transaction" and ROLLBACK did not restore the pre-transaction rows
+    /// (issue #1097). The source instance is retired by the rename.
+    /// </summary>
+    /// <param name="source">The table instance being replaced by this one.</param>
+    internal void TakeTransactionFrom(SingleFileTable source)
+    {
+        lock (_tableLock)
+        {
+            if (source._isInTransaction)
+            {
+                _transactionSnapshot = source._transactionSnapshot;
+                _isInTransaction = true;
+                source._transactionSnapshot = null;
+                source._isInTransaction = false;
+            }
         }
     }
 
@@ -4018,141 +4035,6 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     /// <summary>
-    /// Normalizes a column reference to the bare row-key form: strips alias qualifiers
-    /// (e.g. b.Url to Url) and identifier quotes (", [, ], `).
-    /// </summary>
-    private static string NormalizeColumnName(string columnName)
-    {
-        var dotIndex = columnName.LastIndexOf('.');
-        if (dotIndex >= 0 && dotIndex < columnName.Length - 1)
-        {
-            columnName = columnName[(dotIndex + 1)..];
-        }
-
-        return columnName.Trim('"', '[', ']', '`');
-    }
-
-    /// <summary>
-    /// Fast-path predicate factory for a simple "col op value" WHERE condition.
-    /// Parses the column/operator/value once per query and evaluates per row with the
-    /// exact same type cascade as <see cref="EvaluateSingleCondition"/> (int → long →
-    /// decimal → ordinal string compare), but WITHOUT the per-row regex (IS NULL / LIKE /
-    /// BETWEEN), IN-predicate and AND/OR parsing that dominate single-file SELECT
-    /// allocations. Returns null for anything that is not a simple comparison, in which
-    /// case the caller falls back to the full <see cref="EvaluateCondition"/>.
-    /// </summary>
-    private static Func<Dictionary<string, object>, bool>? TryCreateSimpleConditionPredicate(string condition)
-    {
-        var trimmed = condition.Trim();
-
-        // ✅ Issue #348: strip redundant outer parentheses so "(a = 1)" is parsed with the
-        // bare column name ("a") instead of a malformed one ("(a").
-        trimmed = SqlInPredicate.StripOuterParentheses(trimmed);
-
-        // Conservative eligibility: reject any condition that the full evaluator handles
-        // with dedicated syntax (AND/OR chains, IN lists, LIKE, BETWEEN, IS [NOT] NULL).
-        // Rejecting is always safe — the fallback preserves existing behavior.
-        if (trimmed.Contains(" AND ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" OR ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" IN ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("LIKE", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains(" IS ", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains('(') ||
-            SqlScalarExpression.IsComputedCondition(trimmed))
-        {
-            // A computed operand (strftime('%Y', at) = '2026', id + 1 = 2, CURRENT_DATE) or ==: compiled here it became
-            // a lookup of a column literally named "strftime('%Y', at)" or "id + 1" and matched no row.
-            return null;
-        }
-
-        // Same operator order as EvaluateSingleCondition (>= before >, etc.).
-        string? op = null;
-        int opIndex = -1;
-        foreach (var testOp in SingleFileConditionOperators)
-        {
-            opIndex = trimmed.IndexOf(testOp, StringComparison.Ordinal);
-            if (opIndex >= 0)
-            {
-                op = testOp;
-                break;
-            }
-        }
-
-        if (op is null || opIndex <= 0)
-        {
-            return null;
-        }
-
-        // A column reference holds no whitespace outside its quotes: "NOT kind = 'r'" (issue #685) was compiled as a
-        // lookup of a column named "NOT kind" and matched no row, before the evaluator could negate "kind = 'r'".
-        if (SqlInPredicate.HasUnquotedWhitespace(trimmed.AsSpan(0, opIndex).Trim()))
-        {
-            return null;
-        }
-
-        // Unquoted with or without a qualifier: only a qualified name was unquoted here, so `[body] = 'x'` looked for a
-        // column literally named "[body]" and matched no row, while `[t].[body] = 'x'` worked.
-        var columnName = NormalizeColumnName(trimmed[..opIndex].Trim());
-
-        if (columnName.Length == 0)
-        {
-            return null;
-        }
-
-        var rawValue = trimmed[(opIndex + op.Length)..].Trim();
-        var valueStr = rawValue;
-        if ((valueStr.StartsWith('\'') && valueStr.EndsWith('\'')) ||
-            (valueStr.StartsWith('"') && valueStr.EndsWith('"')))
-        {
-            valueStr = SqlLiteralScanner.Unquote(valueStr);
-        }
-
-        if (valueStr.Length == 0)
-        {
-            return null;
-        }
-
-        var column = columnName;
-        var literal = SqlScalarExpression.ParseComparisonLiteral(rawValue);
-        var operatorStr = op;
-
-        return row => EvaluateSimplePredicate(column, operatorStr, literal, row);
-    }
-
-    private static bool EvaluateSimplePredicate(string column, string op, object literal, Dictionary<string, object> row)
-    {
-        if (!row.TryGetValue(column, out var rowValue) || rowValue is null or DBNull)
-        {
-            return false;
-        }
-
-        // SQLite's comparison rules with the column's affinity: a numeric column converts a numeric-looking text literal
-        // ('1.0' matches the integer 1, '5.0' the REAL 5.0), a text column converts a number to text.
-        if (!SqlScalarExpression.TryCompareWithAffinity(
-                rowValue,
-                SqlScalarExpression.InferAffinityFromValue(rowValue),
-                literal,
-                SqlScalarExpression.CompareAffinity.None,
-                false,
-                out var comparison))
-        {
-            return false;
-        }
-
-        return op switch
-        {
-            "=" => comparison == 0,
-            "!=" or "<>" => comparison != 0,
-            ">" => comparison > 0,
-            "<" => comparison < 0,
-            ">=" => comparison >= 0,
-            "<=" => comparison <= 0,
-            _ => true
-        };
-    }
-
-    /// <summary>
     /// The collation a condition/ORDER BY on <paramref name="column"/> uses: the column's declared collation
     /// (single-file mode persists it), binary when the column declares none.
     /// </summary>
@@ -4192,292 +4074,18 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         };
 
     /// <summary>
-    /// True when the condition names a column that declares a non-binary collation. Such a condition must not
-    /// take the compiled ordinal fast path, or a NOCASE column would miss the case-insensitive matches.
-    /// </summary>
-    /// <param name="condition">The WHERE condition text.</param>
-    /// <returns>True when a non-binary column is referenced.</returns>
-    private bool ConditionTouchesNonBinaryCollation(string condition)
-    {
-        for (int i = 0; i < Columns.Count && i < ColumnCollations.Count; i++)
-        {
-            if (ColumnCollations[i] != CollationType.Binary &&
-                condition.Contains(Columns[i], StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
     /// Public predicate evaluator for the server-side read-through overlay (issue #613); same semantics as the
-    /// single-file query path's <c>EvaluateCondition</c>.
+    /// single-file query path's <c>EvaluateCondition</c> — the shared <see cref="SqlWhereEvaluator"/> that the
+    /// directory layout's <c>Table</c> and <c>MvccTable</c> call too (epic #989 step 1).
     /// </summary>
     /// <param name="row">The candidate row (column name → value).</param>
     /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty to match every row.</param>
     /// <returns><c>true</c> when the row satisfies the predicate.</returns>
     public bool MatchesPredicate(Dictionary<string, object> row, string? where) =>
-        string.IsNullOrWhiteSpace(where) || EvaluateCondition(row, where);
+        string.IsNullOrWhiteSpace(where) || WhereEvaluator.Matches(row, where);
 
-    private bool EvaluateCondition(Dictionary<string, object> row, string condition)
-    {
-        var trimmedCondition = condition.Trim();
-
-        // ✅ Issue #348: strip redundant outer parentheses so "(a = 1 OR b = 2)" is split on
-        // OR like the unparenthesized form instead of being treated as one condition with a
-        // malformed column name ("(a").
-        trimmedCondition = SqlInPredicate.StripOuterParentheses(trimmedCondition);
-
-        // SQL three-valued NOT: NOT (comparison) is UNKNOWN when the comparison meets a NULL, so the row is not
-        // returned — not the boolean complement of a NULL-as-false comparison.
-        if (SqlInPredicate.TryParseNot(trimmedCondition, out var negatedInner))
-        {
-            return !SqlInPredicate.IsUnknown(row, negatedInner) && !EvaluateCondition(row, negatedInner);
-        }
-
-        // A single column reference is SQLite's truth test (`WHERE is_active`), optionally negated
-        // (`WHERE NOT is_active`) — both are the shapes linq2db's SQLite dialect emits for a boolean property used
-        // as a predicate. It has to be recognised on the whole condition, before the AND/OR split:
-        // "price BETWEEN 10 AND 16" contains a bare "16" fragment that must keep going down the ordinary path.
-        bool negatedTruthTest = false;
-        var truthCandidate = trimmedCondition;
-        if (truthCandidate.StartsWith("NOT", StringComparison.OrdinalIgnoreCase) &&
-            truthCandidate.Length > "NOT".Length && char.IsWhiteSpace(truthCandidate["NOT".Length]))
-        {
-            negatedTruthTest = true;
-            truthCandidate = truthCandidate["NOT".Length..].Trim();
-        }
-
-        if (IsBareColumnReference(truthCandidate))
-        {
-            var bareColumn = NormalizeColumnName(truthCandidate);
-            bool truth = SqlBooleanValue.IsNameTrue(row, bareColumn);
-            return negatedTruthTest ? !truth : truth;
-        }
-
-        // ✅ Parity: BETWEEN contains " AND " as part of its syntax; don't split on it.
-        if (trimmedCondition.Contains("BETWEEN", StringComparison.OrdinalIgnoreCase))
-        {
-            return EvaluateSingleCondition(row, trimmedCondition);
-        }
-
-        // ✅ Issue #348: handle OR chains (e.g. col = @p0 OR col = @p1). Split on top-level
-        // OR first — any matching branch makes the whole condition true.
-        var orParts = SqlInPredicate.SplitTopLevelLogical(trimmedCondition, "OR");
-        if (orParts.Count > 1)
-        {
-            return orParts.Any(part => EvaluateCondition(row, part));
-        }
-
-        var parts = SqlInPredicate.SplitTopLevelLogical(trimmedCondition, "AND");
-        if (parts.Count > 1)
-        {
-            return parts.All(part => EvaluateCondition(row, part));
-        }
-
-        return EvaluateSingleCondition(row, trimmedCondition);
-    }
-
-
-    /// <summary>
-    /// Matches a column reference as SQLite allows it to be written: bare, qualified (<c>t.col</c>), or quoted
-    /// with double quotes, brackets or backticks — the last of which is what SQL generators emit for a
-    /// single-table query (<c>[e].[name] LIKE 'a~_%' ESCAPE '~'</c>, linq2db's shape for string.StartsWith).
-    /// </summary>
-    private const string ColumnReferencePattern =
-        @"(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`)(?:\.(?:[A-Za-z_]\w*|\[[^\]]+\]|""[^""]+""|`[^`]+`))?";
-
-    /// <summary>
-    /// Returns <c>true</c> when the whole condition is one column reference — a bare, qualified or quoted
-    /// identifier, never a literal or a number — so it can be evaluated as SQLite's truth test.
-    /// </summary>
-    /// <param name="condition">The condition text.</param>
-    /// <returns><c>true</c> when it is a single column reference.</returns>
-    private static bool IsBareColumnReference(string condition)
-    {
-        if (condition.Length == 0 || condition.Any(char.IsWhiteSpace))
-        {
-            return false;
-        }
-
-        if (!System.Text.RegularExpressions.Regex.IsMatch(
-                condition, "^" + ColumnReferencePattern + "$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)))
-        {
-            return false;
-        }
-
-        var name = NormalizeColumnName(condition);
-        return name.Length > 0 && !char.IsDigit(name[0]);
-    }
-
-    private bool EvaluateSingleCondition(Dictionary<string, object> row, string condition)
-    {
-        var trimmed = condition.Trim();
-
-        // A computed operand (strftime, upper, length, CAST, …) is evaluated by the shared scalar evaluator; the
-        // patterns below read the left operand as a column name and matched no row.
-        if (SqlScalarExpression.TryEvaluateCondition(row, trimmed, out var computedMatch))
-        {
-            return computedMatch;
-        }
-
-        // ✅ Parity: support IS NULL / IS NOT NULL (previously ignored → all rows returned)
-        var isNullMatch = System.Text.RegularExpressions.Regex.Match(
-            trimmed, "^(?<col>" + ColumnReferencePattern + @")\s+IS\s+(?<neg>NOT\s+)?NULL$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (isNullMatch.Success)
-        {
-            var col = NormalizeColumnName(isNullMatch.Groups["col"].Value);
-            var negated = isNullMatch.Groups["neg"].Success;
-            var isNull = !row.TryGetValue(col, out var v) || v is null or DBNull;
-            return negated ? !isNull : isNull;
-        }
-
-        // ✅ Parity: support LIKE / NOT LIKE with SQLite's optional ESCAPE clause (previously ignored, and the
-        // pattern was re-implemented here rather than read from the shared matcher).
-        var likeMatch = System.Text.RegularExpressions.Regex.Match(
-            trimmed,
-            "^(?<col>" + ColumnReferencePattern + @")\s+(?<neg>NOT\s+)?LIKE\s+'(?<pattern>[^']*)'(?:\s+ESCAPE\s+'(?<escape>.)')?$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (likeMatch.Success)
-        {
-            var col = NormalizeColumnName(likeMatch.Groups["col"].Value);
-            if (!row.TryGetValue(col, out var v) || v is null or DBNull)
-            {
-                return false;
-            }
-
-            var escapeGroup = likeMatch.Groups["escape"];
-            char? escape = escapeGroup.Success && escapeGroup.Value.Length > 0 ? escapeGroup.Value[0] : null;
-            var matched = SqlLikePattern.IsMatch(v.ToString() ?? string.Empty, likeMatch.Groups["pattern"].Value, escape);
-            return likeMatch.Groups["neg"].Success ? !matched : matched;
-        }
-
-        // ✅ Parity: support BETWEEN (previously ignored)
-        var betweenMatch = System.Text.RegularExpressions.Regex.Match(
-            trimmed, "^(?<col>" + ColumnReferencePattern + @")\s+BETWEEN\s+(?<low>[^\s]+)\s+AND\s+(?<high>[^\s]+)$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        if (betweenMatch.Success)
-        {
-            var col = NormalizeColumnName(betweenMatch.Groups["col"].Value);
-            // Read the bounds by name: in .NET the unnamed groups are numbered before the named ones, so
-            // Groups[2]/Groups[3] were the high bound and the column — the comparison then matched the rows
-            // that were outside the range.
-            var lowStr = SqlLiteralScanner.Unquote(betweenMatch.Groups["low"].Value.Trim());
-            var highStr = SqlLiteralScanner.Unquote(betweenMatch.Groups["high"].Value.Trim());
-            if (!row.TryGetValue(col, out var rowVal) || rowVal is null or DBNull)
-            {
-                return false;
-            }
-
-            if (double.TryParse(rowVal.ToString(), out var valD) &&
-                double.TryParse(lowStr, out var lowD) &&
-                double.TryParse(highStr, out var highD))
-            {
-                return valD >= lowD && valD <= highD;
-            }
-
-            // Fallback: string comparison, honouring the column's declared collation (plan 009 D2).
-            var textCollation = CollationForColumn(col);
-            return CompareText(rowVal.ToString() ?? string.Empty, lowStr, textCollation) >= 0 &&
-                   CompareText(rowVal.ToString() ?? string.Empty, highStr, textCollation) <= 0;
-        }
-
-        // ✅ Issue #339/#340: support IN / NOT IN lists, SQLite VALUES forms and tuple
-        // predicates (previously not in the operator list, so the condition fell through
-        // to "accept all rows"; the VALUES/tuple shapes returned 0 rows).
-        if (SqlInPredicate.TryParsePredicate(trimmed, out var inPredicate))
-        {
-            return SqlInPredicate.MatchesWhere(row, inPredicate);
-        }
-
-        var operators = new[] { ">=", "<=", "!=", "<>", "=", ">", "<" };
-        string? op = null;
-        int opIndex = -1;
-
-        foreach (var testOp in operators)
-        {
-            opIndex = condition.IndexOf(testOp, StringComparison.Ordinal);
-            if (opIndex >= 0)
-            {
-                op = testOp;
-                break;
-            }
-        }
-
-        if (op == null || opIndex < 0)
-        {
-            // Issue #348 made this fail closed; it must fail *loudly*. An unrecognised predicate — `MATCH(x) AGAINST(y)`
-            // is the shape a studio's keyword filter produces — silently matched no row, so a filter the engine cannot
-            // answer looked like "no data". SQLite reports "no such function: MATCH"; do the same, and keep the two
-            // table implementations (directory and single file) answering alike.
-            // A computed value or a literal is SQLite's truth test: glob('a*', name) is 1 or 0, not a bool, and
-            // WHERE 1 matches every row.
-            if (SqlScalarExpression.TryParse(condition, out var predicate)
-                && (!SqlScalarExpression.IsColumn(predicate) || SqlScalarExpression.Evaluate(predicate, row) is bool))
-            {
-                return SqlBooleanValue.IsTrue(SqlScalarExpression.Evaluate(predicate, row));
-            }
-
-            throw new InvalidOperationException($"WHERE predicate is not supported: {condition}");
-        }
-
-        var rawValue = condition[(opIndex + op.Length)..].Trim();
-
-        // Normalize alias-qualified identifiers produced by EF Core SQL rewriting (e.g. b.Url -> Url) and quoted ones
-        // (e.g. [id]) so row dictionary lookups succeed. Only a qualified name was unquoted here, so `[id] > 1` after an
-        // AND matched no row.
-        var columnName = NormalizeColumnName(condition[..opIndex].Trim());
-
-        if (!row.TryGetValue(columnName, out var rowValue) || rowValue is null or DBNull)
-        {
-            return false;
-        }
-
-        // SQLite's comparison rules with the column's affinity: a numeric column converts a numeric-looking text
-        // literal (an INTEGER 1 equals '1' and '1.0', a REAL 5.0 equals '5.0'), and a text column converts a number
-        // to its text form. A REAL column used to fall through to a text comparison and miss 5.0 = '5.0'.
-        var literal = SqlScalarExpression.ParseComparisonLiteral(rawValue);
-        if (rowValue is string textValue)
-        {
-            var textComparison = CompareText(textValue, SqlScalarExpression.ToText(literal), CollationForColumn(columnName));
-            return op switch
-            {
-                "=" => textComparison == 0,
-                "!=" or "<>" => textComparison != 0,
-                ">" => textComparison > 0,
-                "<" => textComparison < 0,
-                ">=" => textComparison >= 0,
-                "<=" => textComparison <= 0,
-                _ => true
-            };
-        }
-
-        if (!SqlScalarExpression.TryCompareWithAffinity(
-                rowValue,
-                SqlScalarExpression.InferAffinityFromValue(rowValue),
-                literal,
-                SqlScalarExpression.CompareAffinity.None,
-                false,
-                out var comparison))
-        {
-            return false;
-        }
-
-        return op switch
-        {
-            "=" => comparison == 0,
-            "!=" or "<>" => comparison != 0,
-            ">" => comparison > 0,
-            "<" => comparison < 0,
-            ">=" => comparison >= 0,
-            "<=" => comparison <= 0,
-            _ => true
-        };
-    }
+    private bool EvaluateCondition(Dictionary<string, object> row, string condition) =>
+        WhereEvaluator.Matches(row, condition);
 
     private Dictionary<string, object> FromSerializableRow(Dictionary<string, object?> row)
     {

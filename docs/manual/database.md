@@ -101,6 +101,14 @@ storage layouts):
 - `BEGIN; DROP TABLE t; ROLLBACK;` restores `t` with its rows. Inside the transaction `t` is already gone for every
   later statement, as SQLite reports it; its data file is only removed at `COMMIT`.
 - `BEGIN; ALTER TABLE t ADD COLUMN c INTEGER; ROLLBACK;` removes the column again and leaves the rows as they were.
+- `BEGIN; DROP TABLE t; CREATE TABLE t (…); …; COMMIT;` keeps only the re-created table and its rows; with `ROLLBACK`
+  the original table and its rows are back (issue #1097, pinned by `DdlTransactionEdgeTests` on both layouts).
+- `ALTER TABLE … DROP COLUMN` and `ALTER TABLE … RENAME TO` inside a transaction join the transaction as well:
+  `UPDATE; DROP COLUMN; COMMIT` keeps every row, `DROP COLUMN; ROLLBACK` restores the column, and `RENAME TO` moves the
+  table and its data back on `ROLLBACK` (the update before a `RENAME TO; COMMIT` is kept under the new name).
+- Closing a connection with a transaction still open rolls it back, as SQLite does, and the next `BEGIN` succeeds; the
+  crash-recovery image stays on disk for the next open. The process-kill case during `ALTER TABLE` inside a transaction
+  is still tracked on issue #1097.
 - `ROLLBACK TO SAVEPOINT` undoes the DDL made after the savepoint as well.
 
 **What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):

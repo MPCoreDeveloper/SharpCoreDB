@@ -55,6 +55,21 @@ internal sealed class SqlWhereEvaluator(
     {
         if (string.IsNullOrEmpty(where)) return true;
 
+        // Issue #1098 (outside review, epic #989 step 1): route the whole condition through the compiled expression
+        // evaluator first, so SELECT, UPDATE and DELETE answer a predicate the same way on both storage layouts.
+        // The whitespace-token walker below reads `n IS 10` as an unknown operator that matched every row, `n-10`
+        // and `+n = 10` as column names no row has, `NOT n` as the boolean complement of NULL (which SQLite keeps
+        // unknown) and compound conditions without spaces around OR as one token — while the compiled evaluator
+        // implements SQLite's three-valued logic, IS [NOT], arithmetic and expression operands. A condition that
+        // reads a column declaring a non-binary collation or a locale stays on the legacy path below, which applies
+        // that collation to the comparison; a shape the compiled evaluator does not cover (REGEXP, MATCH, a
+        // subquery, a tuple IN) returns "not mine" and falls through to the legacy path as before.
+        if (!TouchesNonBinaryCollation(where) &&
+            SqlScalarExpression.TryEvaluateAnyCondition(row, where, out var compiledMatch))
+        {
+            return compiledMatch;
+        }
+
         // Strip outer parentheses and tokenize on top-level whitespace once per unique WHERE (memoized above)
         // instead of on every row: SplitTopLevelWhitespace allocates a List + one substring per token.
         (string Where, List<string> Parts) parsed = GetWhereParts(where);
@@ -516,6 +531,67 @@ internal sealed class SqlWhereEvaluator(
 
         return (stripped, parts);
     }
+
+    /// <summary>
+    /// Whether <paramref name="where"/> names a column that declares a non-binary collation or a locale. Such a
+    /// condition keeps the collation-aware legacy path: the compiled evaluator compares ordinal text unless the
+    /// statement says <c>COLLATE NOCASE</c> itself, and does not know the schema's declared collation.
+    /// </summary>
+    /// <param name="where">The WHERE condition text.</param>
+    /// <returns><c>true</c> when the condition may read a collated column.</returns>
+    private bool TouchesNonBinaryCollation(string where)
+    {
+        var collationList = collations();
+        var localeList = localeNames();
+        int count = Math.Max(collationList.Count, localeList.Count);
+        if (count == 0)
+        {
+            return false;
+        }
+
+        var names = columns();
+        for (int i = 0; i < count; i++)
+        {
+            bool nonBinary = (i < collationList.Count && collationList[i] != CollationType.Binary)
+                || (i < localeList.Count && !string.IsNullOrWhiteSpace(localeList[i]));
+            if (nonBinary && i < names.Count && MentionsColumn(where, names[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="column"/> appears as a whole identifier in <paramref name="where"/>.</summary>
+    /// <param name="where">The condition text.</param>
+    /// <param name="column">The column name.</param>
+    /// <returns><c>true</c> when the name occurs at identifier boundaries.</returns>
+    private static bool MentionsColumn(string where, string column)
+    {
+        if (column.Length == 0 || where.Length < column.Length)
+        {
+            return false;
+        }
+
+        int at = 0;
+        while ((at = where.IndexOf(column, at, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            int after = at + column.Length;
+            bool beforeOk = at == 0 || !IsIdentifierChar(where[at - 1]);
+            bool afterOk = after >= where.Length || !IsIdentifierChar(where[after]);
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+
+            at++;
+        }
+
+        return false;
+    }
+
+    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$';
 
     /// <summary>The owner's column index for <paramref name="columnName"/>, or -1 — the same ordinal lookup <c>List&lt;string&gt;.IndexOf</c> does.</summary>
     private int IndexOf(string columnName)

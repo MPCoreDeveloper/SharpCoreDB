@@ -437,6 +437,33 @@ public sealed class SharpCoreDBConnection : DbConnection
                 }
             }
 
+            // Issue #1097: a connection that goes away with a single-writer transaction still open rolls it back, as
+            // SQLite does when a connection with an open transaction closes. The transaction used to stay alive on
+            // the pooled instance: the next BEGIN failed with "Batch update already active", and an uncommitted
+            // UPDATE survived the close and was even kept by a later reopen.
+            if (_database is { IsBatchUpdateActive: true })
+            {
+                try
+                {
+                    switch (_database)
+                    {
+                        case SharpCoreDB.Database directoryDatabase:
+                            directoryDatabase.CancelBatchUpdateKeepingRecoveryImage();
+                            break;
+                        case SharpCoreDB.SingleFileDatabase singleFileDatabase:
+                            singleFileDatabase.CancelBatchUpdateKeepingRecoveryImage();
+                            break;
+                        default:
+                            _database.CancelBatchUpdate();
+                            break;
+                    }
+                }
+                catch (Exception)
+                {
+                    // The close still has to release the connection; the rollback failure surfaces on the next use.
+                }
+            }
+
             // Release the instance this connection holds: a read-only one owns its instance and disposes it here, so the
             // next open reads the data as it is then; a read-write one returns to the pool.
             if (_ownedServices is not null)
