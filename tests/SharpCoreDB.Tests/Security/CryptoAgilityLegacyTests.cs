@@ -92,6 +92,7 @@ public sealed class CryptoAgilityLegacyTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Allocation")]
     public void SpanPaths_AllocateNothing_PerOperation()
     {
         var key = RandomNumberGenerator.GetBytes(32);
