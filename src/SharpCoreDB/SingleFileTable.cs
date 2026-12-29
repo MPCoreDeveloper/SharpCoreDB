@@ -2024,6 +2024,35 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         }
     }
 
+    bool ITable.IsInTransaction => _isInTransaction;
+
+    void ITable.BeginTransaction() => BeginTransaction();
+
+    void ITable.CommitTransaction() => CommitTransaction();
+
+    void ITable.RollbackTransaction() => RollbackTransaction();
+
+    void ITable.PersistRestoredStateAfterRollback() => PersistRestoredStateAfterRollback();
+
+    bool ITable.CanUseBatchedInsert => true;
+
+    bool ITable.UsesSingleFileStorage => true;
+
+    List<DataStructures.StructRow>? ITable.MaterializeStructRows(string? where) =>
+        DataStructures.SingleFileStructRows.Materialize(this, where);
+
+    ITable ITable.RenameStorageTable(string newName) => RenameTo(newName);
+
+    void ITable.TakeTransactionFrom(ITable source) => TakeTransactionFrom((SingleFileTable)source);
+
+    object? ITable.FindConflictingKey(Dictionary<string, object> row, IReadOnlyList<string>? conflictTargetColumns) =>
+        FindConflictingPrimaryKeyKey(row, conflictTargetColumns);
+
+    bool ITable.InsertWouldConflict(Dictionary<string, object> row) => this.InsertWouldConflict(row);
+
+    int ITable.DeleteRowsConflictingWithInsert(Dictionary<string, object> row) =>
+        this.DeleteRowsConflictingWithInsert(row);
+
     /// <summary>
     /// Re-persists the row cache after <see cref="RollbackTransaction"/> restored it.
     /// <para>

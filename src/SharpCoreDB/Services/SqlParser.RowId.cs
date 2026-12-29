@@ -301,7 +301,7 @@ public partial class SqlParser
     /// concrete storage types are asked; reading <c>HasInternalRowId</c> on an arbitrary mock is an unexpected call.
     /// </summary>
     internal static bool HasInternalRowId(ITable table) =>
-        table is Table { HasInternalRowId: true } || table is SingleFileTable { HasInternalRowId: true };
+        table is Table or SingleFileTable && table.HasInternalRowId;
 
     /// <summary>
     /// Whether a real storage table carries the persisted hidden virtual rowid column. Test doubles (strict mocks)

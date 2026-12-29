@@ -100,17 +100,14 @@ internal static class SingleFileDatabaseBatchExtension
             }
             
             // ✅ PERFORMANCE: Collect all tables and disable auto-flush during batch
-            var tablesToFlush = new HashSet<SingleFileTable>();
-            var originalAutoFlushStates = new Dictionary<SingleFileTable, bool>();
+            var tablesToFlush = new HashSet<ITable>();
+            var originalAutoFlushStates = new Dictionary<ITable, bool>();
             
             foreach (var table in database.Tables.Values)
             {
-                if (table is SingleFileTable sft)
-                {
-                    originalAutoFlushStates[sft] = sft.AutoFlush;
-                    sft.AutoFlush = false;
-                    tablesToFlush.Add(sft);
-                }
+                originalAutoFlushStates[table] = table.AutoFlush;
+                table.AutoFlush = false;
+                tablesToFlush.Add(table);
             }
             
             try
@@ -232,9 +229,9 @@ internal static class SingleFileDatabaseBatchExtension
                     // ✅ PHASE 2: Execute batch updates per table (O(n) instead of O(n*m))
                     foreach (var (tableName, tableUpdates) in updatesByTable)
                     {
-                        if (database.Tables.TryGetValue(tableName, out var table) && table is SingleFileTable sft)
+                        if (database.Tables.TryGetValue(tableName, out var table) && table.UsesSingleFileStorage)
                         {
-                            sft.UpdateBatch(tableUpdates);
+                            table.UpdateBatch(tableUpdates);
                         }
                     }
 

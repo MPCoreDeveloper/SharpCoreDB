@@ -33,12 +33,10 @@ public partial class SqlParser
     /// <see cref="ITable"/> (a test double) is read with <see cref="ITable.Select(string?, string?, bool, bool)"/>.
     /// </summary>
     internal static List<Dictionary<string, object>> SelectWithHiddenColumns(
-        ITable table, string? where, string? orderBy, bool asc, bool noEncrypt) => table switch
-        {
-            Table concrete => concrete.SelectIncludingRowId(where, orderBy, asc, noEncrypt),
-            SingleFileTable singleFile => singleFile.SelectIncludingRowId(where, orderBy, asc, noEncrypt),
-            _ => table.Select(where, orderBy, asc, noEncrypt),
-        };
+        ITable table, string? where, string? orderBy, bool asc, bool noEncrypt) =>
+        table is Table or SingleFileTable
+            ? table.SelectIncludingRowId(where, orderBy, asc, noEncrypt)
+            : table.Select(where, orderBy, asc, noEncrypt);
 
     /// <summary>
     /// Takes out of each projected row the hidden columns the select list does not name: they were read for WHERE or
