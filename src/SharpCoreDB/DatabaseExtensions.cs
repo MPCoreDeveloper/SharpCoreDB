@@ -1055,7 +1055,32 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         => ExecuteQuery(sql, parameters);
 
     public bool IsBatchUpdateActive => _isBatchUpdateActive;
-    
+
+    /// <summary>
+    /// Starts a storage-level transaction for the server's per-session transaction gate. The single-file layout
+    /// implements its transaction through the batch-update path so table caches, DDL and the file undo log commit or
+    /// roll back together.
+    /// </summary>
+    public void BeginStorageTransactionOnly() => BeginBatchUpdate();
+
+    /// <summary>Commits the storage-level transaction started by <see cref="BeginStorageTransactionOnly"/>.</summary>
+    public void CommitStorageTransaction()
+    {
+        if (IsBatchUpdateActive)
+        {
+            EndBatchUpdate();
+        }
+    }
+
+    /// <summary>Rolls back the storage-level transaction; idempotent when no transaction is active.</summary>
+    public void RollbackStorageTransaction()
+    {
+        if (IsBatchUpdateActive)
+        {
+            CancelBatchUpdate();
+        }
+    }
+
     public (long Hits, long Misses, double HitRate, int Count) GetQueryCacheStatistics() 
         => _queryCache.GetStatistics();
 
@@ -1152,7 +1177,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                         }
                     }
 
-                    RollbackStorageTransaction();
+                    RollbackStorageProviderTransaction();
                     PersistRollbackAfterFailedCommit();
                 }
                 finally
@@ -1193,7 +1218,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// writes (and flushes) the restored state right after this call and only then drops the log (issue #970): a kill
     /// in that window must still be undoable from the log's pre-images.
     /// </summary>
-    private void RollbackStorageTransaction()
+    private void RollbackStorageProviderTransaction()
     {
         if (_storageProvider is SharpCoreDB.Storage.SingleFileStorageProvider singleFileProvider)
         {
@@ -1236,7 +1261,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                     }
                 }
 
-                RollbackStorageTransaction();
+                RollbackStorageProviderTransaction();
 
                 // The rollback above restored each table's in-memory cache; make the file match it, because a
                 // row inserted inside the transaction may already have reached the data block (issue #546).

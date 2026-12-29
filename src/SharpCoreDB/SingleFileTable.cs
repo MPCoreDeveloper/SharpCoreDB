@@ -4533,6 +4533,9 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             // spellings by luck. The text is the UTC instant it denotes (SqlLiteralFormatter.TryParseUtc).
             JsonValueKind.String when columnType == DataType.DateTime &&
                                        Services.SqlLiteralFormatter.TryParseUtc(element.GetString() ?? string.Empty, out var instant) => instant,
+            // byte[] values are serialized by System.Text.Json as base64 strings; restoring them as byte[] keeps a
+            // BLOB column's type after the row cache is reloaded (for example after a transaction commits).
+            JsonValueKind.String when columnType == DataType.Blob && TryDecodeBlob(element.GetString(), out var bytes) => bytes,
             JsonValueKind.String => element.GetString() ?? string.Empty,
             JsonValueKind.True => true,
             JsonValueKind.False => false,
@@ -4551,6 +4554,26 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
         Ulid.TryParse(text ?? string.Empty, out var parsed) && parsed is not null
             ? parsed
             : new Ulid(text ?? string.Empty);
+
+    private static bool TryDecodeBlob(string? text, out byte[] bytes)
+    {
+        if (text is null)
+        {
+            bytes = [];
+            return false;
+        }
+
+        try
+        {
+            bytes = Convert.FromBase64String(text);
+            return true;
+        }
+        catch (FormatException)
+        {
+            bytes = [];
+            return false;
+        }
+    }
 
     private static object ConvertJsonNumber(JsonElement element, DataType? columnType)
     {

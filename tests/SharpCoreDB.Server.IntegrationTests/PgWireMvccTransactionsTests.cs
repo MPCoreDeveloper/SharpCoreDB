@@ -4,6 +4,7 @@
 // </copyright>
 
 using Npgsql;
+using static SharpCoreDB.Server.IntegrationTests.BinaryProtocolTestClient;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
@@ -87,6 +88,49 @@ public sealed class PgWireMvccTransactionsTests : IAsyncLifetime
 
         Assert.Equal("one", await ScalarAsync(reader, $"SELECT v FROM {Table} WHERE id = 1"));
         Assert.Equal("two", await ScalarAsync(reader, $"SELECT v FROM {Table} WHERE id = 2"));
+    }
+
+    [Fact]
+    public async Task CreateTable_OverExtendedProtocol_OutsideTransaction_Succeeds()
+    {
+        await using var connection = await OpenAsync();
+
+        await ExecAsync(connection, "CREATE TABLE mvcc_ddl_extended (id INTEGER PRIMARY KEY, v TEXT)");
+        await ExecAsync(connection, "INSERT INTO mvcc_ddl_extended VALUES (1, 'ok')");
+
+        Assert.Equal("ok", await ScalarAsync(connection, "SELECT v FROM mvcc_ddl_extended WHERE id = 1"));
+    }
+
+    [Fact]
+    public async Task CreateTable_OverSimpleQueryProtocol_OutsideTransaction_Succeeds()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await StartAsync(stream, cancellationToken);
+            var messages = await QueryAsync(
+                stream,
+                "CREATE TABLE mvcc_ddl_simple (id INTEGER PRIMARY KEY, v TEXT)",
+                cancellationToken);
+            return messages.FirstOrDefault(static m => m.Type == (byte)'E').Payload;
+        });
+
+        Assert.Null(error);
+        await using var connection = await OpenAsync();
+        await ExecAsync(connection, "INSERT INTO mvcc_ddl_simple VALUES (1, 'ok')");
+        Assert.Equal("ok", await ScalarAsync(connection, "SELECT v FROM mvcc_ddl_simple WHERE id = 1"));
+    }
+
+    [Fact]
+    public async Task CreateTable_InsideExplicitTransaction_IsStillRefused()
+    {
+        await using var connection = await OpenAsync();
+        await ExecAsync(connection, "BEGIN");
+
+        var refused = await Assert.ThrowsAsync<PostgresException>(
+            () => ExecAsync(connection, "CREATE TABLE mvcc_ddl_in_tx (id INTEGER PRIMARY KEY)"));
+        Assert.Contains("DDL is exclusive", refused.MessageText, StringComparison.Ordinal);
+
+        await ExecAsync(connection, "ROLLBACK");
     }
 
     [Fact]

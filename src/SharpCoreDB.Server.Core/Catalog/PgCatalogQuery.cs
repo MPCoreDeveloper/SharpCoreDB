@@ -5,8 +5,14 @@
 
 namespace SharpCoreDB.Server.Core.Catalog;
 
+using SharpCoreDB.Server.Core;
 using System.Globalization;
 using System.Text;
+
+/// <summary>A table or view named in a FROM / JOIN source position.</summary>
+/// <param name="Schema">The schema qualifier, or <see langword="null"/> when the source is unqualified.</param>
+/// <param name="Name">The source's local name.</param>
+internal readonly record struct PgTableSource(string? Schema, string Name);
 
 /// <summary>
 /// Rewrites PostgreSQL catalog queries so the engine executes them over the catalog rows built by
@@ -58,7 +64,205 @@ internal static class PgCatalogQuery
     }
 
     private static bool ContainsSource(string sql, PgCatalogModel model) =>
-        model.Tables.Keys.Any(source => sql.Contains(source, StringComparison.OrdinalIgnoreCase));
+        GetTableSources(sql).Any(source => ResolveModelSource(source, model) is not null);
+
+    internal static string? ResolveModelSource(PgTableSource source, PgCatalogModel model)
+    {
+        if (source.Schema is not null)
+        {
+            if (source.Schema.Equals("pg_catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                return model.Tables.ContainsKey(source.Name) ? source.Name : null;
+            }
+
+            if (source.Schema.Equals("information_schema", StringComparison.OrdinalIgnoreCase))
+            {
+                var key = PgCatalogModel.InformationSchemaPrefix + source.Name;
+                return model.Tables.ContainsKey(key) ? key : null;
+            }
+
+            return null;
+        }
+
+        return model.Tables.ContainsKey(source.Name) ? source.Name : null;
+    }
+
+    /// <summary>
+    /// Lists the table or view names in FROM / JOIN source positions, ignoring comments and string literals as
+    /// PostgreSQL's lexer does (through <see cref="PgWireSql"/>). Commas inside a FROM clause and subqueries are
+    /// included; the same name in a WHERE clause, comment or literal is not a source.
+    /// </summary>
+    internal static List<PgTableSource> GetTableSources(string sql)
+    {
+        var tokens = PgWireSql.Significant(sql);
+        var sources = new List<PgTableSource>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Kind != PgTokenKind.Word)
+            {
+                continue;
+            }
+
+            if (token.Is(sql, "FROM"))
+            {
+                ReadFromClause(sql, tokens, i + 1, sources);
+                continue;
+            }
+
+            if (!token.Is(sql, "JOIN"))
+            {
+                continue;
+            }
+
+            var next = i + 1;
+            SkipSourceModifiers(sql, tokens, ref next);
+            if (TryReadTableSource(sql, tokens, ref next, out var joined))
+            {
+                sources.Add(joined);
+            }
+        }
+
+        return sources.Distinct().ToList();
+    }
+
+    private static void ReadFromClause(string sql, List<PgToken> tokens, int start, List<PgTableSource> sources)
+    {
+        var depth = 0;
+        var expectingSource = true;
+        for (var i = start; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Kind == PgTokenKind.Symbol)
+            {
+                switch (sql[token.Start])
+                {
+                    case '(':
+                        if (depth == 0)
+                        {
+                            expectingSource = false;
+                        }
+
+                        depth++;
+                        continue;
+                    case ')' when depth == 0:
+                        return;
+                    case ')':
+                        depth--;
+                        continue;
+                    case ',' when depth == 0:
+                        expectingSource = true;
+                        continue;
+                    case ';' when depth == 0:
+                        return;
+                    default:
+                        continue;
+                }
+            }
+
+            if (depth > 0)
+            {
+                continue;
+            }
+
+            if (token.Is(sql, "JOIN"))
+            {
+                expectingSource = true;
+                continue;
+            }
+
+            if (IsFromClauseBoundary(sql, token))
+            {
+                return;
+            }
+
+            if (!expectingSource)
+            {
+                continue;
+            }
+
+            if (token.Kind == PgTokenKind.Word && (token.Is(sql, "ONLY") || token.Is(sql, "LATERAL")))
+            {
+                continue;
+            }
+
+            if (TryReadTableSource(sql, tokens, ref i, out var source))
+            {
+                sources.Add(source);
+            }
+
+            expectingSource = false;
+        }
+    }
+
+    private static void SkipSourceModifiers(string sql, List<PgToken> tokens, ref int index)
+    {
+        while (index < tokens.Count && tokens[index].Kind == PgTokenKind.Word &&
+               (tokens[index].Is(sql, "ONLY") || tokens[index].Is(sql, "LATERAL")))
+        {
+            index++;
+        }
+    }
+
+    private static bool TryReadTableSource(string sql, List<PgToken> tokens, ref int index, out PgTableSource source)
+    {
+        source = default;
+        if (index >= tokens.Count)
+        {
+            return false;
+        }
+
+        var token = tokens[index];
+        if (token.Kind is not (PgTokenKind.Word or PgTokenKind.QuotedName))
+        {
+            return false;
+        }
+
+        var first = Identifier(sql, token);
+        if (token.Kind == PgTokenKind.Word && IsSourceKeyword(first))
+        {
+            return false;
+        }
+
+        if (index + 2 < tokens.Count &&
+            tokens[index + 1].Kind == PgTokenKind.Symbol && sql[tokens[index + 1].Start] == '.' &&
+            tokens[index + 2].Kind is PgTokenKind.Word or PgTokenKind.QuotedName)
+        {
+            source = new PgTableSource(first, Identifier(sql, tokens[index + 2]));
+            index += 2;
+            return true;
+        }
+
+        source = new PgTableSource(null, first);
+        return true;
+    }
+
+    private static string Identifier(string sql, PgToken token)
+    {
+        var text = token.Text(sql);
+        if (token.Kind != PgTokenKind.QuotedName || text.Length < 2)
+        {
+            return text;
+        }
+
+        return text[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+    }
+
+    private static bool IsFromClauseBoundary(string sql, PgToken token) =>
+        token.Is(sql, "WHERE") || token.Is(sql, "GROUP") || token.Is(sql, "HAVING") ||
+        token.Is(sql, "ORDER") || token.Is(sql, "LIMIT") || token.Is(sql, "OFFSET") ||
+        token.Is(sql, "FETCH") || token.Is(sql, "FOR") || token.Is(sql, "UNION") ||
+        token.Is(sql, "INTERSECT") || token.Is(sql, "EXCEPT") || token.Is(sql, "WINDOW") ||
+        token.Is(sql, "RETURNING");
+
+    private static bool IsSourceKeyword(string word) =>
+        word.Equals("SELECT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("ON", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("USING", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("FROM", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("VALUES", StringComparison.OrdinalIgnoreCase);
 
     private static string RewriteSources(string sql, PgCatalogModel model)
     {
