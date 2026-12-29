@@ -31,6 +31,29 @@ internal sealed class SqlWhereEvaluator(
 {
     private const int WherePartsCacheCapacity = 4096;
 
+    private static readonly string[] SchemaLessColumns = [];
+    private static readonly CollationType[] SchemaLessCollations = [];
+    private static readonly string?[] SchemaLessLocales = [];
+
+    /// <summary>
+    /// The shared evaluator over a row that carries no schema (a joined row, a subquery row): column collations are
+    /// binary and the compiled condition compiler carries the semantics. Used by the join/subquery adapters that used
+    /// to keep their own predicate readers (epic #989, step 1 follow-up).
+    /// </summary>
+    private static readonly SqlWhereEvaluator SchemaLess = new(
+        () => SchemaLessColumns,
+        () => SchemaLessCollations,
+        () => SchemaLessLocales);
+
+    /// <summary>
+    /// Evaluates <paramref name="where"/> against a schema-less row with the engine's shared WHERE semantics.
+    /// </summary>
+    /// <param name="row">The row (bare or alias-qualified columns).</param>
+    /// <param name="where">The SQL predicate, or <c>null</c>/empty to match every row.</param>
+    /// <returns><c>true</c> when the row satisfies the predicate.</returns>
+    internal static bool MatchesRow(Dictionary<string, object> row, string? where) =>
+        SchemaLess.Matches(row, where);
+
     /// <summary>
     /// Memoizes the row-independent WHERE pre-parse — the outer-parenthesis strip and the top-level whitespace
     /// tokenization — keyed by the exact WHERE text. The evaluator runs per row on the directory scan and StructRow
@@ -186,7 +209,13 @@ internal sealed class SqlWhereEvaluator(
         {
             // The shared evaluator looks the column up as written, so it is handed the bare name: linq2db's
             // `[n].[body] LIKE 'two%' ESCAPE '~'` (and `n.body LIKE ...`) matched no row in directory storage.
-            return SqlParser.EvaluateJoinWhere(row, string.Join(' ', parts.Skip(1).Prepend(columnName)));
+            var inlineLike = string.Join(' ', parts.Skip(1).Prepend(columnName));
+            if (SqlScalarExpression.TryEvaluateAnyCondition(row, inlineLike, out var likeMatch))
+            {
+                return likeMatch;
+            }
+
+            throw new InvalidOperationException($"WHERE predicate is not supported: {where}");
         }
 
         // col [NOT] GLOB pattern: answered by the shared evaluator. It reached the comparison below, which has no GLOB,

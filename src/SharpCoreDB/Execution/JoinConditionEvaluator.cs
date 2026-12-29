@@ -57,10 +57,48 @@ public static class JoinConditionEvaluator
 
         // Parse ON clause with collation metadata
         var conditions = ParseOnClause(onClause, leftAlias, rightAlias, leftTable, rightTable, warningCallback);
+        if (conditions.Count == 0)
+        {
+            return static (_, _) => true;
+        }
 
-        // Return evaluator function  
-        return (leftRow, rightRow) => EvaluateConditions(conditions, leftRow, rightRow);
+        var plans = new EvaluationPlan[conditions.Count];
+        for (int i = 0; i < conditions.Count; i++)
+        {
+            plans[i] = BuildPlan(conditions[i], i);
+        }
+
+        // Return evaluator function
+        return (leftRow, rightRow) => EvaluateConditions(plans, leftRow, rightRow);
     }
+
+    private static EvaluationPlan BuildPlan(JoinCondition condition, int index)
+    {
+        string predicate = condition.Collation switch
+        {
+            CollationType.Binary => $"{LeftKey(index)} {OperatorText(condition.Operator)} {RightKey(index)}",
+            CollationType.NoCase => $"{LeftKey(index)} COLLATE NOCASE {OperatorText(condition.Operator)} {RightKey(index)} COLLATE NOCASE",
+            CollationType.RTrim => $"{LeftKey(index)} COLLATE RTRIM {OperatorText(condition.Operator)} {RightKey(index)} COLLATE RTRIM",
+            _ => string.Empty
+        };
+
+        return new EvaluationPlan(condition, predicate, index);
+    }
+
+    private static string LeftKey(int index) => $"l{index}";
+
+    private static string RightKey(int index) => $"r{index}";
+
+    private static string OperatorText(JoinOperator op) => op switch
+    {
+        JoinOperator.Equals => "=",
+        JoinOperator.NotEquals => "<>",
+        JoinOperator.LessThan => "<",
+        JoinOperator.LessThanOrEqual => "<=",
+        JoinOperator.GreaterThan => ">",
+        JoinOperator.GreaterThanOrEqual => ">=",
+        _ => "="
+    };
 
     /// <summary>
     /// Parses ON clause into list of join conditions.
@@ -201,56 +239,64 @@ public static class JoinConditionEvaluator
     }
 
     /// <summary>
-    /// Evaluates all conditions against two rows.
-    /// Short-circuits on first false condition.
+    /// Evaluates all conditions against two rows. The comparison is evaluated by the engine's shared WHERE
+    /// evaluator (epic #989, step 1 follow-up); only the column lookup and the collations the condition compiler
+    /// does not name (locale and culture-aware case-insensitive) keep a direct comparison.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static bool EvaluateConditions(
-        List<JoinCondition> conditions,
+        EvaluationPlan[] plans,
         Dictionary<string, object> leftRow,
         Dictionary<string, object> rightRow)
     {
-        foreach (var condition in conditions)
+        Dictionary<string, object>? sharedRow = null;
+        foreach (var plan in plans)
         {
-            if (!EvaluateSingleCondition(condition, leftRow, rightRow))
+            if (plan.Predicate.Length > 0)
             {
-                return false; // Short-circuit on first false
+                sharedRow ??= new Dictionary<string, object>(plans.Length * 2, StringComparer.OrdinalIgnoreCase);
+                sharedRow[LeftKey(plan.Index)] = GetColumnValue(plan.Condition.LeftColumn, leftRow, rightRow);
+                sharedRow[RightKey(plan.Index)] = GetColumnValue(plan.Condition.RightColumn, leftRow, rightRow);
+            }
+        }
+
+        foreach (var plan in plans)
+        {
+            if (plan.Predicate.Length > 0)
+            {
+                if (!SqlWhereEvaluator.MatchesRow(sharedRow!, plan.Predicate))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            var leftValue = GetColumnValue(plan.Condition.LeftColumn, leftRow, rightRow);
+            var rightValue = GetColumnValue(plan.Condition.RightColumn, leftRow, rightRow);
+            if (leftValue is null or DBNull || rightValue is null or DBNull)
+            {
+                return false;
+            }
+
+            var comparison = CollationComparator.Compare(leftValue.ToString(), rightValue.ToString(), plan.Condition.Collation);
+            bool matched = plan.Condition.Operator switch
+            {
+                JoinOperator.Equals => comparison == 0,
+                JoinOperator.NotEquals => comparison != 0,
+                JoinOperator.LessThan => comparison < 0,
+                JoinOperator.LessThanOrEqual => comparison <= 0,
+                JoinOperator.GreaterThan => comparison > 0,
+                JoinOperator.GreaterThanOrEqual => comparison >= 0,
+                _ => false
+            };
+            if (!matched)
+            {
+                return false;
             }
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// Evaluates a single condition against two rows.
-    /// ✅ Phase 7: Use collation-aware comparison for string values.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool EvaluateSingleCondition(
-        JoinCondition condition,
-        Dictionary<string, object> leftRow,
-        Dictionary<string, object> rightRow)
-    {
-        // Get values from appropriate rows
-        var leftValue = GetColumnValue(condition.LeftColumn, leftRow, rightRow);
-        var rightValue = GetColumnValue(condition.RightColumn, leftRow, rightRow);
-
-        // Handle nulls
-        return (leftValue, rightValue) switch
-        {
-            (null, null) => true,
-            (null, _) or (_, null) => false,
-            var (l, r) => condition.Operator switch
-            {
-                JoinOperator.Equals => CompareValues(l, r, condition.Collation) == 0,
-                JoinOperator.NotEquals => CompareValues(l, r, condition.Collation) != 0,
-                JoinOperator.LessThan => CompareValues(l, r, condition.Collation) < 0,
-                JoinOperator.LessThanOrEqual => CompareValues(l, r, condition.Collation) <= 0,
-                JoinOperator.GreaterThan => CompareValues(l, r, condition.Collation) > 0,
-                JoinOperator.GreaterThanOrEqual => CompareValues(l, r, condition.Collation) >= 0,
-                _ => false
-            }
-        };
     }
 
     /// <summary>
@@ -295,33 +341,6 @@ public static class JoinConditionEvaluator
         return null;
     }
 
-    /// <summary>
-    /// Compares two values for join condition evaluation.
-    /// ✅ Phase 7: Use collation-aware comparison for strings.
-    /// Returns -1 (less), 0 (equal), or 1 (greater).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static int CompareValues(object left, object right, CollationType collation)
-    {
-        // ✅ Phase 7: String comparison with collation
-        if (left is string leftStr && right is string rightStr)
-        {
-            return CollationComparator.Compare(leftStr, rightStr, collation);
-        }
-
-        // Handle same type comparisons (non-string)
-        if (left.GetType() == right.GetType() && left is IComparable comparable)
-        {
-            return comparable.CompareTo(right);
-        }
-
-        // Fallback: try string comparison with collation
-        return CollationComparator.Compare(
-            left.ToString(), 
-            right.ToString(), 
-            collation);
-    }
-
     #region Types
 
     private sealed class JoinCondition
@@ -330,6 +349,13 @@ public static class JoinConditionEvaluator
         public required (string? table, string column, bool isLeft) RightColumn { get; init; }
         public required JoinOperator Operator { get; init; }
         public CollationType Collation { get; init; } = CollationType.Binary; // ✅ NEW: Collation metadata
+    }
+
+    private sealed class EvaluationPlan(JoinCondition condition, string predicate, int index)
+    {
+        public JoinCondition Condition { get; } = condition;
+        public string Predicate { get; } = predicate;
+        public int Index { get; } = index;
     }
 
     private enum JoinOperator

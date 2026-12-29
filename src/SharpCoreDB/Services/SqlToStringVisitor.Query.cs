@@ -151,6 +151,12 @@ public sealed partial class SqlToStringVisitor
     /// <inheritdoc/>
     protected override string VisitBinaryExpressionCore(BinaryExpressionNode node)
     {
+        if (node.Operator.Equals("NOT", StringComparison.OrdinalIgnoreCase))
+        {
+            var operand = (node.Left ?? node.Right)?.Accept(this) ?? "NULL";
+            return $"(NOT {operand})";
+        }
+
         var left = node.Left?.Accept(this) ?? "NULL"; // ✅ C# 15: Null-coalescing
         var right = node.Right?.Accept(this) ?? "NULL";
         return $"({left} {node.Operator} {right})";

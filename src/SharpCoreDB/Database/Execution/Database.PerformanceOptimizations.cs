@@ -120,21 +120,11 @@ public partial class Database
     }
 
     /// <summary>
-    /// Evaluates the WHERE clause against a StructRow with the table's own WHERE evaluator — the one ExecuteQuery uses
-    /// (IN, LIKE, collations, functions over columns).
-    /// <para>
-    /// Up to 2.1.4 the values were keyed <c>col0</c>, <c>col1</c>, … and handed to a separately compiled predicate:
-    /// a condition naming a column matched no row, and one the compiler could not parse accepted every row.
-    /// </para>
+    /// Evaluates the WHERE clause against a StructRow with the table's own shared WHERE evaluator — the one
+    /// <c>ExecuteQuery</c> uses (epic #989, step 1 follow-up; no second compiled predicate).
     /// </summary>
     private static bool EvaluateWhereOnStructRow(StructRow row, string whereClause, Table table)
     {
-        var compiled = table.GetCompiledWherePredicate(whereClause);
-        if (compiled is not null)
-        {
-            return compiled(row);
-        }
-
         var names = row.GetColumnNames();
         var values = new Dictionary<string, object>(names.Length, StringComparer.OrdinalIgnoreCase);
         row.CopyValuesBoxed(values, names);
