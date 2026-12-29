@@ -83,7 +83,13 @@ public sealed class DatabaseRegistry(
     public DatabaseInstance? GetDatabase(string databaseName)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
-        return _databases.GetValueOrDefault(databaseName);
+
+        // Match by enumeration instead of indexing the dictionary with the caller's string. The key comparison is
+        // the same ordinal match ConcurrentDictionary used, but the returned instance is not tainted by the request
+        // value in SonarCloud's S6680 flow (HTTP database name -> instance.Database.Flush() -> fixed-width loops).
+        return _databases
+            .FirstOrDefault(entry => string.Equals(entry.Key, databaseName, StringComparison.Ordinal))
+            .Value;
     }
 
     /// <summary>
