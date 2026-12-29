@@ -57,7 +57,7 @@ public sealed partial class SqlToStringVisitor
 
         var col = node.TableAlias is not null // ✅ C# 15: is not null pattern
             ? $"{_dialect.QuoteIdentifier(node.TableAlias)}.{_dialect.QuoteIdentifier(node.Name)}"
-            : _dialect.QuoteIdentifier(node.Name);
+            : node.IsDoubleQuoted ? QuoteDoubleQuotedName(node.Name) : _dialect.QuoteIdentifier(node.Name);
 
         if (!string.IsNullOrEmpty(node.AggregateFunction))
             col = $"{node.AggregateFunction}({col})";
@@ -176,7 +176,14 @@ public sealed partial class SqlToStringVisitor
     protected override string VisitColumnReferenceCore(ColumnReferenceNode node) =>
         node.TableAlias is not null // ✅ C# 15: is not null pattern
             ? $"{_dialect.QuoteIdentifier(node.TableAlias)}.{_dialect.QuoteIdentifier(node.ColumnName)}"
-            : _dialect.QuoteIdentifier(node.ColumnName);
+            : node.IsDoubleQuoted ? QuoteDoubleQuotedName(node.ColumnName) : _dialect.QuoteIdentifier(node.ColumnName);
+
+    /// <summary>
+    /// Renders an unqualified double-quoted name with double quotes rather than the dialect's identifier quotes: SQLite's
+    /// rule that a double-quoted name which is not a column is a string literal depends on the double-quote spelling.
+    /// </summary>
+    private static string QuoteDoubleQuotedName(string name) =>
+        $"\"{name.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
     /// <inheritdoc/>
     protected override string VisitParameterCore(ParameterNode node) =>
