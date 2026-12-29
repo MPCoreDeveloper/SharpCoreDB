@@ -273,6 +273,54 @@ public interface ITable
     bool RemoveIndexDefinition(string indexName) => false;
 
     /// <summary>
+    /// Checks that a <c>UNIQUE</c> index can be created over the rows the table holds now, without registering
+    /// anything. The default scans <see cref="Select(string?, string?, bool, bool)"/> and applies the shared
+    /// <see cref="Services.UniqueKeyRules.VerifyRowsUnique"/> check so any <see cref="ITable"/> implementation gets
+    /// the same SQLite-compatible validation; both concrete layouts override it with their storage-aware path.
+    /// </summary>
+    /// <param name="columns">The index's columns, in declaration order.</param>
+    /// <param name="filter">The filtered index predicate, or <see langword="null"/> for an index over every row.</param>
+    void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter = null)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        var keyColumns = new List<string>(columns.Count);
+        foreach (var column in columns)
+        {
+            var declared = Columns.Find(candidate => candidate.Equals(column, StringComparison.OrdinalIgnoreCase));
+            if (declared is null)
+            {
+                throw new InvalidOperationException($"no such column: {column}");
+            }
+
+            keyColumns.Add(declared);
+        }
+
+        var collations = new CollationType[keyColumns.Count];
+        for (int i = 0; i < keyColumns.Count; i++)
+        {
+            int ordinal = Columns.IndexOf(keyColumns[i]);
+            collations[i] = ordinal >= 0 && ordinal < ColumnCollations.Count
+                ? ColumnCollations[ordinal]
+                : CollationType.Binary;
+        }
+
+        Services.UniqueKeyRules.VerifyRowsUnique(
+            Select(null, null, true, false),
+            keyColumns,
+            collations,
+            filter is null ? null : row => MatchesPredicate(row, filter),
+            (duplicateColumns, _) => throw new InvalidOperationException(
+                $"UNIQUE constraint failed: {string.Join(", ", duplicateColumns.Select(column => $"{Name}.{column}"))}"));
+    }
+
+    /// <summary>
+    /// Tells the table that its <c>UNIQUE</c> constraint definitions changed (added or dropped), so a layout with
+    /// derived uniqueness state can refresh or drop it. The default is a no-op; both concrete layouts override it.
+    /// </summary>
+    /// <param name="dropped"><see langword="true"/> when a constraint was dropped, <see langword="false"/> when added.</param>
+    void RefreshUniqueConstraintIndexes(bool dropped) { }
+
+    /// <summary>
     /// Initializes (or re-initializes) the underlying storage engine for this table.
     /// For directory-mode tables this opens or creates the columnar/page-based file.
     /// For single-file tables this is a no-op (storage is managed by the provider).

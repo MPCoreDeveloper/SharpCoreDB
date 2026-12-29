@@ -476,59 +476,41 @@ internal static class TableKeyAlterations
     private static void EnsureUniqueRows(ITable table, string tableName, List<string> columns, string constraintName, bool requireNotNull)
     {
         var ordinals = columns.ConvertAll(column => table.Columns.IndexOf(column));
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in table.Select(null, null, true, false))
-        {
-            var values = columns.ConvertAll(column => row.TryGetValue(column, out var value) ? value : null);
-            int nullAt = values.FindIndex(static value => value is null or DBNull);
-            if (nullAt >= 0)
-            {
-                if (requireNotNull)
-                {
-                    throw new InvalidOperationException($"column \"{columns[nullAt]}\" of relation \"{tableName}\" contains null values");
-                }
-
-                continue;
-            }
-
-            if (!seen.Add(CanonicalKey(table, ordinals, values)))
-            {
-                throw new InvalidOperationException(
-                    $"could not create unique index \"{constraintName}\": Key ({string.Join(", ", columns)})=" +
-                    $"({string.Join(", ", values.ConvertAll(static value => Convert.ToString(value, CultureInfo.InvariantCulture)))}) is duplicated.");
-            }
-        }
-    }
-
-    /// <summary>A key's comparable form under each column's collation, length-prefixed so the parts stay distinct.</summary>
-    private static string CanonicalKey(ITable table, List<int> ordinals, List<object?> values)
-    {
-        var collations = new CollationType[values.Count];
-        for (int i = 0; i < values.Count; i++)
+        var collations = new CollationType[columns.Count];
+        for (int i = 0; i < columns.Count; i++)
         {
             collations[i] = ordinals[i] >= 0 && ordinals[i] < table.ColumnCollations.Count
                 ? table.ColumnCollations[ordinals[i]]
                 : CollationType.Binary;
         }
 
-        return UniqueKeyRules.CompositeKey(values, collations) ?? string.Empty;
+        var rows = table.Select(null, null, true, false);
+        if (requireNotNull)
+        {
+            foreach (var row in rows)
+            {
+                for (int i = 0; i < columns.Count; i++)
+                {
+                    if (!row.TryGetValue(columns[i], out var value) || value is null or DBNull)
+                    {
+                        throw new InvalidOperationException($"column \"{columns[i]}\" of relation \"{tableName}\" contains null values");
+                    }
+                }
+            }
+        }
+
+        UniqueKeyRules.VerifyRowsUnique(
+            rows,
+            columns,
+            collations,
+            covers: null,
+            (duplicateColumns, values) => throw new InvalidOperationException(
+                $"could not create unique index \"{constraintName}\": Key ({string.Join(", ", duplicateColumns)})=" +
+                $"({string.Join(", ", values.Select(static value => Convert.ToString(value, CultureInfo.InvariantCulture)))}) is duplicated."));
     }
 
-    private static void AfterUniqueChange(ITable table, bool dropped)
-    {
-        switch (table)
-        {
-            case Table directory when dropped:
-                directory.ResetUniqueConstraintIndexes();
-                break;
-            case Table directory:
-                directory.EnsureUniqueConstraintIndexes();
-                break;
-            case SingleFileTable singleFile:
-                singleFile.InvalidateUniqueKeySets();
-                break;
-        }
-    }
+    private static void AfterUniqueChange(ITable table, bool dropped) =>
+        table.RefreshUniqueConstraintIndexes(dropped);
 
     /// <summary>Resolves key columns to the table's own spelling, refusing an unknown, hidden or repeated column.</summary>
     private static List<string> ResolveColumns(ITable table, string tableName, List<string> names, DeclaredConstraintKind kind)

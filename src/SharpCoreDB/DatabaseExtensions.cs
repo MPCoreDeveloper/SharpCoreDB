@@ -3259,13 +3259,12 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        if (unique && table is SingleFileTable singleFileTable)
+        if (unique)
         {
-            // Single-file storage has no index objects, so the table itself enforces a unique column list. That is only
-            // honest if it holds for the rows already there — SQLite refuses the same way, and a constraint the data
-            // already violates is exactly the silent lie this storage used to tell. Issue #936: a filtered UNIQUE index
-            // only constrains the rows its predicate selects, so only those rows are compared.
-            singleFileTable.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
+            // Both layouts validate through the same ITable contract and shared UniqueKeyRules.VerifyRowsUnique check.
+            // Issue #936: a filtered UNIQUE index only constrains the rows its predicate selects, so only those rows are
+            // compared.
+            table.VerifyUniqueIndexCanBeCreated(columns, tail.Filter);
         }
 
         CreateIndexInclude.Validate(table, tableName, indexName, columns, tail.IncludedColumns);

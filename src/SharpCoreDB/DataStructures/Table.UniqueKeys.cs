@@ -190,112 +190,157 @@ public partial class Table
         }
     }
 
-    private void ValidateUniqueValues(int rowCount, Func<int, string, object?> valueAt)
+    /// <summary>
+    /// Builds the resolved key definitions from the table's unique indexes and constraints for the shared
+    /// <see cref="UniqueKeyRules"/> enforcement path.
+    /// </summary>
+    private List<UniqueKeyRules.UniqueKeySpec> BuildUniqueKeySpecs()
     {
+        var specs = new List<UniqueKeyRules.UniqueKeySpec>();
         foreach (var column in UniqueIndexedColumns())
         {
-            EnsureIndexLoaded(column);
-            this.hashIndexes.TryGetValue(column, out var hashIndex);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (int r = 0; r < rowCount; r++)
-            {
-                var value = valueAt(r, column);
-                if (value is null or DBNull)
-                {
-                    continue; // NULLs never conflict, as in SQLite
-                }
-
-                if (!seen.Add(UniqueKey(column, value)) || (hashIndex is not null && HashIndexHoldsLiveRow(hashIndex, value)))
-                {
-                    throw DuplicateUniqueValue(column, value);
-                }
-            }
+            specs.Add(CreateUniqueKeySpec([column], filter: null));
         }
 
         foreach (var constraint in CompositeUniqueConstraints())
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            for (int r = 0; r < rowCount; r++)
+            specs.Add(CreateUniqueKeySpec(constraint, filter: null));
+        }
+
+        foreach (var definition in this.filteredUniqueDefinitions)
+        {
+            if (this.ResolveCompositeConstraint(definition.Columns) is { } columns)
             {
-                values.Clear();
-                foreach (var column in constraint)
-                {
-                    values[column] = valueAt(r, column)!;
-                }
-
-                var key = CompositeKey(constraint, values);
-                if (key is null)
-                {
-                    continue; // a NULL in any column never conflicts, as in SQLite
-                }
-
-                if (!seen.Add(key) || FindCompositeKeyHolders(constraint, values).Count > 0)
-                {
-                    throw DuplicateCompositeValue(constraint, values);
-                }
+                specs.Add(CreateUniqueKeySpec(columns, definition.Filter));
             }
         }
 
-        this.ValidateFilteredUniqueValues(rowCount, valueAt);
+        return specs;
     }
 
-    /// <summary>
-    /// Validates the filtered <c>UNIQUE</c> index definitions (issue #936): a row the predicate excludes is not in the
-    /// index at all — it conflicts with nothing and nothing conflicts with it — while a row the predicate includes must
-    /// hold a key no other matching row holds. The predicate is evaluated with the engine's own WHERE semantics (the
-    /// evaluator <c>SELECT</c> uses, memoized per unique predicate text), and the candidate rows come from the
-    /// non-unique hash index the definition registered, so the check is an index lookup, not a scan.
-    /// </summary>
-    /// <param name="rowCount">The number of rows the statement writes.</param>
-    /// <param name="valueAt">The value of a column in row <c>r</c>.</param>
-    private void ValidateFilteredUniqueValues(int rowCount, Func<int, string, object?> valueAt)
+    private UniqueKeyRules.UniqueKeySpec CreateUniqueKeySpec(IReadOnlyList<string> columns, string? filter)
     {
-        if (this.filteredUniqueDefinitions.Count == 0)
+        var collations = new CollationType[columns.Count];
+        for (int i = 0; i < columns.Count; i++)
+        {
+            int ordinal = this.Columns.IndexOf(columns[i]);
+            collations[i] = ordinal >= 0 && ordinal < this.ColumnCollations.Count
+                ? this.ColumnCollations[ordinal]
+                : CollationType.Binary;
+        }
+
+        return new UniqueKeyRules.UniqueKeySpec(columns, collations, filter);
+    }
+
+    private bool UniqueKeyExists(UniqueKeyRules.UniqueKeySpec spec, string _, Dictionary<string, object> row)
+    {
+        var columns = spec.Columns;
+        var values = new Dictionary<string, object>(columns.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var column in columns)
+        {
+            values[column] = row.TryGetValue(column, out var value) ? value! : null!;
+        }
+
+        if (spec.Filter is not null)
+        {
+            return this.HasMatchingHolder([.. columns], values, spec.Filter);
+        }
+
+        if (columns.Count == 1)
+        {
+            var column = columns[0];
+            this.EnsureIndexLoaded(column);
+            if (this.hashIndexes.TryGetValue(column, out var hashIndex))
+            {
+                var value = values[column];
+                return value is not null and not DBNull && HashIndexHoldsLiveRow(hashIndex, value);
+            }
+        }
+
+        return this.FindCompositeKeyHolders([.. columns], values).Count > 0;
+    }
+
+    private void ThrowUniqueViolation(UniqueKeyRules.UniqueKeySpec spec, Dictionary<string, object> row)
+    {
+        if (spec.Filter is not null || spec.Columns.Count > 1)
+        {
+            var columns = new List<string>(spec.Columns);
+            throw DuplicateCompositeValue(columns, KeyValues(columns, row));
+        }
+
+        var column = spec.Columns[0];
+        var value = row.TryGetValue(column, out var current) ? current : null;
+        throw DuplicateUniqueValue(column, value!);
+    }
+
+    private List<UniqueKeyRules.UniqueKeySpec> UniqueKeySpecs()
+    {
+        if (!HasUniqueIndex() && !HasCompositeUniqueConstraint() && this.filteredUniqueDefinitions.Count == 0)
+        {
+            return [];
+        }
+
+        return BuildUniqueKeySpecs();
+    }
+
+    private void ValidateUniqueValuesCoreForRow(Dictionary<string, object> row)
+    {
+        var specs = UniqueKeySpecs();
+        if (specs.Count == 0)
         {
             return;
         }
 
-        var row = new Dictionary<string, object>(this.Columns.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var definition in this.filteredUniqueDefinitions)
+        UniqueKeyRules.ValidateInsert(
+            specs,
+            row,
+            (filter, candidate) => this.WhereEvaluator.Matches(candidate, filter),
+            UniqueKeyExists,
+            ThrowUniqueViolation);
+    }
+
+    private void ValidateUniqueValuesCoreForRows(IReadOnlyList<Dictionary<string, object>> rows)
+    {
+        var specs = UniqueKeySpecs();
+        if (specs.Count == 0)
         {
-            if (this.ResolveCompositeConstraint(definition.Columns) is not { } columns)
-            {
-                continue;
-            }
-
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var values = new Dictionary<string, object>(columns.Count, StringComparer.OrdinalIgnoreCase);
-            for (int r = 0; r < rowCount; r++)
-            {
-                row.Clear();
-                foreach (var column in this.Columns)
-                {
-                    row[column] = valueAt(r, column)!;
-                }
-
-                if (!this.WhereEvaluator.Matches(row, definition.Filter))
-                {
-                    continue; // not in the index: the predicate excludes this row
-                }
-
-                values.Clear();
-                foreach (var column in columns)
-                {
-                    values[column] = row[column];
-                }
-
-                if (this.CompositeKey(columns, values) is not { } key)
-                {
-                    continue; // a NULL in a key column never conflicts, as in SQLite
-                }
-
-                if (!seen.Add(key) || this.HasMatchingHolder(columns, values, definition.Filter))
-                {
-                    throw DuplicateCompositeValue(columns, values);
-                }
-            }
+            return;
         }
+
+        UniqueKeyRules.ValidateInsertBatch(
+            specs,
+            rows,
+            (filter, candidate) => this.WhereEvaluator.Matches(candidate, filter),
+            UniqueKeyExists,
+            ThrowUniqueViolation);
+    }
+
+    private void ValidateUniqueValuesCoreForRows(object[][] rows)
+    {
+        var specs = UniqueKeySpecs();
+        if (specs.Count == 0)
+        {
+            return;
+        }
+
+        var materialized = new List<Dictionary<string, object>>(rows.Length);
+        for (int r = 0; r < rows.Length; r++)
+        {
+            var row = new Dictionary<string, object>(this.Columns.Count, StringComparer.OrdinalIgnoreCase);
+            for (int c = 0; c < this.Columns.Count; c++)
+            {
+                row[this.Columns[c]] = c < rows[r].Length ? rows[r][c] : null!;
+            }
+
+            materialized.Add(row);
+        }
+
+        UniqueKeyRules.ValidateInsertBatch(
+            specs,
+            materialized,
+            (filter, candidate) => this.WhereEvaluator.Matches(candidate, filter),
+            UniqueKeyExists,
+            ThrowUniqueViolation);
     }
 
     /// <summary>
@@ -321,17 +366,13 @@ public partial class Table
     }
 
     private void ValidateUniqueValuesCore(Dictionary<string, object> row) =>
-        ValidateUniqueValues(1, (_, column) => row.TryGetValue(column, out var value) ? value : null);
+        ValidateUniqueValuesCoreForRow(row);
 
     private void ValidateUniqueValuesCore(IReadOnlyList<Dictionary<string, object>> rows) =>
-        ValidateUniqueValues(rows.Count, (r, column) => rows[r].TryGetValue(column, out var value) ? value : null);
+        ValidateUniqueValuesCoreForRows(rows);
 
     private void ValidateUniqueValuesCore(object[][] rows) =>
-        ValidateUniqueValues(rows.Length, (r, column) =>
-        {
-            int index = this.Columns.IndexOf(column);
-            return index >= 0 && index < rows[r].Length ? rows[r][index] : null;
-        });
+        ValidateUniqueValuesCoreForRows(rows);
 
     /// <summary>
     /// Validates a statement's (or a batch's) key changes before any row is written: a primary key or a uniquely indexed
@@ -349,104 +390,75 @@ public partial class Table
                 isPrimaryKey: true);
         }
 
-        foreach (var column in UniqueIndexedColumns())
-        {
-            EnsureIndexLoaded(column);
-            this.hashIndexes.TryGetValue(column, out var hashIndex);
-            ValidateKeyColumnChanges(
-                changes,
-                column,
-                value => UniqueKey(column, value),
-                (_, value) => hashIndex is not null && hashIndex.ContainsKey(value),
-                isPrimaryKey: false);
-        }
-
-        foreach (var constraint in CompositeUniqueConstraints())
-        {
-            ValidateCompositeKeyChanges(changes, constraint);
-        }
-
-        // Issue #936: a filtered UNIQUE index is judged the same way, with its predicate deciding which rows are in it.
-        foreach (var definition in this.filteredUniqueDefinitions)
-        {
-            this.ValidateFilteredKeyChanges(changes, definition);
-        }
-    }
-
-    /// <summary>
-    /// Validates a statement's changes against one filtered <c>UNIQUE</c> index definition (issue #936). The statement is
-    /// judged by its end state, as for a tuple constraint: a row whose final values satisfy the predicate must hold a key
-    /// no other matching row holds, and a row the predicate excludes — before or after the change — is not in the index
-    /// at all, so it neither claims a key nor blocks one.
-    /// </summary>
-    /// <param name="changes">Each change's matched rows and SET values, in execution order.</param>
-    /// <param name="definition">The filtered unique definition.</param>
-    private void ValidateFilteredKeyChanges(
-        IReadOnlyList<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)> changes,
-        FilteredUniqueDefinition definition)
-    {
-        if (this.ResolveCompositeConstraint(definition.Columns) is not { } columns)
+        var specs = BuildUniqueKeySpecs();
+        if (specs.Count == 0)
         {
             return;
         }
 
+        var transitions = BuildUniqueKeyTransitions(changes);
+        if (transitions.Count == 0)
+        {
+            return;
+        }
+
+        UniqueKeyRules.ValidateUpdate(
+            specs,
+            transitions,
+            (filter, candidate) => this.WhereEvaluator.Matches(candidate, filter),
+            UniqueKeyExists,
+            ThrowUniqueViolation);
+    }
+
+    private List<UniqueKeyRules.UniqueKeyTransition> BuildUniqueKeyTransitions(
+        IReadOnlyList<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)> changes)
+    {
+        var transitions = new List<UniqueKeyRules.UniqueKeyTransition>();
         var pkColumn = this.PrimaryKeyIndex >= 0 ? this.Columns[this.PrimaryKeyIndex] : null;
-        var finalRows = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
-        var originalRows = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
-        int anonymous = 0;
+        var originals = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+        var finals = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+        var changed = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var (rows, updates) in changes)
         {
             foreach (var row in rows)
             {
-                var identity = RowIdentity(row, pkColumn) ?? $"#{anonymous++}";
-                if (!finalRows.TryGetValue(identity, out var final))
+                var identity = RowIdentity(row, pkColumn);
+                if (identity is null)
                 {
-                    final = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
-                    finalRows[identity] = final;
-                    originalRows[identity] = row;
+                    var final = new Dictionary<string, object>(row);
+                    var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var update in updates)
+                    {
+                        final[update.Key] = update.Value;
+                        touched.Add(update.Key);
+                    }
+
+                    transitions.Add(new UniqueKeyRules.UniqueKeyTransition(row, final, touched));
+                    continue;
+                }
+
+                if (!finals.TryGetValue(identity, out var finalRow))
+                {
+                    finalRow = new Dictionary<string, object>(row, StringComparer.OrdinalIgnoreCase);
+                    originals[identity] = row;
+                    finals[identity] = finalRow;
+                    changed[identity] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 }
 
                 foreach (var update in updates)
                 {
-                    final[update.Key] = update.Value;
+                    finalRow[update.Key] = update.Value;
+                    changed[identity].Add(update.Key);
                 }
             }
         }
 
-        var claimed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (identity, final) in finalRows)
+        foreach (var (identity, finalRow) in finals)
         {
-            if (!this.WhereEvaluator.Matches(final, definition.Filter) || this.RowKey(columns, final) is not { } key)
-            {
-                continue; // outside the index after the change, or a NULL key, which never conflicts
-            }
-
-            if (!claimed.Add(key))
-            {
-                throw DuplicateCompositeValue(columns, this.KeyValues(columns, final));
-            }
-
-            var original = originalRows[identity];
-            if (this.WhereEvaluator.Matches(original, definition.Filter)
-                && string.Equals(key, this.RowKey(columns, original), StringComparison.Ordinal))
-            {
-                continue; // the row keeps its own key and stays in the index
-            }
-
-            foreach (var holder in this.FindCompositeKeyHolders(columns, this.KeyValues(columns, final)))
-            {
-                if (!this.WhereEvaluator.Matches(holder, definition.Filter))
-                {
-                    continue; // a row outside the index does not block the key
-                }
-
-                var holderIdentity = RowIdentity(holder, pkColumn);
-                if (holderIdentity is null || !finalRows.ContainsKey(holderIdentity))
-                {
-                    throw DuplicateCompositeValue(columns, this.KeyValues(columns, final));
-                }
-            }
+            transitions.Add(new UniqueKeyRules.UniqueKeyTransition(originals[identity], finalRow, changed[identity]));
         }
+
+        return transitions;
     }
 
     /// <summary>The key values of <paramref name="row"/> over <paramref name="columns"/>.</summary>
@@ -462,88 +474,6 @@ public partial class Table
         }
 
         return values;
-    }
-
-    /// <summary>The composite key of <paramref name="row"/> over <paramref name="columns"/>, or <c>null</c> when a key column is NULL.</summary>
-    /// <param name="columns">The key columns.</param>
-    /// <param name="row">The row.</param>
-    /// <returns>The tuple key, or <see langword="null"/>.</returns>
-    private string? RowKey(List<string> columns, Dictionary<string, object> row) =>
-        this.CompositeKey(columns, this.KeyValues(columns, row));
-
-    /// <summary>
-    /// Validates the changes to one multi-column UNIQUE constraint. The statement is judged by its end state: every
-    /// touched row's key after all its SET lists (a later change sees an earlier one) must be unique among the touched
-    /// rows, and a changed key may be held by no untouched row — a row the statement moves away from a key releases it.
-    /// </summary>
-    private void ValidateCompositeKeyChanges(
-        IReadOnlyList<(IReadOnlyList<Dictionary<string, object>> Rows, Dictionary<string, object> Updates)> changes,
-        List<string> constraint)
-    {
-        var pkColumn = this.PrimaryKeyIndex >= 0 ? this.Columns[this.PrimaryKeyIndex] : null;
-        var finalValues = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
-        var originalKeys = new Dictionary<string, string?>(StringComparer.Ordinal);
-        int anonymous = 0;
-        foreach (var (rows, updates) in changes)
-        {
-            if (!TouchesAnyColumn(updates, constraint))
-            {
-                continue;
-            }
-
-            foreach (var row in rows)
-            {
-                var identity = RowIdentity(row, pkColumn) ?? $"#{anonymous++}";
-                if (!finalValues.TryGetValue(identity, out var values))
-                {
-                    values = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var column in constraint)
-                    {
-                        values[column] = row.TryGetValue(column, out var current) ? current : null!;
-                    }
-
-                    finalValues[identity] = values;
-                    originalKeys[identity] = CompositeKey(constraint, values);
-                }
-
-                foreach (var column in constraint)
-                {
-                    if (TryGetUpdateValue(updates, column, out var newValue))
-                    {
-                        values[column] = newValue!;
-                    }
-                }
-            }
-        }
-
-        var claimed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (identity, values) in finalValues)
-        {
-            var key = CompositeKey(constraint, values);
-            if (key is null)
-            {
-                continue;
-            }
-
-            if (!claimed.Add(key))
-            {
-                throw DuplicateCompositeValue(constraint, values);
-            }
-
-            if (string.Equals(key, originalKeys[identity], StringComparison.Ordinal))
-            {
-                continue; // the row keeps its own key
-            }
-
-            foreach (var holder in FindCompositeKeyHolders(constraint, values))
-            {
-                var holderIdentity = RowIdentity(holder, pkColumn);
-                if (holderIdentity is null || !finalValues.ContainsKey(holderIdentity))
-                {
-                    throw DuplicateCompositeValue(constraint, values);
-                }
-            }
-        }
     }
 
     private static void ValidateKeyColumnChanges(
@@ -739,23 +669,6 @@ public partial class Table
         stored is not null and not DBNull && value is not null and not DBNull &&
         string.Equals(UniqueKey(column, stored), UniqueKey(column, value), StringComparison.Ordinal);
 
-    /// <summary>The composite key of <paramref name="values"/>, or <c>null</c> when any of its columns is NULL.</summary>
-    private string? CompositeKey(List<string> constraint, Dictionary<string, object> values)
-    {
-        var parts = new object?[constraint.Count];
-        var collations = new CollationType[constraint.Count];
-        for (int i = 0; i < constraint.Count; i++)
-        {
-            parts[i] = values.TryGetValue(constraint[i], out var value) ? value : null;
-            int ordinal = this.Columns.IndexOf(constraint[i]);
-            collations[i] = ordinal >= 0 && ordinal < this.ColumnCollations.Count
-                ? this.ColumnCollations[ordinal]
-                : CollationType.Binary;
-        }
-
-        return UniqueKeyRules.CompositeKey(parts, collations);
-    }
-
     /// <summary>
     /// Checks that a <c>UNIQUE</c> index can be created over the rows the table holds now, without registering
     /// anything — the directory-layout twin of <see cref="SingleFileTable.VerifyUniqueIndexCanBeCreated"/> (issue #978,
@@ -768,6 +681,21 @@ public partial class Table
     /// index only covers the rows the predicate selects, so only those rows can violate it.
     /// </param>
     /// <exception cref="InvalidOperationException">A column does not exist, or the rows already contain a duplicate.</exception>
+    void ITable.VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter) =>
+        VerifyUniqueIndexCanBeCreated(columns, filter);
+
+    void ITable.RefreshUniqueConstraintIndexes(bool dropped)
+    {
+        if (dropped)
+        {
+            ResetUniqueConstraintIndexes();
+        }
+        else
+        {
+            EnsureUniqueConstraintIndexes();
+        }
+    }
+
     internal void VerifyUniqueIndexCanBeCreated(IReadOnlyList<string> columns, string? filter = null)
     {
         ArgumentNullException.ThrowIfNull(columns);
@@ -800,19 +728,6 @@ public partial class Table
             filter is null ? null : row => this.WhereEvaluator.Matches(row, filter),
             (columns, _) => throw new InvalidOperationException(
                 $"UNIQUE constraint failed: {string.Join(", ", columns.Select(column => $"{Name}.{column}"))}"));
-    }
-
-    private static bool TouchesAnyColumn(Dictionary<string, object> updates, List<string> columns)
-    {
-        foreach (var column in columns)
-        {
-            if (TryGetUpdateValue(updates, column, out _))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static string? RowIdentity(Dictionary<string, object> row, string? pkColumn) =>
