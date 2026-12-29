@@ -205,22 +205,16 @@ public sealed class GrpcAuthorizationInterceptor(
                 $"Tenant authorization failed: {decision.Code}"));
         }
 
-        // Enforce database grants if the service is available. Grants restrict the principals that have
-        // them: SessionManager.CreateSessionAsync enforces grants only when the principal owns at least one
-        // active grant, so a role-governed user (the shipped config's admin/writer/reader have no grants at
-        // all) must not be denied here — otherwise every authenticated call would fail with
-        // "Database grant denied" the moment the interceptor started resolving methods correctly.
+        // Apply the canonical opt-in grant rule in one repository decision: role-governed principals without
+        // active grants pass; principals with active grants need a matching grant for this tenant/database.
         if (_databaseAuthorizationService is not null)
         {
             var username = _tokenService.GetUsernameFromToken(principal);
             var tenantId = principal.GetTenantId() ?? "default";
 
-            if (!string.IsNullOrWhiteSpace(username)
-                && await _databaseAuthorizationService
-                    .HasAnyGrantsAsync(username, context.CancellationToken)
-                    .ConfigureAwait(false))
+            if (!string.IsNullOrWhiteSpace(username))
             {
-                var isGranted = await _databaseAuthorizationService.AuthorizeOperationAsync(
+                var isGranted = await _databaseAuthorizationService.AuthorizeSessionOperationAsync(
                     tenantId,
                     databaseName,
                     username,

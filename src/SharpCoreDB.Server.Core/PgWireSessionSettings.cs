@@ -81,7 +81,7 @@ internal sealed class PgWireSessionSettings
         ["IntervalStyle"] = "postgres",
         [TimeZoneSetting] = "UTC",
         ["integer_datetimes"] = "on",
-        ["is_superuser"] = "on",
+        ["is_superuser"] = "off",
         ["in_hot_standby"] = "off",
         ["search_path"] = "\"$user\", public",
         [ReadOnlySetting] = "off",
@@ -182,6 +182,10 @@ internal sealed class PgWireSessionSettings
     /// <param name="parameters">The startup parameters.</param>
     /// <param name="userName">The connecting user, which <c>session_authorization</c> shows.</param>
     /// <returns>The first error, or <see langword="null"/>.</returns>
+    /// <summary>Sets the fixed <c>is_superuser</c> parameter from the authenticated session role.</summary>
+    /// <param name="isSuperuser">Whether the session has the configured Admin role.</param>
+    public void SetSuperuser(bool isSuperuser) => _values["is_superuser"] = isSuperuser ? "on" : "off";
+
     public PgSettingsOutcome? ApplyStartup(IReadOnlyDictionary<string, string> parameters, string userName)
     {
         _values["session_authorization"] = userName;

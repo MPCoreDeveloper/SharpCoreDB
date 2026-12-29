@@ -54,6 +54,10 @@ public sealed class BinaryProtocolHandler(
     private readonly RowLevelPolicyRepository? _rowLevelPolicyRepository = rowLevelPolicyRepository;
     private readonly ILogger<BinaryProtocolHandler> _logger = logger;
     private readonly BinaryProtocolTlsOptions _tlsOptions = tlsOptions;
+    private readonly PgWireStatementAuthorizer _statementAuthorizer = new(
+        tenantAuthorizationPolicyService,
+        databaseAuthorizationService,
+        logger);
 
     // PostgreSQL protocol constants
     private const int ProtocolVersion3 = 196608; // 3.0
@@ -126,8 +130,9 @@ public sealed class BinaryProtocolHandler(
 
             transaction = new PgWireTransaction(session);
 
-            // The settings the startup packet gives (options='-c default_transaction_read_only=on' …), as PostgreSQL
+            // The settings the startup packet gives (options='-c default_transaction_read_only=on' ...), as PostgreSQL
             // applies them before the connection is ready; one the server cannot honour ends the connection, as there.
+            transaction.Settings.SetSuperuser(session.Role == DatabaseRole.Admin);
             if (transaction.Settings.ApplyStartup(startupMessage.Parameters, session.UserName ?? startupMessage.User) is { } refused)
             {
                 await writer.WriteFatalErrorResponseAsync(refused.ErrorCode!, refused.ErrorMessage!, cancellationToken);
@@ -660,11 +665,12 @@ public sealed class BinaryProtocolHandler(
                 return null;
             }
 
-            // Enforce database grants at protocol level if available
+            // Enforce the opt-in database-grant rule at protocol level if available. A grantless role-governed
+            // user keeps its configured role; a grant-scoped user needs a matching CONNECT grant.
             if (_databaseAuthorizationService is not null)
             {
                 var tenantIdForGrants = principal.GetTenantId() ?? "default";
-                var isGranted = await _databaseAuthorizationService.AuthorizeOperationAsync(
+                var isGranted = await _databaseAuthorizationService.AuthorizeSessionOperationAsync(
                     tenantIdForGrants,
                     startup.Database,
                     startup.User,
@@ -717,7 +723,7 @@ public sealed class BinaryProtocolHandler(
             await writer.WriteParameterStatusAsync("client_encoding", clientEncoding, cancellationToken);
             await writer.WriteParameterStatusAsync("application_name", applicationName, cancellationToken);
             await writer.WriteParameterStatusAsync("session_authorization", startup.User, cancellationToken);
-            await writer.WriteParameterStatusAsync("is_superuser", "on", cancellationToken);
+            await writer.WriteParameterStatusAsync("is_superuser", session.Role == DatabaseRole.Admin ? "on" : "off", cancellationToken);
             await writer.WriteParameterStatusAsync("standard_conforming_strings", "on", cancellationToken);
             await writer.WriteParameterStatusAsync("DateStyle", "ISO, MDY", cancellationToken);
             await writer.WriteParameterStatusAsync("TimeZone", "UTC", cancellationToken);
@@ -1212,12 +1218,6 @@ public sealed class BinaryProtocolHandler(
 
         // Each statement of the text gets its own result and CommandComplete, as in PostgreSQL; an error ends the
         // query, the statements after it unrun, and one ReadyForQuery closes it either way.
-        // A simple query may change what a described portal's SELECT would read; its kept rows go.
-        if (_preparedStatements.TryGetValue(session.SessionId.GetHashCode(), out var prepared))
-        {
-            ForgetDescribedRows(prepared);
-        }
-
         var statements = SqlStatementSplitter.Split(queryText);
         if (statements.Count == 0)
         {
@@ -1226,16 +1226,38 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        // Several statements run in one implicit transaction, as in PostgreSQL: an error rolls back the ones before it.
+        // Authorize the whole simple-query message before any statement runs, so an allowed earlier statement or
+        // sequence function cannot leave a side effect when a later statement in the same batch is denied.
+        var authorizedStatements = new List<string>(statements.Count);
         foreach (var statement in statements)
         {
-            if (statements.Count > 1)
+            var rewritten = PgWireCasts.Rewrite(statement);
+            if (!await AuthorizeStatementAsync(session, rewritten, "SimpleQuery", writer, cancellationToken))
+            {
+                transaction.MarkFailed();
+                await EndImplicitTransactionAsync(transaction, writer, cancellationToken);
+                await writer.WriteReadyForQueryAsync(transaction.Status, cancellationToken);
+                return;
+            }
+
+            authorizedStatements.Add(rewritten);
+        }
+
+        // A simple query may change what a described portal's SELECT would read; its kept rows go after authorization.
+        if (_preparedStatements.TryGetValue(session.SessionId.GetHashCode(), out var prepared))
+        {
+            ForgetDescribedRows(prepared);
+        }
+
+        // Several statements run in one implicit transaction, as in PostgreSQL: an error rolls back the ones before it.
+        foreach (var statement in authorizedStatements)
+        {
+            if (authorizedStatements.Count > 1)
             {
                 transaction.BeginImplicit();
             }
 
-            // value::type is CAST(value AS type) before anything reads the statement: the catalog, the session and the engine.
-            var outcome = await ExecuteSimpleStatementAsync(PgWireCasts.Rewrite(statement), session, transaction, writer, cancellationToken);
+            var outcome = await ExecuteSimpleStatementAsync(statement, session, transaction, writer, cancellationToken);
             if (outcome == StatementOutcome.Disconnected)
             {
                 return;
@@ -2135,9 +2157,15 @@ public sealed class BinaryProtocolHandler(
             parameterTypes[i] = ReadInt32(reader);
         }
 
+        var preparedSql = TranslateDollarParameters(PgWireCasts.Rewrite(queryText), out var parameterCount);
+        if (!await AuthorizeStatementAsync(session, preparedSql, "Parse", writer, cancellationToken))
+        {
+            return;
+        }
+
         var processId = session.SessionId.GetHashCode();
         var statements = _preparedStatements.GetOrAdd(processId, _ => new Dictionary<string, PreparedPortal>());
-        statements[statementName] = new PreparedPortal(TranslateDollarParameters(PgWireCasts.Rewrite(queryText), out var parameterCount))
+        statements[statementName] = new PreparedPortal(preparedSql)
         {
             ParameterTypeOids = parameterTypes,
             ParameterCount = Math.Max(parameterCount, parameterTypes.Length),
@@ -2272,6 +2300,11 @@ public sealed class BinaryProtocolHandler(
         if (portal.BindFailed)
         {
             await writer.WriteErrorResponseAsync("34000", $"portal \"{portalName}\" does not exist", cancellationToken);
+            return;
+        }
+
+        if (!await AuthorizeStatementAsync(session, portal.Sql, "Execute", writer, cancellationToken))
+        {
             return;
         }
 
@@ -2502,6 +2535,11 @@ public sealed class BinaryProtocolHandler(
         if (_preparedStatements.TryGetValue(processId, out var statements))
         {
             portal = kind == 'S' ? statements.GetValueOrDefault(name) : FindPortal(statements, name);
+        }
+
+        if (portal is not null && !await AuthorizeStatementAsync(session, portal.Sql, "Describe", writer, cancellationToken))
+        {
+            return;
         }
 
         if (kind == 'S')
@@ -3376,6 +3414,28 @@ public sealed class BinaryProtocolHandler(
             return true;
         }
 
+        return false;
+    }
+
+    /// <summary>Classifies and authorizes one statement before it can execute or acquire state; writes SQLSTATE 42501 on denial.</summary>
+    private async Task<bool> AuthorizeStatementAsync(
+        ClientSession session,
+        string sql,
+        string operation,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        var classification = PgWireStatementClassifier.Classify(sql);
+        var decision = await _statementAuthorizer.AuthorizeAsync(session, classification, operation, cancellationToken).ConfigureAwait(false);
+        if (decision.IsAllowed)
+        {
+            return true;
+        }
+
+        await writer.WriteErrorResponseAsync(
+            decision.ErrorCode,
+            $"permission denied for {classification.Operation.ToLowerInvariant()}",
+            cancellationToken);
         return false;
     }
 

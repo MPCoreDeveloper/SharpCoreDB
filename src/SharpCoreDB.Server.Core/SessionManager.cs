@@ -8,6 +8,7 @@ using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
 using System.Collections.Concurrent;
+using System.Security.Claims;
 
 namespace SharpCoreDB.Server.Core;
 
@@ -26,7 +27,6 @@ public sealed class SessionManager(
 {
     private readonly DatabaseRegistry _databaseRegistry = databaseRegistry;
     private readonly TenantQuotaEnforcementService _tenantQuotaEnforcementService = tenantQuotaEnforcementService;
-    private readonly DatabaseGrantsRepository? _databaseGrantsRepository = databaseGrantsRepository;
     private readonly DatabaseAuthorizationService? _databaseAuthorizationService = databaseAuthorizationService;
     private readonly MetricsCollector? _metricsCollector = metricsCollector;
     private readonly ILogger<SessionManager> _logger = logger;
@@ -111,37 +111,28 @@ public sealed class SessionManager(
             }
         }
 
-        if (role != DatabaseRole.Admin &&
-            !string.IsNullOrWhiteSpace(userName) &&
-            _databaseGrantsRepository is not null &&
+        if (!string.IsNullOrWhiteSpace(userName) &&
             _databaseAuthorizationService is not null)
         {
-            var activeGrants = await _databaseGrantsRepository
-                .GetPrincipalGrantsAsync(userName, cancellationToken)
+            var isAllowed = await _databaseAuthorizationService
+                .AuthorizeSessionOperationAsync(
+                    tenantId,
+                    databaseName,
+                    userName,
+                    DatabasePermission.Connect,
+                    cancellationToken)
                 .ConfigureAwait(false);
 
-            if (activeGrants.Count > 0)
+            if (!isAllowed)
             {
-                var isAllowed = await _databaseAuthorizationService
-                    .AuthorizeOperationAsync(
-                        tenantId,
-                        databaseName,
-                        userName,
-                        DatabasePermission.Connect,
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                _metricsCollector?.RecordFailedRequest("session/create", "DATABASE_GRANT_DENIED");
+                _logger.LogWarning(
+                    "Session creation denied by grants for user '{User}' tenant '{TenantId}' database '{Database}'",
+                    LogText.OneLine(userName),
+                    LogText.OneLine(tenantId),
+                    LogText.OneLine(databaseName));
 
-                if (!isAllowed)
-                {
-                    _metricsCollector?.RecordFailedRequest("session/create", "DATABASE_GRANT_DENIED");
-                    _logger.LogWarning(
-                        "Session creation denied by grants for user '{User}' tenant '{TenantId}' database '{Database}'",
-                        LogText.OneLine(userName),
-                        LogText.OneLine(tenantId),
-                        LogText.OneLine(databaseName));
-
-                    throw new UnauthorizedAccessException("DATABASE_GRANT_DENIED: principal is not granted CONNECT on the requested database.");
-                }
+                throw new UnauthorizedAccessException("DATABASE_GRANT_DENIED: principal is not granted CONNECT on the requested database.");
             }
         }
 
@@ -153,7 +144,7 @@ public sealed class SessionManager(
         var newSessionId = string.IsNullOrWhiteSpace(sessionId)
             ? Guid.NewGuid().ToString()
             : sessionId;
-        var session = new ClientSession(newSessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId, sessionDialect);
+        var session = new ClientSession(newSessionId, database, userName, clientAddress, DateTimeOffset.UtcNow, role, tenantId, sessionDialect, principal);
 
         if (!_sessions.TryAdd(newSessionId, session))
         {
@@ -374,7 +365,8 @@ public sealed class ClientSession(
     DateTimeOffset createdAt,
     DatabaseRole role = DatabaseRole.Reader,
     string tenantId = "default",
-    SqlDialectKind? dialect = null)
+    SqlDialectKind? dialect = null,
+    ClaimsPrincipal? principal = null)
 {
     /// <summary>
     /// Gets the unique session identifier.
@@ -416,6 +408,11 @@ public sealed class ClientSession(
     /// Gets the authenticated user's RBAC role.
     /// </summary>
     public DatabaseRole Role { get; } = role;
+
+    /// <summary>
+    /// Gets the authenticated principal whose tenant and database scope govern this session's statements.
+    /// </summary>
+    public ClaimsPrincipal? Principal { get; } = principal;
 
     /// <summary>
     /// Gets or sets the last activity timestamp.

@@ -953,7 +953,7 @@ public sealed class DatabaseController(
 
             if (!string.IsNullOrWhiteSpace(username))
             {
-                var isGranted = await databaseAuthorizationService.AuthorizeOperationAsync(
+                var isGranted = await databaseAuthorizationService.AuthorizeSessionOperationAsync(
                     tenantIdForGrants,
                     name,
                     username,

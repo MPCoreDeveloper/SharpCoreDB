@@ -48,8 +48,8 @@ public sealed class TenantAwareSessionContext(
             return false;
         }
 
-        // Second check: Database-level grants for tenant
-        var grantsAllowed = await authService.AuthorizeOperationAsync(
+        // Second check: canonical opt-in database grants for this tenant/database
+        var grantsAllowed = await authService.AuthorizeSessionOperationAsync(
             tenantId,
             DatabaseName,
             session.UserName,
@@ -156,8 +156,8 @@ public static class TenantSessionExtensions
             "Enforcing tenant grants on connect for user '{User}' to database '{Database}' (tenant: {TenantId})",
             session.UserName, session.DatabaseInstance.Configuration.Name, tenantId);
 
-        // Check if user has Connect permission for this tenant/database
-        var hasConnectPermission = await authService.AuthorizeOperationAsync(
+        // Check if user has Connect permission for this tenant/database (canonical opt-in grant rule)
+        var hasConnectPermission = await authService.AuthorizeSessionOperationAsync(
             tenantId,
             session.DatabaseInstance.Configuration.Name,
             session.UserName,
