@@ -1121,6 +1121,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     public DatabaseOptions Options => _options;
 
     internal bool HasPendingChanges => Volatile.Read(ref _hasPendingWrites) != 0
+        || _blockRegistry.InFlush
         || _blockRegistry.HasDirtyEntries
         || _freeSpaceManager.IsDirty
         || _tableDirectoryManager.IsDirty
@@ -2217,6 +2218,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         if (flushToDisk)
         {
+            // A registry flush clears its dirty count before writing its snapshot. Pass through the registry gate even
+            // when the count is currently zero, so this durable flush cannot return before an in-flight write.
+            await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
+
             // ✅ Ensure registry flushes all dirty entries (includes full disk sync)
             // ForceFlushAsync performs Flush(flushToDisk: true) when registry is dirty,
             // which covers both registry and data writes on the same file stream.
@@ -2387,6 +2392,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// <param name="passes">The upper bound on passes.</param>
     private async Task FlushRegistryAsync(CancellationToken cancellationToken, bool flushToDisk, int passes)
     {
+        // Wait for an already-running timer/threshold flush even when it has reset the dirty count but has not written
+        // its snapshot yet. This is essential before rollback can discard its undo image.
+        await _blockRegistry.FlushAsync(cancellationToken).ConfigureAwait(false);
+
         for (var i = 0; i < passes && _blockRegistry.HasDirtyEntries; i++)
         {
             if (flushToDisk)
@@ -2504,9 +2513,25 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 throw new InvalidOperationException("Transaction already in progress");
             }
 
-            _walManager.BeginTransaction();
-            StartTransactionUndoLog();
-            _isInTransaction = true;
+            _ioGate.Wait();
+            try
+            {
+                _walManager.BeginTransaction();
+                try
+                {
+                    StartTransactionUndoLog();
+                    _isInTransaction = true;
+                }
+                catch
+                {
+                    _walManager.RollbackTransaction();
+                    throw;
+                }
+            }
+            finally
+            {
+                _ioGate.Release();
+            }
         }
     }
 
@@ -2520,6 +2545,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         lock (_writeBatchLock)
         {
             DrainWriteQueueLocked();
+            _fileStream.Flush();
+        }
+
+        // A registry flush clears its dirty count before writing the snapshot. Wait for any such write and flush
+        // changes committed by the queue drain before recording the transaction's first pre-image. The registry gate
+        // is acquired before the write-batch lock, matching the flush's lock order.
+        _blockRegistry.FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        lock (_writeBatchLock)
+        {
             _fileStream.Flush();
 
             var pageSize = (int)(_header.PageSize > 0 ? _header.PageSize : ScdbFileHeader.DEFAULT_PAGE_SIZE);
