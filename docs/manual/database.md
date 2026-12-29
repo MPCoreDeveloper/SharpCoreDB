@@ -107,8 +107,11 @@ storage layouts):
   `UPDATE; DROP COLUMN; COMMIT` keeps every row, `DROP COLUMN; ROLLBACK` restores the column, and `RENAME TO` moves the
   table and its data back on `ROLLBACK` (the update before a `RENAME TO; COMMIT` is kept under the new name).
 - Closing a connection with a transaction still open rolls it back, as SQLite does, and the next `BEGIN` succeeds; the
-  crash-recovery image stays on disk for the next open. The process-kill case during `ALTER TABLE` inside a transaction
-  is still tracked on issue #1097.
+  crash-recovery image stays on disk for the next open.
+- A process killed while a directory transaction holds schema changes (`CREATE TABLE`, `DROP TABLE`, `DROP TABLE` +
+  `CREATE TABLE` of the same name, `ALTER TABLE … ADD/DROP COLUMN`, `RENAME TO`) is recovered on the next open: the
+  pre-transaction data and metadata files are restored and the uncommitted rows are discarded, so committed rows and the
+  old schema survive and the new schema does not (`DirectoryDdlKillTests`, issue #1097).
 - `ROLLBACK TO SAVEPOINT` undoes the DDL made after the savepoint as well.
 
 **What a commit and a rollback guarantee** (pinned by `AdoNetProviderTransactionTests`, both storage layouts):

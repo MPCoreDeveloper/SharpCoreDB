@@ -108,6 +108,7 @@ public partial class SqlParser
             if (!string.IsNullOrEmpty(replacedDropFilePath) && File.Exists(replacedDropFilePath))
             {
                 replacedDropFileBytes = File.ReadAllBytes(replacedDropFilePath);
+                createTransaction!.SnapshotDdlUndoFile(replacedDropFilePath);   // issue #1097: crash-safe DDL undo
                 createTransaction!.DiscardTransactionBuffersAfterRewrite(tableName, replacedDropFilePath);
                 File.Delete(replacedDropFilePath);
             }
@@ -436,6 +437,13 @@ public partial class SqlParser
             ? ".pages" 
             : PersistenceConstants.TableFileExtension;
         var dataFilePath = Path.Combine(this.dbPath, tableName + fileExtension);
+
+        // Issue #1097: a table created inside an open directory transaction is removed again on the next open when
+        // the process dies before COMMIT; the durable DDL undo image names its new data file for the recovery.
+        if (createTransaction is not null && replacedDroppedTable is null)
+        {
+            createTransaction.RecordDdlUndoDelete(dataFilePath);
+        }
 
         // ✅ CRITICAL FIX: Complete cleanup of existing table + indexes + data file
         if (this.tables.TryGetValue(tableName, out var existingTable))
@@ -1546,6 +1554,14 @@ public partial class SqlParser
             // move, and an open transaction records the rename as a DDL step so ROLLBACK moves the table back.
             var createSqlBeforeRename = table.CreateSql;
 
+            // Issue #1097: the durable DDL undo image keeps the file under its old name (a restore entry) and removes
+            // the new name on recovery (a delete entry), so a process killed before COMMIT leaves the table under t.
+            if (this.Database is { IsBatchUpdateActive: true } renameDdlDatabase)
+            {
+                renameDdlDatabase.SnapshotDdlUndoFile(oldFile);
+                renameDdlDatabase.RecordDdlUndoDelete(newFile);
+            }
+
             // FIXED: Update table metadata BEFORE file rename to maintain consistency
             table.Name = newName;
             table.DataFile = newFile;
@@ -1668,7 +1684,8 @@ public partial class SqlParser
                     ? File.ReadAllBytes(table.DataFile)
                     : null;
 
-            // Add column to table
+            // Add column to table (issue #1097: capture the pre-DDL data file in the durable DDL undo image first)
+            this.Database?.SnapshotDdlUndoFile(table.DataFile);
             table.AddColumn(columnDef);
 
             if (rowsBeforeSchemaChange is not null && table is Table reshaped)
@@ -1771,6 +1788,8 @@ public partial class SqlParser
                     ? File.ReadAllBytes(table.DataFile)
                     : null;
 
+            // Issue #1097: capture the pre-DDL data file in the durable DDL undo image before the rewrite.
+            this.Database?.SnapshotDdlUndoFile(table.DataFile);
             table.DropColumn(colName);
             DeclaredConstraintNames.Synchronize(table);
 
