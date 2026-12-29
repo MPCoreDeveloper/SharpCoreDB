@@ -100,14 +100,14 @@ sizes the convergence epic in weeks).
 
 ## Phase 5 — Convergence (epic #989), gated on Phase 2
 
-- [ ] T050 **#989 step 1** Predicate evaluator: route `SELECT` and DML on both layouts through `SqlWhereEvaluator`;
+- [x] T050 **#989 step 1** Predicate evaluator: route `SELECT` and DML on both layouts through `SqlWhereEvaluator`;
       the `WHERE` corpus green on both layouts; no new evaluator added.
-- [ ] T051 **#989 step 2** Uniqueness: one key-enforcement path for `CREATE UNIQUE INDEX`, `ALTER TABLE … ADD UNIQUE`,
+- [x] T051 **#989 step 2** Uniqueness: one key-enforcement path for `CREATE UNIQUE INDEX`, `ALTER TABLE … ADD UNIQUE`,
       `INSERT` and `UPDATE` (guarded by E.5's test).
-- [ ] T052 **#989 step 3** DDL: one `CREATE`/`ALTER TABLE` implementation for both layouts.
-- [ ] T053 **#989 step 4** Retire the token-based `SELECT` executor case by case as the tree executor covers it, with
+- [x] T052 **#989 step 3** DDL: one `CREATE`/`ALTER TABLE` implementation for both layouts.
+- [x] T053 **#989 step 4** Retire the token-based `SELECT` executor case by case as the tree executor covers it, with
       the routing guard in place until the end.
-- [ ] T054 **#989 step 5** Replace the 27 `is SingleFileTable` downcasts with interface members as each behaviour moves.
+- [x] T054 **#989 step 5** Replace the 27 `is SingleFileTable` downcasts with interface members as each behaviour moves.
 
 ## Dependencies
 

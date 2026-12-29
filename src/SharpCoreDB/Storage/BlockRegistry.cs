@@ -95,6 +95,12 @@ internal sealed class BlockRegistry : IDisposable
     public int Count => _blocks.Count;
 
     internal bool HasDirtyEntries => Interlocked.CompareExchange(ref _dirtyCount, 0, 0) > 0;
+
+    /// <summary>
+    /// Issue #970 test seam: pauses a serialized registry flush after it has taken its snapshot and cleared the dirty
+    /// count, but before that snapshot is written to the database file.
+    /// </summary>
+    internal Func<Task>? RegistrySnapshotReadyForTesting { get; set; }
     
     /// <summary>
     /// Gets performance metrics for monitoring.
@@ -228,19 +234,24 @@ internal sealed class BlockRegistry : IDisposable
 
     public async Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        if (Interlocked.CompareExchange(ref _dirtyCount, 0, 0) == 0)
-            return; // Not dirty
-
-        // Retry loop: if the registry outgrows its current block we grow (relocate) and retry.
-        for (var attempt = 0; attempt < 16; attempt++)
+        // Always pass through the gate, even when the dirty count is zero: a competing flush may already have
+        // serialized its snapshot (and cleared the count) but still be writing it to the file. Returning before the
+        // gate would let transaction startup capture an undo image before that earlier registry write completed.
+        await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _inFlush = true;
+        try
         {
-            // ✅ Issue #345: serialize the whole flush (snapshot + write) so a stale background flush
-            // can never overwrite a fresher ForceFlush. The provider also loops until the registry is
-            // clean, so entries added during this flush are picked up by the next iteration.
-            await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            _inFlush = true;
-            try
+            if (Interlocked.CompareExchange(ref _dirtyCount, 0, 0) == 0)
             {
+                return;
+            }
+
+            // Retry loop: if the registry outgrows its current block we grow (relocate) and retry.
+            for (var attempt = 0; attempt < 16; attempt++)
+            {
+                // ✅ Issue #345: serialize the whole flush (snapshot + write) so a stale background flush
+                // can never overwrite a fresher ForceFlush. The provider also loops until the registry is
+                // clean, so entries added during this flush are picked up by the next iteration.
                 if (!TrySerializeRegistrySnapshot(
                     out var buffer, out var writeSize, out var totalSize, out var entriesSnapshot))
                 {
@@ -257,6 +268,11 @@ internal sealed class BlockRegistry : IDisposable
 
                 try
                 {
+                    if (RegistrySnapshotReadyForTesting is { } snapshotReady)
+                    {
+                        await snapshotReady().ConfigureAwait(false);
+                    }
+
                     if (_provider.IsMetadataEncrypted)
                     {
                         _provider.EncryptRegion(buffer.AsSpan(0, writeSize));
@@ -281,14 +297,14 @@ internal sealed class BlockRegistry : IDisposable
                     ArrayPool<byte>.Shared.Return(buffer, clearArray: _provider.IsMetadataEncrypted);
                 }
             }
-            finally
-            {
-                _inFlush = false;
-                _flushGate.Release();
-            }
-        }
 
-        throw new InvalidOperationException("Block registry could not be flushed after multiple growth attempts.");
+            throw new InvalidOperationException("Block registry could not be flushed after multiple growth attempts.");
+        }
+        finally
+        {
+            _inFlush = false;
+            _flushGate.Release();
+        }
     }
 
     private bool TrySerializeRegistrySnapshot(
