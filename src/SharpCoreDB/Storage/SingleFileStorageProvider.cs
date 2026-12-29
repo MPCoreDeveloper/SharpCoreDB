@@ -2513,7 +2513,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 throw new InvalidOperationException("Transaction already in progress");
             }
 
-            _ioGate.Wait();
+            _ioGate.Wait(_writeCts.Token);
             try
             {
                 _walManager.BeginTransaction();
