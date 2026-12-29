@@ -367,7 +367,7 @@ internal static class PgCatalogResultTypes
         Add(PgCatalogTypes.Text,
             "version array_to_string string_agg group_concat format_type pg_get_expr pg_get_indexdef pg_get_constraintdef pg_get_viewdef " +
             "pg_get_triggerdef pg_get_functiondef pg_get_function_identity_arguments pg_get_function_arguments pg_get_function_result " +
-            "pg_get_serial_sequence obj_description col_description shobj_description lower upper substring substr trim btrim ltrim rtrim " +
+            "pg_get_serial_sequence pg_get_partkeydef obj_description col_description shobj_description lower upper substring substr trim btrim ltrim rtrim " +
             "replace concat concat_ws quote_ident quote_literal format left right lpad rpad repeat to_char md5 regexp_replace split_part " +
             "translate initcap pg_size_pretty");
         return map;

@@ -413,11 +413,12 @@ internal static class PgCatalogQuery
             else if (name == "pg_get_triggerdef" && args.Count >= 1) replacement = DefCase(args[0], model, "pg_trigger", "oid", "trg");
             else if (name == "pg_get_functiondef" && args.Count >= 1) replacement = DefCase(args[0], model, "pg_proc", "oid", "proc");
             else if (name == "pg_get_function_identity_arguments" && args.Count >= 1) replacement = DefCase(args[0], model, "pg_proc", "oid", "procargs");
-            else if (name is "pg_get_serial_sequence" or "obj_description" or "col_description") replacement = "NULL";
+            else if (name is "pg_get_serial_sequence" or "pg_get_partkeydef" or "obj_description" or "col_description") replacement = "NULL";
             else if (name == "pg_get_userbyid") replacement = "'admin'";
             else if (name == "pg_encoding_to_char") replacement = "'UTF8'";
             else if (name is "pg_table_is_visible" or "pg_type_is_visible" or "pg_function_is_visible" or "pg_relation_is_visible") replacement = "TRUE";
             else if (name.StartsWith("has_", StringComparison.Ordinal) && name.Contains("_privilege", StringComparison.Ordinal)) replacement = "TRUE";
+            else if (name == "quote_ident" && args.Count == 1) replacement = QuoteIdentCase(RewriteFunctions(args[0].Trim(), model));
             else if (name == "current_schemas") replacement = "'{public}'";
             else if (name == "array_position" && args.Count >= 2)
                 replacement = $"(CASE WHEN instr(',' || CAST({args[0].Trim()} AS TEXT) || ',', ',' || CAST({args[1].Trim()} AS TEXT) || ',') = 0 THEN NULL ELSE instr(',' || CAST({args[0].Trim()} AS TEXT) || ',', ',' || CAST({args[1].Trim()} AS TEXT) || ',') END)";
@@ -466,6 +467,19 @@ internal static class PgCatalogQuery
         int begin = at - Qualifier.Length + 1;
         if (begin < 0 || !sql.AsSpan(begin, Qualifier.Length).Equals(Qualifier, StringComparison.OrdinalIgnoreCase)) return nameStart;
         return begin > 0 && IsWordChar(sql[begin - 1]) ? nameStart : begin;
+    }
+
+    /// <summary>
+    /// PostgreSQL's <c>quote_ident</c> as an expression: a plain lower-case word that is not reserved stays as it is, any
+    /// other name is double-quoted with its quotes doubled, and NULL stays NULL.
+    /// </summary>
+    private static string QuoteIdentCase(string expression)
+    {
+        string name = $"({expression})";
+        string reserved = string.Join(", ", PgCatalogModel.ReservedWords.Order(StringComparer.Ordinal).Select(static word => $"'{word}'"));
+        return $"(CASE WHEN {name} IS NULL THEN NULL " +
+            $"WHEN {name} = '' OR {name} GLOB '*[^a-z0-9_$]*' OR {name} GLOB '[0-9$]*' OR {name} IN ({reserved}) " +
+            $"THEN '\"' || replace({name}, '\"', '\"\"') || '\"' ELSE {name} END)";
     }
 
     private static string DefCase(string expression, PgCatalogModel model, string tableName, string oidColumn, string kind)
