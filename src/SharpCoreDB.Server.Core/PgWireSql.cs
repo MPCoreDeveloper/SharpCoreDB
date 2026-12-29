@@ -530,6 +530,21 @@ internal static class PgWireSql
     }
 
     /// <summary>
+    /// Whether <paramref name="sql"/> is a schema-definition statement. On the multi-writer (MVCC) store these run
+    /// exclusively with no open transaction or snapshot (DDL is exclusive), so a single extended-protocol statement
+    /// outside an explicit transaction must not open an implicit MVCC transaction before it runs.
+    /// </summary>
+    /// <param name="sql">One statement, as the client sent it.</param>
+    /// <returns><see langword="true"/> for a top-level CREATE, DROP, ALTER or TRUNCATE statement.</returns>
+    public static bool IsExclusiveSchemaStatement(string sql)
+    {
+        var tokens = Significant(sql);
+        return tokens.Count > 0 && tokens[0].Kind == PgTokenKind.Word &&
+               (tokens[0].Is(sql, "CREATE") || tokens[0].Is(sql, "DROP") ||
+                tokens[0].Is(sql, "ALTER") || tokens[0].Is(sql, "TRUNCATE"));
+    }
+
+    /// <summary>
     /// The command a read-only transaction refuses, as PostgreSQL names it in its error (<c>INSERT</c>,
     /// <c>CREATE TABLE</c>, <c>SELECT FOR UPDATE</c> …), or <see langword="null"/> for a statement that only reads.
     /// </summary>

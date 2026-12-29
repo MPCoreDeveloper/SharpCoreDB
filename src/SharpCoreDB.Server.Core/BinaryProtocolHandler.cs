@@ -2103,7 +2103,10 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
-        transaction.BeginImplicit();
+        if (!PgWireSql.IsExclusiveSchemaStatement(portal.Sql))
+        {
+            transaction.BeginImplicit();
+        }
 
         // Enforce per-tenant request rate/batch and storage quota
         if (_tenantQuotaEnforcementService is not null)
