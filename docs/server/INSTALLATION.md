@@ -1,6 +1,6 @@
 # SharpCoreDB Server — Installation Guide
 
-**Version:** 2.3.21  
+**Version:** 2.3.22
 **Platforms:** Windows, Linux, macOS, Docker  
 **Requirements:** .NET 11 Runtime
 

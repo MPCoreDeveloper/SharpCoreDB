@@ -1,4 +1,4 @@
-# SharpCoreDB Server Configuration Schema (2.3.21)
+# SharpCoreDB Server Configuration Schema (2.3.22)
 
 **Format:** JSON, through ASP.NET Core configuration (`appsettings.json` by default)
 **Root section:** `Server`

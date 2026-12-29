@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.21 · 2026-12-26 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.22 · 2026-12-29 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -210,6 +210,16 @@ databases and the per-tenant databases a tenant gets provisioned with.
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.22 - PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity (2026-12-29)
+
+- **Security** PostgreSQL-wire TLS and password authentication (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256, role/database-grant enforcement and RLS-safe catalog routing (GHSA-xxm7-gph5-rvqp); binary-protocol security defaults; single-file wire rollback.
+- **SQL/JSON and parity** JSON constructors, accessors and aggregates, JSON path indexes, table-valued `json_each`/`json_tree`, ANSI SQL:2023 and T-SQL JSON spellings; T-SQL query/index/function/catalog parity; one `WHERE` evaluator across both layouts and DDL-in-transaction/rollback fixes.
+- **EF Core 11** JSON columns and SQL/JSON translations, vector mapping/search, temporal and complex-type mappings, ordered string aggregation and the migrations generator.
+- **Search and indexes** DiskANN configuration, persistence and optional sq8 traversal; vector-index maintenance and filtered graph queries; covering and filtered B-tree indexes; index-usage statistics.
+- **Durability** single-file ROLLBACK leaves the next open readable and transaction boundaries wait for in-flight registry snapshots (#970, #969, #1004).
+
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) - `[2.3.22]`.
 
 ### v2.3.21 - crash-atomic transactions on both layouts, SQL Server's covering-index DDL, grouped ORDER BY NULLS/COLLATE (2026-12-26)
 
@@ -529,9 +539,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.21)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.22)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.21**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.22**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

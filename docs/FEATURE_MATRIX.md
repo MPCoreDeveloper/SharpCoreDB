@@ -1,6 +1,6 @@
-# SharpCoreDB Feature Matrix (2.3.21)
+# SharpCoreDB Feature Matrix (2.3.22)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.21** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.22** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-26 on `master` (Release build, CI filter): core suite **10 081 / 0 failed / 1 skipped**;
 > the package suites as last measured on 2026-12-25: server integration **999 / 0 / 0**, VectorSearch **372 / 0**,
@@ -10,6 +10,12 @@
 > Provider.Sync 137, Search 272 — **1 159 / 0**): **13 038 tests, 0 failed** with the EF count as re-measured
 > (**12 890** at the other suites' own measurement); `SharpCoreDB.CI.slnf` **0 errors** ·
 > Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> **2.3.22** is a security, SQL/JSON, EF Core 11 and parity release: PostgreSQL-wire TLS and password authentication,
+> SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; JSON constructors, accessors, aggregates, path
+> indexes and table-valued functions; EF Core 11 provider parity (JSON columns, SQL/JSON translations, vector support,
+> temporal/complex types, migrations); persisted/configured DiskANN and vector indexing; covering and filtered indexes;
+> broader T-SQL and SQLite parity; single-file rollback and registry-flush race fixes (#970) — see
+> [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.22]`.
 > **2.3.21** makes a process kill during a transaction harmless on both layouts: single-file logs only the pages a
 > transaction changes to a reused undo log (`<db>.scdb.txn.bak`, one write and one flush per captured range), directory
 > storage commits through one `batch.commit` journal with an end marker, and a 2.3.20 whole-file image is verified

@@ -1,19 +1,19 @@
-# SharpCoreDB.VectorSearch 2.3.21
+# SharpCoreDB.VectorSearch 2.3.22
 
-> Current package version **2.3.21**; the release notes below describe the version they name.
+> Current package version **2.3.22**; the release notes below describe the version they name.
 **SIMD-Accelerated Vector Similarity Search**
 
 Semantic search and similarity matching **50-100x faster than SQLite** using HNSW indexing and SIMD acceleration.
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
 
--  Inherits the engine changes of SharpCoreDB v2.3.21
+-  Inherits the engine changes of SharpCoreDB v2.3.22
 -  Phase 8 complete: HNSW-accelerated semantic search
 -  50-100x faster than SQLite
 -  NativeAOT compatible
@@ -51,12 +51,12 @@ Semantic search and similarity matching **50-100x faster than SQLite** using HNS
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.21
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.22
 ```
 
-**Requires:** SharpCoreDB v2.3.21+
+**Requires:** SharpCoreDB v2.3.22+
 
 ---
 
-**Version:** 2.3.21 | **Status:**  Production Ready | **Phase:** 8 Complete
+**Version:** 2.3.22 | **Status:**  Production Ready | **Phase:** 8 Complete
 

@@ -1,4 +1,4 @@
-# Quality: SonarCloud gate and coverage (state 2026-12-24)
+# Quality: SonarCloud gate and coverage (state 2026-12-29)
 
 This file records how the SonarCloud **quality gate** and **coverage** for
 `MPCoreDeveloper_SharpCoreDB` are configured, what each red condition meant when it was fixed, and what is still an
@@ -411,3 +411,27 @@ replaced the unsafe read with `GetChecksum` — gate **OK** again on `2f5890f7` 
 asked for the zero-allocation version back, so the unsafe block returns and the finding is resolved `WONTFIX` instead.
 Gate read after the change: see the commit that carries this paragraph.
 
+## State 2026-12-29 — two S6680 findings cleared at the source; master gate green
+
+`master` at `b3310bb7` was `ERROR` on `new_security_rating = 4` (D) with two open CRITICAL `VULNERABILITY` findings, both
+`roslyn.sonaranalyzer.security.cs:S6680` ("Unchecked Input For Loop Condition"):
+
+- `AaLC7m0XOFKC7SW7yC8l` — `src/SharpCoreDB/DataStructures/FixedWidthCodec.cs:40` (`SerializeRow`)
+- `AaLCmwHOFKC7SW7yC8k` — `src/SharpCoreDB/DataStructures/FixedWidthRecordLayout.cs:62` (`Compute`)
+
+Both flows started at the HTTP backup query parameter `database` (`DatabaseController.StartBackupAsync`), passed through
+`DatabaseRegistry.GetDatabase`'s `ConcurrentDictionary.GetValueOrDefault(databaseName)` into the returned
+`DatabaseInstance`, and from there through `instance.Database.Flush()` into the tables' `Columns.Count` /
+`ColumnTypes.Count`. Those collections are engine-owned schema metadata, not request-controlled data; the finding was a
+false positive caused by the tainted-key dictionary lookup.
+
+Fixed at the source in PR #1111 (merged in `c22501d9`): `DatabaseRegistry.GetDatabase` resolves exact names by
+scanning the registry entries with `FirstOrDefault` and comparing keys with `StringComparison.Ordinal` (the same
+exact-key semantics as the default `ConcurrentDictionary` comparer), so the returned instance comes from the untainted
+registry collection instead of a tainted lookup. No engine hot path or validation was changed, and the LINQ lookup also
+keeps the code free of `S3267`.
+
+Gate read on `master` `c22501d9` (analysis 2026-12-29T21:04:07Z): **`status = OK`** — `new_reliability_rating = 1`,
+`new_security_rating = 1`, `new_maintainability_rating = 1`, `new_duplicated_lines_density = 0.5`,
+`new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities** and 0 hotspots. Server integration build: 0
+errors; 37 registry/backup/bootstrap tests and 74 PgWire authorization/security tests passed locally.

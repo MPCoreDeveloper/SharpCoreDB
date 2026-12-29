@@ -1,11 +1,11 @@
 # SharpCoreDB NuGet Package
 
-This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.21 line).
+This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.22 line).
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/INDEX.md
@@ -14,14 +14,14 @@ For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob
 
 See the main repository for usage examples.
 
-# SharpCoreDB.Analytics 2.3.21
+# SharpCoreDB.Analytics 2.3.22
 **Advanced Analytics Engine for SharpCoreDB**
 
 Unlock enterprise-grade analytics with 100+ aggregate functions, window functions, and statistical analysis tools - **150-680x faster than SQLite**.
 
-##  What's New in v2.3.21
+##  What's New in v2.3.22
 
--  Inherits the engine changes of SharpCoreDB v2.3.21
+-  Inherits the engine changes of SharpCoreDB v2.3.22
 -  Phase 9 complete: 100+ aggregate and window functions
 -  Statistical functions: STDDEV, VARIANCE, PERCENTILE, CORRELATION
 -  SIMD-accelerated computations
@@ -51,12 +51,12 @@ Unlock enterprise-grade analytics with 100+ aggregate functions, window function
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Analytics --version 2.3.21
+dotnet add package SharpCoreDB.Analytics --version 2.3.22
 ```
 
-**Requires:** SharpCoreDB v2.3.21+
+**Requires:** SharpCoreDB v2.3.22+
 
 ---
 
-**Version:** 2.3.21 | **Status:**  Production Ready | **Phase:** 9 Complete
+**Version:** 2.3.22 | **Status:**  Production Ready | **Phase:** 9 Complete
 

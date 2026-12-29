@@ -10,7 +10,7 @@
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
   [![.NET](https://img.shields.io/badge/.NET-10.0-blue.svg)](https://dotnet.microsoft.com/download)
-  [![NuGet](https://img.shields.io/badge/NuGet-2.3.21-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Serilog.Sinks)
+  [![NuGet](https://img.shields.io/badge/NuGet-2.3.22-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Serilog.Sinks)
   [![Serilog](https://img.shields.io/badge/Serilog-4.x-purple.svg)](https://serilog.net/)
 
 </div>
@@ -19,13 +19,13 @@
 
 Serilog sink package for `SharpCoreDB`.
 
-**Version:** `v2.3.21`
+**Version:** `v2.3.22`
 **Package:** `SharpCoreDB.Serilog.Sinks`
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -35,9 +35,9 @@ Serilog sink package for `SharpCoreDB`.
 - Can benefit from SharpCoreDB encryption at rest
 - Integrates with standard Serilog configuration flows
 
-## Changes in v2.3.21
+## Changes in v2.3.22
 
-- Package/docs aligned to `v2.3.21`
+- Package/docs aligned to `v2.3.22`
 - Documentation cleaned up for production sink usage
 - Inherits SharpCoreDB core metadata/parser reliability fixes
 - No intended breaking changes from v1.5.0
@@ -45,7 +45,7 @@ Serilog sink package for `SharpCoreDB`.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.21
+dotnet add package SharpCoreDB.Serilog.Sinks --version 2.3.22
 ```
 
 ## Documentation

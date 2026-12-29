@@ -2,13 +2,13 @@
 
 CQRS and outbox primitives for `SharpCoreDB`.
 
-**Version:** `v2.3.21`
+**Version:** `v2.3.22`
 **Package:** `SharpCoreDB.CQRS`
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,16 +18,16 @@ CQRS and outbox primitives for `SharpCoreDB`.
 - In-memory and persistent SharpCoreDB-backed outbox stores
 - Retry/dead-letter-capable outbox dispatch services and hosted workers
 
-## Changes in v2.3.21
+## Changes in v2.3.22
 
-- Package/docs synchronized to `v2.3.21`
+- Package/docs synchronized to `v2.3.22`
 - Outbox persistence + retry/dead-letter guidance improved
 - Integration alignment with EventSourcing/Projections companion packages
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.CQRS --version 2.3.21
+dotnet add package SharpCoreDB.CQRS --version 2.3.22
 ```
 
 ## Related packages
