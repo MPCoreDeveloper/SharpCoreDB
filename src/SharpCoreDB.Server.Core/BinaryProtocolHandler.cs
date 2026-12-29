@@ -62,6 +62,7 @@ public sealed class BinaryProtocolHandler(
     private const int GssEncRequestCode = 80877104;
     private const int MaxStartupPacketLength = 10_000;
     private const int MaxPasswordMessageLength = 1024;
+    private const string ProtocolViolationState = "08P01";
     private const string AnonymousUser = "anonymous";
     private const string RollbackCommand = "ROLLBACK";
 
@@ -100,7 +101,7 @@ public sealed class BinaryProtocolHandler(
             {
                 using var errorWriter = new BinaryProtocolWriter(networkStream);
                 await errorWriter.WriteFatalErrorResponseAsync(
-                    "08P01", "TLS is required for binary protocol connections", cancellationToken);
+                    ProtocolViolationState, "TLS is required for binary protocol connections", cancellationToken);
                 return;
             }
 
@@ -361,95 +362,29 @@ public sealed class BinaryProtocolHandler(
 
                 var (protocolVersion, payload) = packet.Value;
 
-                if (protocolVersion == SslRequestCode)
+                if (protocolVersion == ProtocolVersion3)
                 {
-                    if (tlsStream is not null || payload.Length != 4)
+                    if (tlsStream is null)
                     {
-                        _logger.LogWarning("Invalid SSLRequest inside an established TLS connection");
-                        return (null, tlsStream, false);
+                        _logger.LogWarning("Binary protocol rejected a startup without TLS");
+                        return (null, null, true);
                     }
 
-                    await transport.WriteAsync(new byte[] { (byte)'S' }, cancellationToken);
-                    await transport.FlushAsync(cancellationToken);
+                    return (await ParseStartupMessageAsync(protocolVersion, payload), tlsStream, false);
+                }
 
-                    tlsStream = new SslStream(transport, leaveInnerStreamOpen: false);
-                    try
-                    {
-                        await tlsStream.AuthenticateAsServerAsync(
-                            new SslServerAuthenticationOptions
-                            {
-                                ServerCertificate = _tlsOptions.ServerCertificate,
-                                EnabledSslProtocols = _tlsOptions.EnabledProtocols,
-                                ClientCertificateRequired = false,
-                                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                            },
-                            cancellationToken);
-                    }
-                    catch (Exception ex) when (IsTlsHandshakePeerClose(ex))
-                    {
-                        _logger.LogInformation("Binary protocol client disconnected during TLS handshake");
-                        await DisposeTlsQuietlyAsync(tlsStream);
-                        tlsStream = null;
-                        return (null, null, false);
-                    }
+                var negotiation = await HandleNegotiationPacketAsync(
+                    transport, tlsStream, protocolVersion, payload, cancellationToken);
+                if (negotiation.Terminate)
+                {
+                    return (null, negotiation.TlsStream, false);
+                }
 
+                if (negotiation.TlsStream is not null)
+                {
+                    tlsStream = negotiation.TlsStream;
                     stream = tlsStream;
-                    continue;
                 }
-
-                if (protocolVersion == GssEncRequestCode)
-                {
-                    if (tlsStream is not null || payload.Length != 4)
-                    {
-                        return (null, tlsStream, false);
-                    }
-
-                    await transport.WriteAsync(new byte[] { (byte)'N' }, cancellationToken);
-                    await transport.FlushAsync(cancellationToken);
-                    continue;
-                }
-
-                if (protocolVersion == CancelRequestCode)
-                {
-                    using var cancelStream = new MemoryStream(payload, 4, payload.Length - 4);
-                    await HandleCancelRequestAsync(cancelStream);
-                    return (null, tlsStream, false);
-                }
-
-                if (protocolVersion != ProtocolVersion3)
-                {
-                    _logger.LogWarning("Unsupported protocol version: {Version}", protocolVersion);
-                    return (null, tlsStream, false);
-                }
-
-                if (tlsStream is null)
-                {
-                    _logger.LogWarning("Binary protocol rejected a startup without TLS");
-                    return (null, null, true);
-                }
-
-                // Parse startup parameters (everything after the 4-byte version)
-                var parameters = new Dictionary<string, string>();
-                using var paramStream = new MemoryStream(payload, 4, payload.Length - 4);
-                while (paramStream.Position < paramStream.Length)
-                {
-                    var key = await ReadNullTerminatedStringAsync(paramStream);
-                    if (string.IsNullOrEmpty(key))
-                    {
-                        break;
-                    }
-
-                    var value = await ReadNullTerminatedStringAsync(paramStream);
-                    parameters[key] = value;
-                }
-
-                return (new StartupMessage
-                {
-                    ProtocolVersion = protocolVersion,
-                    Parameters = parameters,
-                    Database = parameters.GetValueOrDefault("database", "master"),
-                    User = parameters.GetValueOrDefault("user", AnonymousUser)
-                }, tlsStream, false);
             }
 
             return (null, tlsStream, false);
@@ -460,6 +395,112 @@ public sealed class BinaryProtocolHandler(
             await DisposeTlsQuietlyAsync(tlsStream);
             throw;
         }
+    }
+
+    private async Task<(bool Terminate, SslStream? TlsStream)> HandleNegotiationPacketAsync(
+        Stream transport,
+        SslStream? currentTlsStream,
+        int protocolVersion,
+        byte[] payload,
+        CancellationToken cancellationToken)
+    {
+        if (protocolVersion == SslRequestCode)
+        {
+            if (currentTlsStream is not null || payload.Length != 4)
+            {
+                _logger.LogWarning("Invalid SSLRequest inside an established TLS connection");
+                return (true, currentTlsStream);
+            }
+
+            var upgradedStream = await UpgradeToTlsAsync(transport, cancellationToken);
+            return (upgradedStream is null, upgradedStream);
+        }
+
+        if (protocolVersion == GssEncRequestCode)
+        {
+            if (currentTlsStream is not null || payload.Length != 4)
+            {
+                return (true, currentTlsStream);
+            }
+
+            await transport.WriteAsync(new byte[] { (byte)'N' }, cancellationToken);
+            await transport.FlushAsync(cancellationToken);
+            return (false, currentTlsStream);
+        }
+
+        if (protocolVersion == CancelRequestCode)
+        {
+            using var cancelStream = new MemoryStream(payload, 4, payload.Length - 4);
+            await HandleCancelRequestAsync(cancelStream);
+            return (true, currentTlsStream);
+        }
+
+        _logger.LogWarning("Unsupported protocol version: {Version}", protocolVersion);
+        return (true, currentTlsStream);
+    }
+
+    private async Task<SslStream?> UpgradeToTlsAsync(Stream transport, CancellationToken cancellationToken)
+    {
+        await transport.WriteAsync(new byte[] { (byte)'S' }, cancellationToken);
+        await transport.FlushAsync(cancellationToken);
+
+        var tlsStream = new SslStream(transport, leaveInnerStreamOpen: false);
+        var peerClosedDuringHandshake = false;
+        try
+        {
+            await tlsStream.AuthenticateAsServerAsync(
+                new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = _tlsOptions.ServerCertificate,
+                    EnabledSslProtocols = _tlsOptions.EnabledProtocols,
+                    ClientCertificateRequired = false,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                },
+                cancellationToken);
+        }
+        catch (Exception ex) when (IsTlsHandshakePeerClose(ex))
+        {
+            peerClosedDuringHandshake = true;
+        }
+        catch
+        {
+            await DisposeTlsQuietlyAsync(tlsStream);
+            throw;
+        }
+
+        if (peerClosedDuringHandshake)
+        {
+            _logger.LogInformation("Binary protocol client disconnected during TLS handshake");
+            await DisposeTlsQuietlyAsync(tlsStream);
+            return null;
+        }
+
+        return tlsStream;
+    }
+
+    private static async Task<StartupMessage> ParseStartupMessageAsync(int protocolVersion, byte[] payload)
+    {
+        var parameters = new Dictionary<string, string>();
+        using var paramStream = new MemoryStream(payload, 4, payload.Length - 4);
+        while (paramStream.Position < paramStream.Length)
+        {
+            var key = await ReadNullTerminatedStringAsync(paramStream);
+            if (string.IsNullOrEmpty(key))
+            {
+                break;
+            }
+
+            var value = await ReadNullTerminatedStringAsync(paramStream);
+            parameters[key] = value;
+        }
+
+        return new StartupMessage
+        {
+            ProtocolVersion = protocolVersion,
+            Parameters = parameters,
+            Database = parameters.GetValueOrDefault("database", "master"),
+            User = parameters.GetValueOrDefault("user", AnonymousUser)
+        };
     }
 
     /// <summary>
@@ -698,6 +739,7 @@ public sealed class BinaryProtocolHandler(
             // Answering 53300 (too_many_connections) with the PostgreSQL text tells the client why, instead of the
             // 08006 "connection failure" that made the log read "Authentication failed for user …".
             _logger.LogWarning(
+                ex,
                 "Binary protocol connection refused for user '{User}': {Code} — {Message}",
                 LogText.OneLine(startup.User),
                 ex.Code,
@@ -729,12 +771,13 @@ public sealed class BinaryProtocolHandler(
             var passwordMessage = await reader.ReadMessageAsync(MaxPasswordMessageLength, cancellationToken);
             return passwordMessage is null ? null : ReadPassword(passwordMessage);
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException ex)
         {
             _logger.LogWarning(
+                ex,
                 "Binary protocol client sent an invalid password message for user '{User}'",
                 LogText.OneLine(user));
-            await writer.WriteFatalErrorResponseAsync("08P01", "expected password message", cancellationToken);
+            await writer.WriteFatalErrorResponseAsync(ProtocolViolationState, "expected password message", cancellationToken);
             return null;
         }
     }
@@ -818,7 +861,7 @@ public sealed class BinaryProtocolHandler(
                     _metricsCollector.RecordProtocolMessage("binary", "Unknown", isError: true);
                     _metricsCollector.RecordFailedRequest("binary/unknown", "PROTOCOL_ERROR");
                     _logger.LogWarning("Unknown message type: {Type}", (char)message.Type);
-                    await writer.WriteErrorResponseAsync("08P01", "protocol error", cancellationToken);
+                    await writer.WriteErrorResponseAsync(ProtocolViolationState, "protocol error", cancellationToken);
                     break;
             }
         }
@@ -2243,7 +2286,7 @@ public sealed class BinaryProtocolHandler(
         var kind = (char)message.Payload[0];
         if (kind is not ('S' or 'P'))
         {
-            await writer.WriteErrorResponseAsync("08P01", $"invalid DESCRIBE message subtype {(int)kind}", cancellationToken);
+            await writer.WriteErrorResponseAsync(ProtocolViolationState, $"invalid DESCRIBE message subtype {(int)kind}", cancellationToken);
             return;
         }
 

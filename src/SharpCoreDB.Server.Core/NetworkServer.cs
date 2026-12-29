@@ -142,36 +142,48 @@ public sealed class NetworkServer(
         _binaryAcceptLoop = null;
         if (acceptLoop is not null)
         {
+            var acceptLoopTimedOut = false;
             try
             {
-                await acceptLoop.WaitAsync(TimeSpan.FromSeconds(5));
+                await acceptLoop.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
             }
             catch (TimeoutException)
             {
-                _logger.LogWarning("Timed out waiting for the binary protocol accept loop to stop.");
+                acceptLoopTimedOut = true;
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
             {
                 // The listener was stopped as part of shutdown.
+            }
+
+            if (acceptLoopTimedOut)
+            {
+                _logger.LogWarning("Timed out waiting for the binary protocol accept loop to stop.");
             }
         }
 
         var binaryConnections = _binaryConnectionTasks.Values.ToArray();
         if (binaryConnections.Length > 0)
         {
+            var connectionsTimedOut = false;
             try
             {
-                await Task.WhenAll(binaryConnections).WaitAsync(TimeSpan.FromSeconds(10));
+                await Task.WhenAll(binaryConnections).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
             }
             catch (TimeoutException)
             {
-                _logger.LogWarning(
-                    "Timed out waiting for {Count} binary protocol connection(s) to stop.",
-                    binaryConnections.Length);
+                connectionsTimedOut = true;
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException or IOException)
             {
                 // A connection that ends with shutdown cancellation needs no further action.
+            }
+
+            if (connectionsTimedOut)
+            {
+                _logger.LogWarning(
+                    "Timed out waiting for {Count} binary protocol connection(s) to stop.",
+                    binaryConnections.Length);
             }
         }
 
