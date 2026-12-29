@@ -349,106 +349,154 @@ public sealed class BinaryProtocolHandler(
         Stream stream = transport;
         SslStream? tlsStream = null;
 
-        while (!cancellationToken.IsCancellationRequested)
+        try
         {
-            var packet = await ReadStartupPacketAsync(stream, cancellationToken);
-            if (packet is null)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                return (null, tlsStream, false); // Connection closed or invalid
-            }
-
-            var (protocolVersion, payload) = packet.Value;
-
-            if (protocolVersion == SslRequestCode)
-            {
-                if (tlsStream is not null || payload.Length != 4)
+                var packet = await ReadStartupPacketAsync(stream, cancellationToken);
+                if (packet is null)
                 {
-                    _logger.LogWarning("Invalid SSLRequest inside an established TLS connection");
+                    return (null, tlsStream, false); // Connection closed or invalid
+                }
+
+                var (protocolVersion, payload) = packet.Value;
+
+                if (protocolVersion == SslRequestCode)
+                {
+                    if (tlsStream is not null || payload.Length != 4)
+                    {
+                        _logger.LogWarning("Invalid SSLRequest inside an established TLS connection");
+                        return (null, tlsStream, false);
+                    }
+
+                    await transport.WriteAsync(new byte[] { (byte)'S' }, cancellationToken);
+                    await transport.FlushAsync(cancellationToken);
+
+                    tlsStream = new SslStream(transport, leaveInnerStreamOpen: false);
+                    try
+                    {
+                        await tlsStream.AuthenticateAsServerAsync(
+                            new SslServerAuthenticationOptions
+                            {
+                                ServerCertificate = _tlsOptions.ServerCertificate,
+                                EnabledSslProtocols = _tlsOptions.EnabledProtocols,
+                                ClientCertificateRequired = false,
+                                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                            },
+                            cancellationToken);
+                    }
+                    catch (Exception ex) when (IsTlsHandshakePeerClose(ex))
+                    {
+                        _logger.LogInformation("Binary protocol client disconnected during TLS handshake");
+                        await DisposeTlsQuietlyAsync(tlsStream);
+                        tlsStream = null;
+                        return (null, null, false);
+                    }
+
+                    stream = tlsStream;
+                    continue;
+                }
+
+                if (protocolVersion == GssEncRequestCode)
+                {
+                    if (tlsStream is not null || payload.Length != 4)
+                    {
+                        return (null, tlsStream, false);
+                    }
+
+                    await transport.WriteAsync(new byte[] { (byte)'N' }, cancellationToken);
+                    await transport.FlushAsync(cancellationToken);
+                    continue;
+                }
+
+                if (protocolVersion == CancelRequestCode)
+                {
+                    using var cancelStream = new MemoryStream(payload, 4, payload.Length - 4);
+                    await HandleCancelRequestAsync(cancelStream);
                     return (null, tlsStream, false);
                 }
 
-                await transport.WriteAsync(new byte[] { (byte)'S' }, cancellationToken);
-                await transport.FlushAsync(cancellationToken);
-
-                tlsStream = new SslStream(transport, leaveInnerStreamOpen: false);
-                try
+                if (protocolVersion != ProtocolVersion3)
                 {
-                    await tlsStream.AuthenticateAsServerAsync(
-                        new SslServerAuthenticationOptions
-                        {
-                            ServerCertificate = _tlsOptions.ServerCertificate,
-                            EnabledSslProtocols = _tlsOptions.EnabledProtocols,
-                            ClientCertificateRequired = false,
-                            CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                        },
-                        cancellationToken);
-                }
-                catch
-                {
-                    await tlsStream.DisposeAsync();
-                    throw;
-                }
-
-                stream = tlsStream;
-                continue;
-            }
-
-            if (protocolVersion == GssEncRequestCode)
-            {
-                if (tlsStream is not null || payload.Length != 4)
-                {
+                    _logger.LogWarning("Unsupported protocol version: {Version}", protocolVersion);
                     return (null, tlsStream, false);
                 }
 
-                await transport.WriteAsync(new byte[] { (byte)'N' }, cancellationToken);
-                await transport.FlushAsync(cancellationToken);
-                continue;
-            }
-
-            if (protocolVersion == CancelRequestCode)
-            {
-                using var cancelStream = new MemoryStream(payload, 4, payload.Length - 4);
-                await HandleCancelRequestAsync(cancelStream);
-                return (null, tlsStream, false);
-            }
-
-            if (protocolVersion != ProtocolVersion3)
-            {
-                _logger.LogWarning("Unsupported protocol version: {Version}", protocolVersion);
-                return (null, tlsStream, false);
-            }
-
-            if (tlsStream is null)
-            {
-                _logger.LogWarning("Binary protocol rejected a startup without TLS");
-                return (null, null, true);
-            }
-
-            // Parse startup parameters (everything after the 4-byte version)
-            var parameters = new Dictionary<string, string>();
-            using var paramStream = new MemoryStream(payload, 4, payload.Length - 4);
-            while (paramStream.Position < paramStream.Length)
-            {
-                var key = await ReadNullTerminatedStringAsync(paramStream);
-                if (string.IsNullOrEmpty(key))
+                if (tlsStream is null)
                 {
-                    break;
+                    _logger.LogWarning("Binary protocol rejected a startup without TLS");
+                    return (null, null, true);
                 }
 
-                var value = await ReadNullTerminatedStringAsync(paramStream);
-                parameters[key] = value;
+                // Parse startup parameters (everything after the 4-byte version)
+                var parameters = new Dictionary<string, string>();
+                using var paramStream = new MemoryStream(payload, 4, payload.Length - 4);
+                while (paramStream.Position < paramStream.Length)
+                {
+                    var key = await ReadNullTerminatedStringAsync(paramStream);
+                    if (string.IsNullOrEmpty(key))
+                    {
+                        break;
+                    }
+
+                    var value = await ReadNullTerminatedStringAsync(paramStream);
+                    parameters[key] = value;
+                }
+
+                return (new StartupMessage
+                {
+                    ProtocolVersion = protocolVersion,
+                    Parameters = parameters,
+                    Database = parameters.GetValueOrDefault("database", "master"),
+                    User = parameters.GetValueOrDefault("user", AnonymousUser)
+                }, tlsStream, false);
             }
 
-            return (new StartupMessage
+            return (null, tlsStream, false);
+        }
+        catch
+        {
+            // The caller never receives a TLS stream when negotiation throws, so this method owns its cleanup.
+            await DisposeTlsQuietlyAsync(tlsStream);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Returns true when a TLS handshake failure is the peer closing or resetting the transport, rather than a
+    /// server certificate or configuration failure.
+    /// </summary>
+    private static bool IsTlsHandshakePeerClose(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is IOException or EndOfStreamException or SocketException)
             {
-                ProtocolVersion = protocolVersion,
-                Parameters = parameters,
-                Database = parameters.GetValueOrDefault("database", "master"),
-                User = parameters.GetValueOrDefault("user", AnonymousUser)
-            }, tlsStream, false);
+                return true;
+            }
         }
 
-        return (null, tlsStream, false);
+        return false;
+    }
+
+    /// <summary>
+    /// Disposes a TLS stream during failure handling without replacing the exception that caused the cleanup.
+    /// </summary>
+    private static async Task DisposeTlsQuietlyAsync(SslStream? tlsStream)
+    {
+        if (tlsStream is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await tlsStream.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or AuthenticationException)
+        {
+            // The transport is already failing; cleanup must preserve the original failure.
+        }
     }
 
     /// <summary>
@@ -498,23 +546,9 @@ public sealed class BinaryProtocolHandler(
             // Do not reveal whether the user or database exists before credentials are verified.
             await writer.WriteAuthenticationCleartextPasswordAsync(cancellationToken);
 
-            var passwordMessage = await reader.ReadMessageAsync(cancellationToken);
-            if (passwordMessage is null)
+            var password = await ReadPasswordAsync(reader, writer, startup.User, cancellationToken);
+            if (password is null)
             {
-                return null;
-            }
-
-            string password;
-            try
-            {
-                password = ReadPassword(passwordMessage);
-            }
-            catch (InvalidDataException)
-            {
-                _logger.LogWarning(
-                    "Binary protocol client sent an invalid password message for user '{User}'",
-                    LogText.OneLine(startup.User));
-                await writer.WriteFatalErrorResponseAsync("08P01", "expected password message", cancellationToken);
                 return null;
             }
 
@@ -676,6 +710,31 @@ public sealed class BinaryProtocolHandler(
         {
             _logger.LogError(ex, "Authentication failed for user {User}", startup.User);
             await writer.WriteFatalErrorResponseAsync("08006", "connection failure", cancellationToken);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the one PasswordMessage the server accepts before authentication, with a strict allocation bound
+    /// so an unauthenticated client cannot make the listener allocate an arbitrary payload.
+    /// </summary>
+    private async Task<string?> ReadPasswordAsync(
+        BinaryProtocolReader reader,
+        BinaryProtocolWriter writer,
+        string user,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var passwordMessage = await reader.ReadMessageAsync(MaxPasswordMessageLength, cancellationToken);
+            return passwordMessage is null ? null : ReadPassword(passwordMessage);
+        }
+        catch (InvalidDataException)
+        {
+            _logger.LogWarning(
+                "Binary protocol client sent an invalid password message for user '{User}'",
+                LogText.OneLine(user));
+            await writer.WriteFatalErrorResponseAsync("08P01", "expected password message", cancellationToken);
             return null;
         }
     }
@@ -3385,8 +3444,17 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
     /// <summary>
     /// Reads a protocol message.
     /// </summary>
-    public async Task<ProtocolMessage?> ReadMessageAsync(CancellationToken cancellationToken = default)
+    public Task<ProtocolMessage?> ReadMessageAsync(CancellationToken cancellationToken = default)
+        => ReadMessageAsync(maxPayloadLength: int.MaxValue, cancellationToken);
+
+    /// <summary>
+    /// Reads a protocol message whose payload may not exceed <paramref name="maxPayloadLength"/> bytes. The length
+    /// is validated before the payload is allocated, which keeps pre-authentication reads strictly bounded.
+    /// </summary>
+    public async Task<ProtocolMessage?> ReadMessageAsync(int maxPayloadLength, CancellationToken cancellationToken = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxPayloadLength);
+
         // Read message type (1 byte)
         var typeBuffer = new byte[1];
         var bytesRead = await ReadFromSocketAsync(typeBuffer, cancellationToken);
@@ -3398,7 +3466,18 @@ public sealed class BinaryProtocolReader(Stream stream) : IDisposable
         // Read message length (4 bytes, big-endian)
         var lengthBuffer = new byte[4];
         await ReadExactlyFromSocketAsync(lengthBuffer, cancellationToken);
-        var length = BinaryPrimitives.ReadInt32BigEndian(lengthBuffer) - 4; // Length includes itself
+        var encodedLength = BinaryPrimitives.ReadInt32BigEndian(lengthBuffer);
+        if (encodedLength < 4)
+        {
+            throw new InvalidDataException($"Invalid PostgreSQL message length: {encodedLength}.");
+        }
+
+        var length = encodedLength - 4; // Length includes itself
+        if (length > maxPayloadLength)
+        {
+            throw new InvalidDataException(
+                $"PostgreSQL message payload length {length} exceeds the allowed maximum of {maxPayloadLength} bytes.");
+        }
 
         // Read payload
         var payload = new byte[length];

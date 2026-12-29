@@ -58,6 +58,28 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task HandleConnectionAsync_WithOversizedPasswordMessage_ShouldRejectBeforeReadingPayload()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await stream.WriteAsync(StartupPacket("admin", "testdb"), cancellationToken);
+            var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
+            Assert.Equal((byte)'R', challenge.Type);
+
+            // Declare a 1025-byte payload (above the 1024-byte authentication bound) but send no payload bytes.
+            var oversizedHeader = new byte[5];
+            oversizedHeader[0] = (byte)'p';
+            BinaryPrimitives.WriteInt32BigEndian(oversizedHeader.AsSpan(1, 4), 4 + 1025);
+            await stream.WriteAsync(oversizedHeader, cancellationToken);
+
+            return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+        });
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("08P01", error["C"]);
+    }
+
+    [Fact]
     public async Task HandleConnectionAsync_WithWrongPassword_ShouldReturnFatalAuthenticationError()
     {
         var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>

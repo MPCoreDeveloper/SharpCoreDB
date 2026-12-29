@@ -90,6 +90,40 @@ public sealed class BinaryProtocolDisconnectTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task HandleConnectionAsync_WhenClientClosesAfterSslRequest_ReportsDisconnectWithoutFailure()
+    {
+        var logger = new CapturingLogger();
+        var metrics = _fixture.GetMetricsCollector();
+        var failedRequestsBefore = metrics.GetSnapshot().FailedRequests;
+
+        await RunHandlerSessionAsync(logger, async (endpoint, cancellationToken) =>
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(endpoint.Address, endpoint.Port, cancellationToken);
+            await using var stream = client.GetStream();
+            var sslRequest = new byte[8];
+            BinaryPrimitives.WriteInt32BigEndian(sslRequest.AsSpan(0, 4), 8);
+            BinaryPrimitives.WriteInt32BigEndian(sslRequest.AsSpan(4, 4), 80877103);
+            await stream.WriteAsync(sslRequest, cancellationToken);
+            var response = new byte[1];
+            await stream.ReadExactlyAsync(response, cancellationToken);
+            Assert.Equal((byte)'S', response[0]);
+            client.Close();
+        });
+
+        var entries = string.Join(" | ", logger.Entries.Select(static entry => $"{entry.Level}: {entry.Message}"));
+        Assert.True(logger.Entries.All(static entry => entry.Level < LogLevel.Error), entries);
+        Assert.DoesNotContain(
+            logger.Entries,
+            entry => entry.Exception is SocketException or IOException or System.Security.Authentication.AuthenticationException);
+        Assert.Equal(failedRequestsBefore, metrics.GetSnapshot().FailedRequests);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Information
+                && entry.Message.Contains("disconnected", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task ConverseAsync_WhenTheConversationThrows_PropagatesItAndLeavesNoLiveHandlerBehind()
     {
         // Issue #701: a conversation that threw used to skip client.Close() and `await serverTask`, leaving the handler
