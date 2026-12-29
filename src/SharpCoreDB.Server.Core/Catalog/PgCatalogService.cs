@@ -5,6 +5,7 @@
 
 using Microsoft.Extensions.Logging;
 using SharpCoreDB.Interfaces;
+using SharpCoreDB.Server.Core;
 using System.Text.RegularExpressions;
 
 namespace SharpCoreDB.Server.Core.Catalog;
@@ -212,6 +213,13 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
         var (database, databaseName, userName) = context;
         var normalized = NormalizeSql(sql);
         columnTypes = [];
+
+        if (PgWireSql.WriteCommand(sql) is not null)
+        {
+            rows = [];
+            columns = [];
+            return false;
+        }
 
         if (TryHandleScalarQuery(normalized, databaseName, userName, out rows, out columns, out columnTypes))
         {
@@ -541,14 +549,48 @@ public sealed class PgCatalogService(ILogger<PgCatalogService> logger)
     private static string TruncateSql(string sql)
         => sql.Length > 80 ? sql[..80] + "…" : sql;
 
-    private static string? DetectCatalogSource(string normalized)
+    private static string? DetectCatalogSource(string sql)
     {
-        var matched = KnownCatalogSources
-            .Where(source => normalized.Contains(source, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(source => source.Length)
-            .FirstOrDefault();
+        foreach (var source in PgCatalogQuery.GetTableSources(sql))
+        {
+            var matched = MatchCatalogSource(source);
+            if (matched is not null)
+            {
+                return matched;
+            }
+        }
 
-        return matched;
+        return null;
+    }
+
+    /// <summary>Whether <paramref name="source"/> names a catalog table this service serves.</summary>
+    internal static bool IsCatalogSource(PgTableSource source) => MatchCatalogSource(source) is not null;
+
+    private static string? MatchCatalogSource(PgTableSource source)
+    {
+        if (source.Schema is not null)
+        {
+            if (source.Schema.Equals("pg_catalog", StringComparison.OrdinalIgnoreCase))
+            {
+                var qualified = source.Schema + "." + source.Name;
+                if (KnownCatalogSources.Contains(qualified))
+                {
+                    return qualified;
+                }
+
+                return KnownCatalogSources.Contains(source.Name) ? source.Name : null;
+            }
+
+            if (!source.Schema.Equals("information_schema", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var informationSchema = source.Schema + "." + source.Name;
+            return KnownCatalogSources.Contains(informationSchema) ? informationSchema : null;
+        }
+
+        return KnownCatalogSources.Contains(source.Name) ? source.Name : null;
     }
 
     internal static Dictionary<string, object?> PgTypeRow(string oid, string name, string typtype, string typcat, string typelem = "0")

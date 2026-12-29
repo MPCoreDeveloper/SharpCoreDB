@@ -1791,6 +1791,11 @@ public sealed class BinaryProtocolHandler(
             return ran ? StatementOutcome.Completed : StatementOutcome.Failed;
         }
 
+        if (await RefuseCatalogQueryReadingProtectedTableAsync(statement, session, writer, cancellationToken))
+        {
+            return StatementOutcome.Failed;
+        }
+
         // Intercept pg_catalog / information_schema queries before reaching the engine
         if (_pgCatalogService.TryHandleCatalogQuery(
                 statement,
@@ -2129,6 +2134,11 @@ public sealed class BinaryProtocolHandler(
             return;
         }
 
+        if (await RefuseCatalogQueryReadingProtectedTableAsync(portal.Sql, session, writer, cancellationToken))
+        {
+            return;
+        }
+
         // Intercept pg_catalog / information_schema queries via extended query protocol
         if (_pgCatalogService.TryHandleCatalogQuery(
                 portal.Sql,
@@ -2309,6 +2319,11 @@ public sealed class BinaryProtocolHandler(
 
         // A portal's columns go in the formats its Bind asked for; a statement's are not known yet, so text.
         IReadOnlyList<short> formats = kind == 'P' && portal is not null ? portal.ResultFormats : [];
+
+        if (portal is not null && await RefuseCatalogQueryReadingProtectedTableAsync(portal.Sql, session, writer, cancellationToken))
+        {
+            return;
+        }
 
         // A catalog query is answered by the catalog service, not the engine, at Execute too; describe its columns from
         // there, as Execute sends its rows without a RowDescription. A statement is not bound yet, so it runs with every
@@ -3118,6 +3133,57 @@ public sealed class BinaryProtocolHandler(
     /// </summary>
     private static string PolicyTenant(ClientSession session, PgWireTransaction transaction) =>
         transaction.Settings.GetValue(PgPolicySql.TenantSetting) is { Length: > 0 } tenant ? tenant : session.TenantId;
+
+    /// <summary>
+    /// Refuses a catalog query that also reads a user table protected by an enforced row-level policy: catalog queries
+    /// run through the catalog service instead of the engine's policy-filtered path, so the protected table must not
+    /// be readable through a mixed catalog query.
+    /// </summary>
+    private async Task<bool> RefuseCatalogQueryReadingProtectedTableAsync(
+        string sql,
+        ClientSession session,
+        BinaryProtocolWriter writer,
+        CancellationToken cancellationToken)
+    {
+        if (_rowLevelPolicyEngine is null)
+        {
+            return false;
+        }
+
+        var sources = PgCatalogQuery.GetTableSources(sql);
+        var hasCatalogSource = false;
+        foreach (var source in sources)
+        {
+            if (PgCatalogService.IsCatalogSource(source))
+            {
+                hasCatalogSource = true;
+                break;
+            }
+        }
+
+        if (!hasCatalogSource)
+        {
+            return false;
+        }
+
+        var databaseName = session.DatabaseInstance.Configuration.Name;
+        foreach (var source in sources)
+        {
+            if (PgCatalogService.IsCatalogSource(source) ||
+                !_rowLevelPolicyEngine.HasEnforcedPolicy(databaseName, source.Name))
+            {
+                continue;
+            }
+
+            await writer.WriteErrorResponseAsync(
+                "42501",
+                $"row-level security policy forbids reading protected table \"{source.Name}\" through a catalog query",
+                cancellationToken);
+            return true;
+        }
+
+        return false;
+    }
 
     /// <summary>Applies the row-level write policy to a write that returns rows, writing its denial; <c>true</c> when allowed.</summary>
     private async Task<bool> AllowWriteAsync(ClientSession session, PgWireTransaction transaction, string sql, BinaryProtocolWriter writer, CancellationToken cancellationToken)

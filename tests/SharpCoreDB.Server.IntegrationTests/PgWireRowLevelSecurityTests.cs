@@ -4,9 +4,11 @@
 // </copyright>
 
 using System.Globalization;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using SharpCoreDB.Server.Core.Security;
+using static SharpCoreDB.Server.IntegrationTests.BinaryProtocolTestClient;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
@@ -147,6 +149,96 @@ public sealed class PgWireRowLevelSecurityTests : IAsyncLifetime
         Assert.Equal(1, Assert.Single(visible)["id"]);
     }
 
+    [Theory]
+    [InlineData("SELECT id, tenant_id FROM rls_orders -- pg_class")]
+    [InlineData("SELECT id, tenant_id FROM rls_orders /* pg_catalog.pg_class */")]
+    [InlineData("SELECT id, tenant_id FROM rls_orders WHERE 'pg_class' <> ''")]
+    public async Task ACatalogNameInCommentOrStringLiteral_DoesNotBypassRowLevelPolicy(string sql)
+    {
+        await using var acme = await OpenAsync();
+        await SeedAsync(acme);
+        await ExecAsync(acme, "CREATE POLICY tenant_isolation ON rls_orders USING (tenant_id = current_tenant())");
+        await ExecAsync(acme, "SET app.tenant = 'acme'");
+
+        var rows = await QueryIdTenantsAsync(acme, sql);
+
+        Assert.Equal((1L, "acme"), Assert.Single(rows));
+    }
+
+    [Fact]
+    public async Task ACatalogNameInStringLiteral_OverExtendedProtocol_DoesNotBypassRowLevelPolicy()
+    {
+        await using var acme = await OpenAsync();
+        await SeedAsync(acme);
+        await ExecAsync(acme, "CREATE POLICY tenant_isolation ON rls_orders USING (tenant_id = current_tenant())");
+        await ExecAsync(acme, "SET app.tenant = 'acme'");
+
+        await using var command = new NpgsqlCommand(
+            "SELECT id, tenant_id FROM rls_orders WHERE @probe <> '' AND 'pg_class' <> ''",
+            acme);
+        command.Parameters.AddWithValue("probe", "x");
+        var rows = await ReadIdTenantsAsync(command);
+
+        Assert.Equal((1L, "acme"), Assert.Single(rows));
+    }
+
+    [Theory]
+    [InlineData("SELECT r.id, r.tenant_id FROM rls_orders r JOIN pg_catalog.pg_namespace s ON s.nspname = 'public'")]
+    [InlineData("SELECT r.id, r.tenant_id FROM rls_orders r, pg_catalog.pg_namespace s WHERE s.nspname = 'public'")]
+    [InlineData("SELECT r.id, r.tenant_id FROM rls_orders r WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_namespace s WHERE s.nspname = 'public')")]
+    public async Task ACatalogQueryThatAlsoReadsAProtectedTable_IsRefused(string sql)
+    {
+        await using var acme = await OpenAsync();
+        await SeedAsync(acme);
+        await ExecAsync(acme, "CREATE POLICY tenant_isolation ON rls_orders USING (tenant_id = current_tenant())");
+        await ExecAsync(acme, "SET app.tenant = 'acme'");
+
+        var simple = await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(acme, sql));
+        Assert.Equal("42501", simple.SqlState);
+    }
+
+    [Fact]
+    public async Task ACatalogNameInComment_OverSimpleQueryProtocol_DoesNotBypassRowLevelPolicy()
+    {
+        await using var setup = await OpenAsync();
+        await SeedAsync(setup);
+        await ExecAsync(setup, "CREATE POLICY tenant_isolation ON rls_orders USING (tenant_id = current_tenant())");
+
+        var (dataRows, errorState) = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await StartAsync(stream, cancellationToken);
+            _ = await QueryAsync(stream, "SET app.tenant = 'acme'", cancellationToken);
+            var commented = await QueryAsync(
+                stream,
+                "SELECT id, tenant_id FROM rls_orders -- pg_class",
+                cancellationToken);
+            var joined = await QueryAsync(
+                stream,
+                "SELECT r.id, r.tenant_id FROM rls_orders r JOIN pg_catalog.pg_namespace s ON s.nspname = 'public'",
+                cancellationToken);
+            return (commented.Count(static m => m.Type == (byte)'D'), SqlState(joined));
+        });
+
+        Assert.Equal(1, dataRows);
+        Assert.Equal("42501", errorState);
+    }
+
+    [Fact]
+    public async Task AJoinFromAProtectedTableToACatalogTable_OverExtendedProtocol_IsRefused()
+    {
+        await using var acme = await OpenAsync();
+        await SeedAsync(acme);
+        await ExecAsync(acme, "CREATE POLICY tenant_isolation ON rls_orders USING (tenant_id = current_tenant())");
+        await ExecAsync(acme, "SET app.tenant = 'acme'");
+
+        await using var command = new NpgsqlCommand(
+            "SELECT r.id, r.tenant_id FROM rls_orders r JOIN pg_catalog.pg_namespace s ON s.nspname = @schema",
+            acme);
+        command.Parameters.AddWithValue("schema", "public");
+        var extended = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteReaderAsync(Token));
+        Assert.Equal("42501", extended.SqlState);
+    }
+
     [Fact]
     public async Task DropPolicy_EndsEnforcement_AndIfExistsIsQuietAboutAMissingOne()
     {
@@ -210,6 +302,34 @@ public sealed class PgWireRowLevelSecurityTests : IAsyncLifetime
         }
 
         return ids;
+    }
+
+    private static Task<List<(long Id, string? Tenant)>> QueryIdTenantsAsync(NpgsqlConnection connection, string sql)
+        => ReadIdTenantsAsync(new NpgsqlCommand(sql, connection));
+
+    private static async Task<List<(long Id, string? Tenant)>> ReadIdTenantsAsync(NpgsqlCommand command)
+    {
+        await using (command)
+        await using (var reader = await command.ExecuteReaderAsync(Token))
+        {
+            var rows = new List<(long, string?)>();
+            while (await reader.ReadAsync(Token))
+            {
+                rows.Add((
+                    Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
+
+            return rows;
+        }
+    }
+
+    private static string? SqlState(List<BackendMessage> messages)
+    {
+        var error = messages.FirstOrDefault(static m => m.Type == (byte)'E');
+        return error.Payload is null
+            ? null
+            : Encoding.UTF8.GetString(error.Payload).Split('\0').FirstOrDefault(static f => f.StartsWith('C'))?[1..];
     }
 
     /// <summary>Seeds the shared table with one row per tenant, before any policy exists.</summary>
