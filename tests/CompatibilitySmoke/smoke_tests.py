@@ -305,19 +305,40 @@ def test_http_backup_roundtrip(
 
 def _make_ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     return ctx
 
 
+def _read_exact(sock, length: int) -> bytes:
+    """Read exactly ``length`` bytes from a SSL/TCP stream, which may return partial chunks."""
+    data = bytearray()
+    while len(data) < length:
+        chunk = sock.recv(length - len(data))
+        if not chunk:
+            raise RuntimeError("connection closed while reading a PostgreSQL message")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _read_backend_message(sock) -> bytes:
+    """Read one complete PostgreSQL backend message (type + length + payload)."""
+    header = _read_exact(sock, 5)
+    message_length = struct.unpack(">I", header[1:5])[0]
+    if message_length < 4:
+        raise RuntimeError(f"invalid PostgreSQL message length: {message_length}")
+    return header + _read_exact(sock, message_length - 4)
+
+
 def _send_startup_message(sock, user: str, database: str) -> bytes:
-    """Build and send a PostgreSQL startup message, return server response bytes."""
+    """Build and send a PostgreSQL startup message, return one complete server response message."""
     params = f"user\x00{user}\x00database\x00{database}\x00\x00"
     encoded = params.encode("utf-8")
     length = 4 + 4 + len(encoded)
     msg = struct.pack(">II", length, 196608) + encoded
     sock.sendall(msg)
-    return sock.recv(4096)
+    return _read_backend_message(sock)
 
 
 def test_binary_tcp_connect(host: str, port: int, report: SmokeReport) -> None:
