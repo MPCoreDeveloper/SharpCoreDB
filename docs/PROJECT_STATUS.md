@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.21 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.21 release on the main branch · ✅ 0 open issues · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 26, 2026
+**Version:** 2.3.22 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.22 release on the main branch · ⏳ #970 awaiting released-build rerun · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 29, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -13,18 +13,28 @@ sufficient. The rule and the commands that read the gate are in
 
 ## Current Status
 
-**The Sonar gate is green, read on `master` on 2026-12-12 before the 2.3.12 release.** `status = OK` on every
+**The Sonar gate is green, read on `master` on 2026-12-29 after merging the 2.3.22 preparation.** `status = OK` on every
 condition — `new_reliability_rating = 1`, `new_security_rating = 1`, `new_maintainability_rating = 1`,
-`new_duplicated_lines_density = 0.7`, `new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities**. Getting
-there was 2.3.12's security half: `master` at `333d8b83` had reported `status = ERROR` on `new_security_rating = 5` (E),
-from two vulnerabilities inside the new-code window with two older ones open beside them. All four were real sinks and
-all four are fixed at the sink (the metadata path oracle in `Database.ResolveDataFilePath`, the directory enumeration in
-`Database.PersistVectorArtifacts`, and the `File.Exists` probes in `SingleFileStorageProvider.Open` and the four
-`Storage` read members). That work also carries the standing rule that a project is only finished when Sonar is green —
-see the *Definition of done* block above and [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) ›
-*State 2026-12-12*.
+`new_duplicated_lines_density = 0.5`, `new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities**.
+The 2.3.22 work cleared the two `S6680` findings that had kept the gate red: the HTTP backup `database` name had been
+carried through the registry's dictionary lookup into `instance.Database.Flush()` and the fixed-width loops. The
+registry now resolves exact names from its untainted entries, with the same ordinal comparison and no engine hot-path
+change (`src/SharpCoreDB.Server.Core/DatabaseRegistry.cs`, PR #1111). Earlier, 2.3.12 had cleared four real security
+sinks — see [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) › *State 2026-12-29* and *State 2026-12-12*.
 
-The **current release is `2.3.21` (2026-12-26)** — **crash-atomic transactions on both layouts, SQL Server's
+The **current release is `2.3.22` (2026-12-29)** — **PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity**.
+PostgreSQL-wire sessions now require TLS and password authentication (GHSA-7fhm-ff59-2gx2) and support
+SCRAM-SHA-256; role/tenant/database-grant authorization and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp),
+and single-file wire `ROLLBACK` discards writes and DDL. SQL/JSON ships constructors, accessors, aggregates, path
+indexes and table-valued `json_each`/`json_tree` across the Native and T-SQL profiles; EF Core 11 gains JSON columns
+and SQL/JSON translations, vector mapping/search, temporal and complex-type mappings, ordered string aggregation and
+the full migrations generator. DiskANN indexes are configured/persisted with optional sq8 traversal, vector indexes
+stay in step with writes and filtered graph queries, covering and filtered B-tree indexes plus usage statistics land,
+and T-SQL/SQLite parity expands (one `WHERE` evaluator, DDL in transactions, trailing semicolons). Single-file
+`ROLLBACK` and registry-flush race fixes are pinned by `RollbackDurabilityTests` and
+`RegistryFlushTransactionBoundaryTests`. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.22]`.
+
+The **previous release was `2.3.21` (2026-12-26)** — **crash-atomic transactions on both layouts, SQL Server's
 covering-index DDL and grouped `ORDER BY` NULLS/COLLATE**. A process kill during a transaction no longer destroys or
 half-applies a database: single-file logs only the pages a transaction changes to a reused undo log
 (`<db>.scdb.txn.bak`, a header with the file's old length and a CRC per entry, one write and one flush per captured
@@ -34,10 +44,10 @@ was unlisted on NuGet). `CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`
 validated and stored with the definition (`PersistedIndexDto.IncludedColumns`), `information_schema.indexes` reports
 `included_columns`, and `CREATE CLUSTERED INDEX` is refused with its own message (#931). A grouped `ORDER BY` reads
 `NULLS FIRST|LAST` and `COLLATE`. Pinned by `TransactionCrashAtomicityTests`, `RandomKillLoopTests` and
-`CreateIndexIncludeClauseTests`. Core suite on the release tree: 10 081 tests, 0 failed, 1 skipped; **0 open issues**.
+`CreateIndexIncludeClauseTests`. Core suite on the release tree: 10 081 tests, 0 failed, 1 skipped.
 Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.21]`.
 
-The **previous release was `2.3.20` (2026-12-25)** — **a patch on the concurrent-writers release**: multi-writer
+The **2.3.20 release (2026-12-25)** was **a patch on the concurrent-writers release**: multi-writer
 transactions on the MVCC store for every embedded entry point (ADO.NET `BeginTransaction()`, SQL `BEGIN`, the engine
 API and EF Core, with per-connection handles; #927, #929), a single-writer directory refused as MultiWriter before
 anything is written, with `DatabaseFactory.ConvertToMultiWriter` to convert one (#926), and crash-atomic uncommitted

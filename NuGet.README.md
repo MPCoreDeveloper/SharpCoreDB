@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.21
+dotnet add package SharpCoreDB --version 2.3.22
 ```
 
 ```csharp
@@ -101,15 +101,16 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.21 (2026-12-26)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.22 (2026-12-29)** — the .NET 11 / C# 15 line on `master`.
 
-A patch that makes a crash harmless and SQL Server's index scripts run:
+A security, compatibility and provider release:
 
-- **A process kill during a transaction no longer destroys or half-applies data** — single-file logs only the pages a transaction changes to a reused undo log (`<db>.scdb.txn.bak`: a header with the file's old length, a CRC per entry, one write and one flush per captured range) and replays them on the next open; directory storage commits through one `batch.commit` journal whose end marker is the commit point. A 2.3.20 whole-file image is restored only after block-by-block verification. Pinned by `TransactionCrashAtomicityTests` and `RandomKillLoopTests` (issue #930).
-- **SQL Server's covering-index DDL is accepted** — `CREATE [UNIQUE] [NON]CLUSTERED INDEX … ON t (c) [USING BTREE|HASH] INCLUDE (c, …)`: the included columns are validated against the table, stored with the definition and reported in `information_schema.indexes.included_columns`, and `CREATE CLUSTERED INDEX` is refused with its own message (issue #931).
-- **Grouped `ORDER BY` reads `NULLS FIRST|LAST` and `COLLATE`** — `ORDER BY a NULLS LAST` and `ORDER BY b COLLATE NOCASE` on a grouped query are answered instead of refused, and a descending order places NULLs as declared.
+- **PostgreSQL-wire security hardening** — TLS and password authentication are required before startup (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256 is supported, role / tenant / database-grant authorization and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp), and a single-file wire `ROLLBACK` discards the transaction's writes and DDL.
+- **SQL/JSON, SQLite parity and durability** — JSON constructors, accessors, aggregates, path indexes and table-valued `json_each`/`json_tree`, plus ANSI and T-SQL JSON spellings; one `WHERE` evaluator across both layouts, DDL in transactions, trailing-semicolon and predicate fixes; single-file rollback and registry-flush race fixes (#970).
+- **EF Core 11 provider parity** — JSON columns (`ToJson`), SQL/JSON translations, vector mapping and search, temporal/complex-type mappings, ordered string aggregation and the migrations generator.
+- **Indexing, search and T-SQL** — persisted/configured DiskANN indexes with optional sq8 traversal, vector-index maintenance and filtered graph queries, covering and filtered B-tree indexes with index-usage statistics, and broad T-SQL syntax/function/catalog parity.
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.20 (2026-12-25)**, ran multi-writer transactions on the MVCC store for every embedded entry point (ADO.NET `BeginTransaction`, SQL `BEGIN`, the engine API and EF Core; issues #927, #929), refused a single-writer directory as MultiWriter with `DatabaseFactory.ConvertToMultiWriter` beside it (#926) and made uncommitted transactions crash-atomic on both layouts (#928).
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.21 (2026-12-26)**, made a process kill during a transaction harmless on both layouts (single-file undo log and directory `batch.commit` journal, #930), accepted SQL Server's covering-index DDL (`INCLUDE`, #931) and read `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

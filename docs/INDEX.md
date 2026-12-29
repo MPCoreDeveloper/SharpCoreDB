@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.21` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.22` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -23,7 +23,7 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.21]` (crash-atomic transactions on both layouts — the
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.22]` (PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; SQL/JSON constructors, accessors, aggregates, path indexes and table-valued `json_each`/`json_tree`; EF Core 11 provider parity including JSON columns, vector mapping and migrations; persisted/configured DiskANN and vector-index maintenance; covering and filtered indexes; broader T-SQL and SQLite parity; single-file rollback and registry-flush race fixes #970), `[2.3.21]` (crash-atomic transactions on both layouts — the
 single-file page-level undo log `<db>.scdb.txn.bak`, the directory `batch.commit` journal with its end marker and the
 block-by-block verification of a 2.3.20 image (#930) — SQL Server's covering-index DDL `CREATE [UNIQUE]
 [NON]CLUSTERED INDEX … INCLUDE (…)` with `information_schema.indexes.included_columns` (#931), and `NULLS FIRST|LAST` /

@@ -5,13 +5,13 @@
 
   **Dapper Integration · Health Checks · Repository Pattern · Bulk Operations · Performance Monitoring · FluentMigrator**
 
-  **Version:** 2.3.21
+  **Version:** 2.3.22
   **Status:** Production Ready
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
   [![.NET](https://img.shields.io/badge/.NET-10.0-blue.svg)](https://dotnet.microsoft.com/download)
   [![C#](https://img.shields.io/badge/C%23-14-blueviolet.svg)](https://learn.microsoft.com/dotnet/csharp/)
-  [![NuGet](https://img.shields.io/badge/NuGet-2.3.21-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
+  [![NuGet](https://img.shields.io/badge/NuGet-2.3.22-blue.svg)](https://www.nuget.org/packages/SharpCoreDB.Extensions)
 
 </div>
 
@@ -19,10 +19,10 @@
 
 Convenience extensions package for `SharpCoreDB`.
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -67,17 +67,17 @@ services.Configure<ProcessorOptions>(options =>
 
 Explicit configuration is preserved and is not overwritten by the extension.
 
-## Changes in v2.3.21
+## Changes in v2.3.22
 
-- Package/docs synchronized to `v2.3.21`
+- Package/docs synchronized to `v2.3.22`
 - Guidance updated for optional migration/health scenarios
 - FluentMigrator now defaults to SQLite syntax compatibility when using `AddSharpCoreDBFluentMigrator()`
-- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.21
+- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.22
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.21
+dotnet add package SharpCoreDB.Extensions --version 2.3.22
 ```
 
 ## Documentation

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.22] - 2026-12-29
+
 ### Fixed
 
 - **Security (GHSA-fp84-x53p-3jgg, issue #1089): PostgreSQL-wire sessions now enforce the configured role, tenant/database scope, and opt-in database grants on every read/write path.** Simple queries preflight every statement in the batch before executing the first; the extended protocol authorizes Parse, portal Describe, and Execute, including a second check after a mid-session grant revocation. Reader sessions are refused DML, DDL, row-locking clauses, `nextval`/`setval`, and policy administration with SQLSTATE `42501` without changing rows, schema, sequence values, locks, or policies; Writer sessions cannot perform Admin-only operations; Admin sessions retain configured access under the same grant rule. The binary startup CONNECT check and gRPC/REST/session grant checks now share the canonical opt-in grant decision, so grantless role-governed users retain access while grant-scoped users need a matching active grant. The endpoint also reports `is_superuser=on` only for Admin sessions. Pinned by `PgWireStatementClassifierTests`, `PgWireAuthorizationReaderTests`, `PgWireAuthorizationWriterTests`, `PgWireAuthorizationAdminTests`, `PgWireAuthorizationGrantTests`, `PgWireAuthorizationStateTests`, and `PgWireAuthorizationDecisionTests`.

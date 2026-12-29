@@ -5,7 +5,7 @@
 
   **ADO.NET Data Provider for SharpCoreDB**
 
-  **Version:** 2.3.21
+  **Version:** 2.3.22
   **Status:** Production Ready
 
   [![NuGet Version](https://img.shields.io/nuget/v/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
@@ -25,10 +25,10 @@ engine's `IDatabase` surface: `SqliteSyntaxOracleTests` compares every case thro
 SQLite on both storage layouts, and `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused
 statement leaves (issue #985). The provider's own tests live in `tests/SharpCoreDB.Tests`.
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 -  **Full ADO.NET Compliance** - Standard interfaces
@@ -44,9 +44,9 @@ statement leaves (issue #985). The provider's own tests live in `tests/SharpCore
 
 ---
 
-## Changes in v2.3.21
+## Changes in v2.3.22
 
-- Package version standardized to `v2.3.21`
+- Package version standardized to `v2.3.22`
 - Documentation refreshed to align with current provider behavior
 - Inherits core metadata durability and parser reliability fixes
 
@@ -55,7 +55,7 @@ statement leaves (issue #985). The provider's own tests live in `tests/SharpCore
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.21
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.22
 ```
 
 **Requirements:** .NET 11.0+
@@ -249,5 +249,5 @@ MIT License - See [LICENSE](../../LICENSE)
 
 ---
 
-**Last Updated:** April 26, 2026 | Version 2.3.21
+**Last Updated:** April 26, 2026 | Version 2.3.22
 

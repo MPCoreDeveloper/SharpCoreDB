@@ -2,13 +2,13 @@
 
 Graph traversal and pathfinding extension for `SharpCoreDB`.
 
-**Version:** `v2.3.21`
+**Version:** `v2.3.22`
 **Package:** `SharpCoreDB.Graph`
 
-## Patch updates in v2.3.21
+## Patch updates in v2.3.22
 
--  **Aligned package metadata and version references to the synchronized 2.3.21 release line.**
--  Inherits the core 2.3.21 engine changes: crash-atomic transactions on both layouts (#930), SQL Server's covering-index DDL (`CREATE [UNIQUE] [NON]CLUSTERED INDEX ... INCLUDE (...)`, #931) and `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+-  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
+-  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,17 +18,17 @@ Graph traversal and pathfinding extension for `SharpCoreDB`.
 - Traversal strategy optimization and metrics components
 - Hybrid graph/vector optimization integration points
 
-## Changes in v2.3.21
+## Changes in v2.3.22
 
-- Package release aligned to `v2.3.21`
+- Package release aligned to `v2.3.22`
 - Documentation updated to current graph package scope
-- Inherits the v2.3.21 engine improvements
+- Inherits the v2.3.22 engine improvements
 - Companion package `SharpCoreDB.Graph.Advanced` added for analytics + GraphRAG workflows
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Graph --version 2.3.21
+dotnet add package SharpCoreDB.Graph --version 2.3.22
 ```
 
 ## Documentation

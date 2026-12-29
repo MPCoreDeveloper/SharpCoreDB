@@ -1,11 +1,11 @@
 # SharpCoreDB NuGet Package
 
-This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.21 line).
+This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.22 line).
 
-## What's New in v2.3.21
+## What's New in v2.3.22
 
-- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.21).
-- Inherits the 2.3.21 engine improvements (crash-atomic transactions on both layouts, SQL Server's covering-index DDL and grouped ORDER BY NULLS/COLLATE).
+- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.22).
+- Inherits the 2.3.22 engine improvements (PostgreSQL-wire security, SQL/JSON, EF Core 11 parity, DiskANN/vector indexing, covering and filtered indexes and single-file rollback race fixes).
 - Zero breaking changes.
 
 ## Documentation
@@ -16,15 +16,15 @@ For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob
 
 See the main repository for usage examples.
 
-# SharpCoreDB.Extensions 2.3.21
+# SharpCoreDB.Extensions 2.3.22
 **Dapper Integration and ASP.NET Core Extensions**
 
 Dapper ORM integration and ASP.NET Core health check extensions for SharpCoreDB.
 
-##  What's New in v2.3.21
+##  What's New in v2.3.22
 
--  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.21)
--  Inherits the 2.3.21 engine improvements (crash-atomic transactions on both layouts, SQL Server's covering-index DDL and grouped ORDER BY NULLS/COLLATE).
+-  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.22)
+-  Inherits the 2.3.22 engine improvements (PostgreSQL-wire security, SQL/JSON, EF Core 11 parity, DiskANN/vector indexing, covering and filtered indexes and single-file rollback race fixes).
 -  `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
 -  Zero breaking changes
 
@@ -80,12 +80,12 @@ var userId = connection.QuerySingle<int>(
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.21
+dotnet add package SharpCoreDB.Extensions --version 2.3.22
 ```
 
-**Requires:** SharpCoreDB v2.3.21+
+**Requires:** SharpCoreDB v2.3.22+
 
 ---
 
-**Version:** 2.3.21 | **Status:**  Production Ready
+**Version:** 2.3.22 | **Status:**  Production Ready
 
