@@ -119,7 +119,7 @@ public sealed class BinaryProtocolResultFormatTests : IAsyncLifetime
                 DataRowCells(messages.Single(static m => m.Type == (byte)'D')));
         });
 
-    private static async Task CreateFixtureAsync(System.Net.Sockets.NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateFixtureAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS formats (id INTEGER, total REAL, big BIGINT, flag BOOLEAN, note TEXT, missing TEXT)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM formats", cancellationToken);

@@ -40,13 +40,16 @@ public sealed class BinaryProtocolDisconnectTests : IAsyncLifetime
         var metrics = _fixture.GetMetricsCollector();
         var failedRequestsBefore = metrics.GetSnapshot().FailedRequests;
 
-        // Act — send a valid startup message, then abort the socket before the server can answer.
+        // Act — negotiate TLS, send a startup message, then abort before answering the password challenge.
         await RunHandlerSessionAsync(logger, async (endpoint, cancellationToken) =>
         {
             using var socket = CreateAbortingSocket();
             await socket.ConnectAsync(endpoint, cancellationToken);
-            await socket.SendAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
-            socket.Close(); // SO_LINGER 0 → RST while the server writes the startup response
+            var networkStream = new NetworkStream(socket, ownsSocket: false);
+            await using var tlsStream = await NegotiateTlsAsync(networkStream, cancellationToken, leaveInnerStreamOpen: true);
+            await tlsStream.WriteAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
+            await tlsStream.FlushAsync(cancellationToken);
+            socket.Close(); // SO_LINGER 0 → RST while the server writes or awaits the password challenge
         });
 
         // Assert
@@ -62,19 +65,21 @@ public sealed class BinaryProtocolDisconnectTests : IAsyncLifetime
         var metrics = _fixture.GetMetricsCollector();
         var failedRequestsBefore = metrics.GetSnapshot().FailedRequests;
 
-        // Act — complete the handshake, then close the socket in the middle of a message.
+        // Act — complete TLS and password authentication, then close the socket in the middle of a message.
         await RunHandlerSessionAsync(logger, async (endpoint, cancellationToken) =>
         {
             using var socket = CreateAbortingSocket();
             await socket.ConnectAsync(endpoint, cancellationToken);
-            await socket.SendAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
-            await ReadUntilReadyForQueryAsync(socket, cancellationToken);
+            var networkStream = new NetworkStream(socket, ownsSocket: false);
+            await using var tlsStream = await NegotiateTlsAsync(networkStream, cancellationToken, leaveInnerStreamOpen: true);
+            _ = await StartAsync(tlsStream, cancellationToken);
 
             // Announce a 1000-byte query message but send only its header.
             var header = new byte[5];
             header[0] = (byte)'Q';
             BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1, 4), 1000);
-            await socket.SendAsync(header, cancellationToken);
+            await tlsStream.WriteAsync(header, cancellationToken);
+            await tlsStream.FlushAsync(cancellationToken);
 
             socket.Close(); // RST with the message half-sent
         });
@@ -159,39 +164,6 @@ public sealed class BinaryProtocolDisconnectTests : IAsyncLifetime
         {
             LingerState = new LingerOption(enable: true, seconds: 0),
         };
-
-    private static async Task ReadUntilReadyForQueryAsync(Socket socket, CancellationToken cancellationToken)
-    {
-        var header = new byte[5];
-        while (true)
-        {
-            await ReadExactlyAsync(socket, header, cancellationToken);
-
-            var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1, 4)) - 4;
-            var payload = new byte[length];
-            if (length > 0)
-            {
-                await ReadExactlyAsync(socket, payload, cancellationToken);
-            }
-
-            if (header[0] == (byte)'Z')
-            {
-                return;
-            }
-        }
-    }
-
-    private static async Task ReadExactlyAsync(Socket socket, byte[] buffer, CancellationToken cancellationToken)
-    {
-        var offset = 0;
-        while (offset < buffer.Length)
-        {
-            var read = await socket.ReceiveAsync(
-                buffer.AsMemory(offset, buffer.Length - offset), SocketFlags.None, cancellationToken);
-            Assert.NotEqual(0, read);
-            offset += read;
-        }
-    }
 
     private static byte[] CreateStartupPacket(string user, string database)
     {

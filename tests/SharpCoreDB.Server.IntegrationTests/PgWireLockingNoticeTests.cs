@@ -347,7 +347,7 @@ public sealed class PgWireLockingNoticeTests : IAsyncLifetime
     }
 
     /// <summary>Runs one raw-protocol conversation and returns what the last statement answered.</summary>
-    private Task<List<BackendMessage>> RawQueryAsync(Func<NetworkStream, CancellationToken, Task<List<BackendMessage>>> conversation) =>
+    private Task<List<BackendMessage>> RawQueryAsync(Func<Stream, CancellationToken, Task<List<BackendMessage>>> conversation) =>
         ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
             await StartAsync(stream, cancellationToken);
@@ -355,7 +355,7 @@ public sealed class PgWireLockingNoticeTests : IAsyncLifetime
         });
 
     /// <summary>Creates the jobs table and puts four ready rows in it.</summary>
-    private static async Task SeedJobsAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task SeedJobsAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, $"CREATE TABLE IF NOT EXISTS {Table} (id INTEGER PRIMARY KEY, state TEXT NOT NULL, worker TEXT)", cancellationToken);
         _ = await QueryAsync(stream, $"DELETE FROM {Table}", cancellationToken);

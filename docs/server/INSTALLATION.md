@@ -87,7 +87,7 @@ The `docker-compose.yml` exposes two ports:
 | 5001 | gRPC (HTTP/2 + HTTP/3) | Primary protocol — high-performance streaming |
 | 8443 | HTTPS REST API | Secondary — JSON/HTTP for web clients |
 | 8443 | WebSocket (`/ws`) | Tertiary — real-time JSON streaming |
-| 5433 | PostgreSQL wire (binary) | External — `EnableBinaryProtocol`, on by default; add `-p 5433:5433` (the image `EXPOSE`s it) |
+| 5433 | PostgreSQL wire (binary) | Opt-in — set `EnableBinaryProtocol=true` (TLS and password authentication are enforced); add `-p 5433:5433` |
 
 #### Environment Variables
 

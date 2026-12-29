@@ -28,8 +28,11 @@ public sealed class ServerConfiguration
     /// <summary>Enable HTTP/3 (QUIC) for gRPC endpoint in addition to HTTP/2.</summary>
     public bool EnableGrpcHttp3 { get; init; } = true;
 
-    /// <summary>Enable PostgreSQL-compatible binary protocol listener.</summary>
-    public bool EnableBinaryProtocol { get; init; } = true;
+    /// <summary>
+    /// Enable the PostgreSQL-compatible binary protocol listener. Disabled by default because it exposes
+    /// an additional network endpoint; enable it only when PostgreSQL-wire clients need it.
+    /// </summary>
+    public bool EnableBinaryProtocol { get; init; }
 
     /// <summary>Binary protocol TCP port (PostgreSQL compatible default: 5433).</summary>
     public int BinaryProtocolPort { get; init; } = 5433;

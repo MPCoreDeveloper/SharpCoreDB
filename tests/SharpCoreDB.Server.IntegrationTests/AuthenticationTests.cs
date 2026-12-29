@@ -62,6 +62,29 @@ public sealed class AuthenticationTests : IClassFixture<TestServerFixture>
     }
 
     [Fact]
+    public void AuthenticateForBinaryProtocol_ValidCredentials_ReturnsConfiguredRoleWithoutToken()
+    {
+        var authService = CreateAuthService();
+
+        var result = authService.AuthenticateForBinaryProtocol("writer", "writer123");
+
+        Assert.True(result.IsAuthenticated);
+        Assert.Equal(DatabaseRole.Writer, result.Role);
+        Assert.Null(result.Token);
+    }
+
+    [Fact]
+    public void AuthenticateForBinaryProtocol_InvalidPassword_ReturnsFailed()
+    {
+        var authService = CreateAuthService();
+
+        var result = authService.AuthenticateForBinaryProtocol("admin", "wrong-password");
+
+        Assert.False(result.IsAuthenticated);
+        Assert.Null(result.Token);
+    }
+
+    [Fact]
     public void Authenticate_InvalidPassword_ReturnsFailed()
     {
         var authService = CreateAuthService();

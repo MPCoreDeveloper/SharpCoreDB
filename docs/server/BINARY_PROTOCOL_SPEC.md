@@ -14,7 +14,7 @@ The SharpCoreDB binary protocol provides PostgreSQL-compatible wire protocol sup
 ### Key Features
 - **PostgreSQL Compatible:** Works with existing PostgreSQL clients and drivers
 - **High Performance:** Binary serialization, streaming results
-- **Secure:** TLS-only, no plain text connections
+- **Secure:** TLS-only, no plain text connections; clients authenticate with a configured username and password over TLS (cleartext password challenge inside the encrypted channel)
 - **Extensible:** Custom message types for SharpCoreDB features
 
 ---

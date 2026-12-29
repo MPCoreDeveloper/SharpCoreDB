@@ -14,6 +14,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 
 namespace SharpCoreDB.Server.Core;
 
@@ -60,6 +61,7 @@ public sealed class NetworkServer(
     // Protocol handlers
     private TcpListener? _binaryProtocolListener;
     private BinaryProtocolHandler? _binaryProtocolHandler;
+    private X509Certificate2? _binaryProtocolCertificate;
 
     /// <summary>
     /// Gets the server status.
@@ -287,25 +289,30 @@ public sealed class NetworkServer(
         // the SQL surface (CREATE POLICY …) writes through the same repository, so a policy survives a restart.
         await _rowLevelPolicyRepository.InitializePolicySchemaAsync(cancellationToken);
 
-        // Initialize binary protocol handler
-        _binaryProtocolHandler = new BinaryProtocolHandler(
-            _databaseRegistry,
-            _sessionManager,
-            _authService,
-            _tenantAuthorizationPolicyService,
-            _pgCatalogService,
-            _metricsCollector,
-            _loggerFactory.CreateLogger<BinaryProtocolHandler>(),
-            rowLevelPolicyEngine: _rowLevelPolicyEngine,
-            rowLevelPolicyRepository: _rowLevelPolicyRepository);
-
         if (_config.EnableBinaryProtocol)
         {
+            _binaryProtocolCertificate ??= ServerTlsCertificateLoader.Load(_config.Security);
+            var tlsOptions = new BinaryProtocolTlsOptions(
+                _binaryProtocolCertificate,
+                ServerTlsCertificateLoader.ResolveEnabledProtocols(_config.Security.MinimumTlsVersion));
+
+            _binaryProtocolHandler = new BinaryProtocolHandler(
+                _databaseRegistry,
+                _sessionManager,
+                _authService,
+                _tenantAuthorizationPolicyService,
+                _pgCatalogService,
+                _metricsCollector,
+                _loggerFactory.CreateLogger<BinaryProtocolHandler>(),
+                tlsOptions,
+                rowLevelPolicyEngine: _rowLevelPolicyEngine,
+                rowLevelPolicyRepository: _rowLevelPolicyRepository);
+
             // Start binary protocol listener (PostgreSQL compatible)
             _binaryProtocolListener = new TcpListener(IPAddress.Parse(_config.BindAddress), _config.BinaryProtocolPort);
             _binaryProtocolListener.Start();
 
-            _logger.LogInformation("Binary protocol listener started on {Address}:{Port}",
+            _logger.LogInformation("Binary protocol listener started on {Address}:{Port} with TLS and password authentication",
                 _config.BindAddress, _config.BinaryProtocolPort);
 
             // Start accepting binary protocol connections
@@ -384,6 +391,8 @@ public sealed class NetworkServer(
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        _binaryProtocolCertificate?.Dispose();
+        _binaryProtocolCertificate = null;
         _shutdownCts?.Dispose();
     }
 }

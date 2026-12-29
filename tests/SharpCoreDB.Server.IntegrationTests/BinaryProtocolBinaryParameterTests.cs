@@ -159,7 +159,7 @@ public sealed class BinaryProtocolBinaryParameterTests : IAsyncLifetime
         Assert.Equal("1", Encoding.UTF8.GetString(DataRowCells(count.Single(static m => m.Type == (byte)'D'))[0]!));
     }
 
-    private static async Task CreateTableAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateTableAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS bin_params (i INTEGER, l BIGINT, r REAL, b BOOLEAN, t TEXT, d DECIMAL, ts DATETIME, g GUID)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM bin_params", cancellationToken);
@@ -167,7 +167,7 @@ public sealed class BinaryProtocolBinaryParameterTests : IAsyncLifetime
 
     /// <summary>Parses a statement with one parameter of <paramref name="typeOid"/>, binds it in binary, executes it.</summary>
     private static async Task<List<BackendMessage>> ExecuteBinaryAsync(
-        NetworkStream stream, string sql, int typeOid, byte[] value, CancellationToken cancellationToken)
+        Stream stream, string sql, int typeOid, byte[] value, CancellationToken cancellationToken)
     {
         await stream.WriteAsync(ParseWithTypes(sql, typeOid), cancellationToken);
         await stream.WriteAsync(BindBinary(value), cancellationToken);

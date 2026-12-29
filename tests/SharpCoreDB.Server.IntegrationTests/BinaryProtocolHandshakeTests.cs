@@ -7,16 +7,16 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using static SharpCoreDB.Server.IntegrationTests.BinaryProtocolTestClient;
 
 namespace SharpCoreDB.Server.IntegrationTests;
 
 /// <summary>
 /// End-to-end protocol handshake tests for the PostgreSQL-compatible binary listener.
-/// Validates startup negotiation, parameter status reporting, and deterministic auth failures.
+/// Validates TLS-only startup, password authentication, parameter status reporting, and deterministic auth failures.
 /// </summary>
 public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
 {
-    private const int SslRequestCode = 80877103;
     private const int ProtocolVersion3 = 196608;
 
     private readonly TestServerFixture _fixture = new();
@@ -30,34 +30,75 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     [Fact]
     public async Task HandleConnectionAsync_WithSslRequestFollowedByStartup_ShouldContinueHandshake()
     {
-        // Arrange
-        var messages = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
-        {
-            await stream.WriteAsync(CreateSslRequestPacket(), cancellationToken);
-
-            var sslResponse = new byte[1];
-            await stream.ReadExactlyAsync(sslResponse, cancellationToken);
-            Assert.Equal((byte)'N', sslResponse[0]);
-
-            await stream.WriteAsync(CreateStartupPacket("admin", "testdb", "psql"), cancellationToken);
-            return await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
-        });
+        // Arrange / Act: ConverseAsync negotiates SSLRequest -> S, completes TLS, then StartAsync
+        // supplies the startup message and answers the password challenge.
+        var messages = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await StartAsync(stream, cancellationToken));
 
         // Assert
-        Assert.Equal((byte)'R', messages[0].Type);
+        var authenticationOk = Assert.Single(messages.Where(static message => message.Type == (byte)'R'));
+        Assert.Equal(0, BinaryPrimitives.ReadInt32BigEndian(authenticationOk.Payload));
         Assert.Contains(messages, static message => message.Type == (byte)'K');
         Assert.Equal((byte)'Z', messages[^1].Type);
     }
 
     [Fact]
+    public async Task HandleConnectionAsync_WithStartupWithoutPassword_ShouldChallengeForPassword()
+    {
+        // Arrange / Act: a startup message must not authenticate on its own; the first response is the password challenge.
+        var challenge = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await stream.WriteAsync(StartupPacket("admin", "testdb"), cancellationToken);
+            return await ReadBackendMessageAsync(stream, cancellationToken);
+        });
+
+        // Assert
+        Assert.Equal((byte)'R', challenge.Type);
+        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload)); // AuthenticationCleartextPassword
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithWrongPassword_ShouldReturnFatalAuthenticationError()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await AuthenticateExpectingErrorAsync(stream, "admin", "wrong-password", cancellationToken));
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("28P01", error["C"]);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithUnknownUser_ShouldReturnFatalAuthenticationError()
+    {
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await AuthenticateExpectingErrorAsync(stream, "missing-user", "any-password", cancellationToken));
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("28P01", error["C"]);
+    }
+
+    [Fact]
+    public async Task HandleConnectionAsync_WithNonTlsStartup_ShouldRefuseAndNotCreateSession()
+    {
+        var sessionsBefore = _fixture.SessionManager!.ActiveSessionCount;
+
+        var error = await ExecuteRawConversationAsync(async (stream, cancellationToken) =>
+        {
+            await stream.WriteAsync(CreateStartupPacket("admin", "testdb"), cancellationToken);
+            return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+        });
+
+        Assert.Equal("FATAL", error["S"]);
+        Assert.Equal("08P01", error["C"]);
+        Assert.Contains("TLS", error["M"], StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(sessionsBefore, _fixture.SessionManager.ActiveSessionCount);
+    }
+
+    [Fact]
     public async Task HandleConnectionAsync_WithApplicationName_ShouldEmitExpectedParameterStatuses()
     {
-        // Arrange
-        var messages = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
-        {
-            await stream.WriteAsync(CreateStartupPacket("admin", "testdb", "DBeaver"), cancellationToken);
-            return await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
-        });
+        var messages = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+            await StartAsync(stream, cancellationToken, applicationName: "DBeaver"));
 
         var parameters = messages
             .Where(static message => message.Type == (byte)'S')
@@ -69,36 +110,18 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
         Assert.Equal("160000", parameters["server_version_num"]);
         Assert.Equal("DBeaver", parameters["application_name"]);
         Assert.Equal("admin", parameters["session_authorization"]);
-        Assert.Equal("on", parameters["is_superuser"]);
         Assert.Equal("on", parameters["standard_conforming_strings"]);
         Assert.Equal("UTC", parameters["TimeZone"]);
     }
 
     [Fact]
-    public async Task HandleConnectionAsync_WithUnknownUser_ShouldReturnFatalAuthenticationError()
-    {
-        // Arrange
-        var error = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
-        {
-            await stream.WriteAsync(CreateStartupPacket("missing-user", "testdb"), cancellationToken);
-            var message = await ReadBackendMessageAsync(stream, cancellationToken);
-            return ParseErrorFields(message);
-        });
-
-        // Assert
-        Assert.Equal("FATAL", error["S"]);
-        Assert.Equal("28000", error["C"]);
-    }
-
-    [Fact]
     public async Task HandleConnectionAsync_WithUnknownDatabase_ShouldReturnInvalidCatalogError()
     {
-        // Arrange
-        var error = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
+        var error = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
-            await stream.WriteAsync(CreateStartupPacket("admin", "missing-db"), cancellationToken);
-            var message = await ReadBackendMessageAsync(stream, cancellationToken);
-            return ParseErrorFields(message);
+            await stream.WriteAsync(StartupPacket("admin", "missing-db"), cancellationToken);
+            await AnswerPasswordChallengeAsync(stream, "admin123", cancellationToken);
+            return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
         });
 
         // Assert
@@ -109,14 +132,13 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     [Fact]
     public async Task HandleConnectionAsync_WithCreateTableQuery_ShouldReturnCreateTableCommandTag()
     {
-        // Arrange
-        var commandTag = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
+        var commandTag = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
-            await stream.WriteAsync(CreateStartupPacket("admin", "testdb", "psql"), cancellationToken);
-            _ = await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
-
-            await stream.WriteAsync(CreateQueryPacket("CREATE TABLE IF NOT EXISTS phase4_command_tag_test (id INTEGER)"), cancellationToken);
-            var queryMessages = await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
+            await StartAsync(stream, cancellationToken);
+            var queryMessages = await QueryAsync(
+                stream,
+                "CREATE TABLE IF NOT EXISTS phase4_command_tag_test (id INTEGER)",
+                cancellationToken);
             var commandMessage = Assert.Single(queryMessages.Where(static message => message.Type == (byte)'C'));
             return ParseCommandComplete(commandMessage);
         });
@@ -128,14 +150,10 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
     [Fact]
     public async Task HandleConnectionAsync_WithSelectQuery_ShouldReturnSelectCommandTagWithRowCount()
     {
-        // Arrange
-        var commandTag = await ExecuteBinaryConversationAsync(async (stream, cancellationToken) =>
+        var commandTag = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
         {
-            await stream.WriteAsync(CreateStartupPacket("admin", "testdb", "psql"), cancellationToken);
-            _ = await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
-
-            await stream.WriteAsync(CreateQueryPacket("SELECT 1 AS value"), cancellationToken);
-            var queryMessages = await ReadMessagesUntilAsync(stream, static message => message.Type == (byte)'Z', cancellationToken);
+            await StartAsync(stream, cancellationToken);
+            var queryMessages = await QueryAsync(stream, "SELECT 1 AS value", cancellationToken);
             var commandMessage = Assert.Single(queryMessages.Where(static message => message.Type == (byte)'C'));
             return ParseCommandComplete(commandMessage);
         });
@@ -144,7 +162,24 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
         Assert.Equal("SELECT 1", commandTag);
     }
 
-    private async Task<TResult> ExecuteBinaryConversationAsync<TResult>(
+    private static async Task AnswerPasswordChallengeAsync(
+        Stream stream, string password, CancellationToken cancellationToken)
+    {
+        var challenge = await ReadBackendMessageAsync(stream, cancellationToken);
+        Assert.Equal((byte)'R', challenge.Type);
+        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(challenge.Payload));
+        await stream.WriteAsync(PasswordPacket(password), cancellationToken);
+    }
+
+    private static async Task<Dictionary<string, string>> AuthenticateExpectingErrorAsync(
+        Stream stream, string user, string password, CancellationToken cancellationToken)
+    {
+        await stream.WriteAsync(StartupPacket(user, "testdb"), cancellationToken);
+        await AnswerPasswordChallengeAsync(stream, password, cancellationToken);
+        return ParseErrorFields(await ReadBackendMessageAsync(stream, cancellationToken));
+    }
+
+    private async Task<TResult> ExecuteRawConversationAsync<TResult>(
         Func<NetworkStream, CancellationToken, Task<TResult>> clientConversationAsync)
     {
         ArgumentNullException.ThrowIfNull(clientConversationAsync);
@@ -174,39 +209,6 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
         {
             listener.Stop();
         }
-    }
-
-    private static async Task<List<BackendMessage>> ReadMessagesUntilAsync(
-        NetworkStream stream,
-        Func<BackendMessage, bool> stopPredicate,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(stream);
-        ArgumentNullException.ThrowIfNull(stopPredicate);
-
-        List<BackendMessage> messages = [];
-        while (true)
-        {
-            var message = await ReadBackendMessageAsync(stream, cancellationToken);
-            messages.Add(message);
-            if (stopPredicate(message))
-            {
-                return messages;
-            }
-        }
-    }
-
-    private static async Task<BackendMessage> ReadBackendMessageAsync(NetworkStream stream, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(stream);
-
-        var header = new byte[5];
-        await stream.ReadExactlyAsync(header, cancellationToken);
-
-        var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1, 4));
-        var payload = new byte[length - 4];
-        await stream.ReadExactlyAsync(payload, cancellationToken);
-        return new BackendMessage(header[0], payload);
     }
 
     private static KeyValuePair<string, string> ParseParameterStatus(BackendMessage message)
@@ -244,27 +246,7 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
         return Encoding.UTF8.GetString(message.Payload).TrimEnd('\0');
     }
 
-    private static byte[] CreateQueryPacket(string query)
-    {
-        ArgumentNullException.ThrowIfNull(query);
-
-        var payload = Encoding.UTF8.GetBytes(query + '\0');
-        var packet = new byte[payload.Length + 5];
-        packet[0] = (byte)'Q';
-        BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(1, 4), payload.Length + 4);
-        payload.CopyTo(packet.AsSpan(5));
-        return packet;
-    }
-
-    private static byte[] CreateSslRequestPacket()
-    {
-        var packet = new byte[8];
-        BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(0, 4), 8);
-        BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(4, 4), SslRequestCode);
-        return packet;
-    }
-
-    private static byte[] CreateStartupPacket(string user, string database, string applicationName = "SharpCoreDB.Tests")
+    private static byte[] CreateStartupPacket(string user, string database)
     {
         var payload = new List<byte>();
         AppendInt32(payload, ProtocolVersion3);
@@ -273,9 +255,7 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
         AppendCString(payload, "database");
         AppendCString(payload, database);
         AppendCString(payload, "application_name");
-        AppendCString(payload, applicationName);
-        AppendCString(payload, "client_encoding");
-        AppendCString(payload, "UTF8");
+        AppendCString(payload, "SharpCoreDB.Tests");
         payload.Add(0);
 
         var packet = new byte[payload.Count + 4];
@@ -293,10 +273,7 @@ public sealed class BinaryProtocolHandshakeTests : IAsyncLifetime
 
     private static void AppendCString(List<byte> buffer, string value)
     {
-        ArgumentNullException.ThrowIfNull(value);
         buffer.AddRange(Encoding.UTF8.GetBytes(value));
         buffer.Add(0);
     }
-
-    private readonly record struct BackendMessage(byte Type, byte[] Payload);
 }

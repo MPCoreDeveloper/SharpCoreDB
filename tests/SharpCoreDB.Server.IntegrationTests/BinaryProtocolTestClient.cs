@@ -5,7 +5,9 @@
 
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 
 namespace SharpCoreDB.Server.IntegrationTests;
@@ -26,7 +28,7 @@ internal static class BinaryProtocolTestClient
     /// <summary>Runs a client conversation against the fixture's binary protocol handler.</summary>
     public static async Task<TResult> ConverseAsync<TResult>(
         TestServerFixture fixture,
-        Func<NetworkStream, CancellationToken, Task<TResult>> conversationAsync)
+        Func<Stream, CancellationToken, Task<TResult>> conversationAsync)
     {
         ArgumentNullException.ThrowIfNull(fixture);
         ArgumentNullException.ThrowIfNull(conversationAsync);
@@ -49,11 +51,12 @@ internal static class BinaryProtocolTestClient
             await using var handler = fixture.CreateBinaryProtocolHandler();
             var serverTask = handler.HandleConnectionAsync(serverClient, cancellationToken);
             await using var stream = client.GetStream();
+            await using var tlsStream = await NegotiateTlsAsync(stream, cancellationToken);
 
             var conversationFailed = false;
             try
             {
-                return await conversationAsync(stream, cancellationToken);
+                return await conversationAsync(tlsStream, cancellationToken);
             }
             catch (Exception)
             {
@@ -84,32 +87,100 @@ internal static class BinaryProtocolTestClient
         }
     }
 
-    /// <summary>Sends the startup packet and reads up to the first ReadyForQuery.</summary>
-    public static async Task StartAsync(NetworkStream stream, CancellationToken cancellationToken)
+    /// <summary>
+    /// Sends PostgreSQL's SSLRequest, verifies the server accepts TLS, and wraps the transport in an
+    /// authenticated <see cref="SslStream"/>. Certificate validation is intentionally bypassed because the
+    /// loopback fixture uses a self-signed test certificate.
+    /// </summary>
+    public static async Task<SslStream> NegotiateTlsAsync(
+        Stream stream,
+        CancellationToken cancellationToken,
+        bool leaveInnerStreamOpen = false)
     {
-        await stream.WriteAsync(StartupPacket("admin", "testdb"), cancellationToken);
-        _ = await ReadUntilReadyAsync(stream, cancellationToken);
+        var request = new byte[8];
+        BinaryPrimitives.WriteInt32BigEndian(request.AsSpan(0, 4), 8);
+        BinaryPrimitives.WriteInt32BigEndian(request.AsSpan(4, 4), 80877103);
+        await stream.WriteAsync(request, cancellationToken);
+
+        var response = new byte[1];
+        await stream.ReadExactlyAsync(response, cancellationToken);
+        Assert.Equal((byte)'S', response[0]);
+
+        var tlsStream = new SslStream(stream, leaveInnerStreamOpen);
+        try
+        {
+            await tlsStream.AuthenticateAsClientAsync(
+                new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                },
+                cancellationToken);
+            return tlsStream;
+        }
+        catch
+        {
+            await tlsStream.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Sends the startup packet, answers the server's cleartext password challenge (inside the established
+    /// TLS stream), and reads every startup response up to the first ReadyForQuery.
+    /// </summary>
+    public static async Task<List<BackendMessage>> StartAsync(
+        Stream stream,
+        CancellationToken cancellationToken,
+        string user = "admin",
+        string database = "testdb",
+        string password = "admin123",
+        string applicationName = "SharpCoreDB.Tests")
+    {
+        await stream.WriteAsync(StartupPacket(user, database, applicationName), cancellationToken);
+        var authRequest = await ReadBackendMessageAsync(stream, cancellationToken);
+        Assert.Equal((byte)'R', authRequest.Type);
+        Assert.Equal(3, BinaryPrimitives.ReadInt32BigEndian(authRequest.Payload)); // AuthenticationCleartextPassword
+
+        await stream.WriteAsync(PasswordPacket(password), cancellationToken);
+        return await ReadUntilReadyAsync(stream, cancellationToken);
+    }
+
+    /// <summary>Builds a PostgreSQL PasswordMessage packet.</summary>
+    public static byte[] PasswordPacket(string password) => Packet('p', CString(password));
+
+    /// <summary>Reads one backend protocol message.</summary>
+    public static async Task<BackendMessage> ReadBackendMessageAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var header = new byte[5];
+        await stream.ReadExactlyAsync(header, cancellationToken);
+        var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1, 4));
+        var payload = new byte[Math.Max(0, length - 4)];
+        if (payload.Length > 0)
+        {
+            await stream.ReadExactlyAsync(payload, cancellationToken);
+        }
+
+        return new BackendMessage(header[0], payload);
     }
 
     /// <summary>Sends a simple query and returns every message up to and including ReadyForQuery.</summary>
-    public static async Task<List<BackendMessage>> QueryAsync(NetworkStream stream, string sql, CancellationToken cancellationToken)
+    public static async Task<List<BackendMessage>> QueryAsync(Stream stream, string sql, CancellationToken cancellationToken)
     {
         await stream.WriteAsync(Packet('Q', CString(sql)), cancellationToken);
         return await ReadUntilReadyAsync(stream, cancellationToken);
     }
 
     /// <summary>Reads backend messages up to and including ReadyForQuery.</summary>
-    public static async Task<List<BackendMessage>> ReadUntilReadyAsync(NetworkStream stream, CancellationToken cancellationToken)
+    public static async Task<List<BackendMessage>> ReadUntilReadyAsync(Stream stream, CancellationToken cancellationToken)
     {
         List<BackendMessage> messages = [];
         while (true)
         {
-            var header = new byte[5];
-            await stream.ReadExactlyAsync(header, cancellationToken);
-            var payload = new byte[BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1, 4)) - 4];
-            await stream.ReadExactlyAsync(payload, cancellationToken);
-            messages.Add(new BackendMessage(header[0], payload));
-            if (header[0] == (byte)'Z')
+            var message = await ReadBackendMessageAsync(stream, cancellationToken);
+            messages.Add(message);
+            if (message.Type == (byte)'Z')
             {
                 return messages;
             }
@@ -232,11 +303,11 @@ internal static class BinaryProtocolTestClient
     /// <summary>Builds a Sync packet.</summary>
     public static byte[] SyncPacket() => Packet('S', []);
 
-    private static byte[] StartupPacket(string user, string database)
+    public static byte[] StartupPacket(string user, string database, string applicationName = "SharpCoreDB.Tests")
     {
         List<byte> payload = [];
         AppendInt32(payload, ProtocolVersion3);
-        foreach (var part in new[] { "user", user, "database", database, "client_encoding", "UTF8" })
+        foreach (var part in new[] { "user", user, "database", database, "application_name", applicationName, "client_encoding", "UTF8" })
         {
             payload.AddRange(CString(part));
         }
@@ -248,7 +319,7 @@ internal static class BinaryProtocolTestClient
         return packet;
     }
 
-    private static byte[] Packet(char type, byte[] payload)
+    public static byte[] Packet(char type, byte[] payload)
     {
         var packet = new byte[payload.Length + 5];
         packet[0] = (byte)type;

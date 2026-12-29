@@ -347,7 +347,7 @@ public sealed class PgWireListenNotifyTests : IAsyncLifetime
         await command.ExecuteNonQueryAsync(Token);
     }
 
-    private static async Task<BackendMessage> ReadOneAsync(NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task<BackendMessage> ReadOneAsync(Stream stream, CancellationToken cancellationToken)
     {
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, cancellationToken);
@@ -371,34 +371,8 @@ public sealed class PgWireListenNotifyTests : IAsyncLifetime
     private static string Tag(BackendMessage message) => Encoding.UTF8.GetString(message.Payload).TrimEnd('\0');
 
     /// <summary>Sends a startup packet for a specific database and reads up to the connection's first ReadyForQuery.</summary>
-    private static async Task StartOnDatabaseAsync(NetworkStream stream, string database, CancellationToken cancellationToken)
+    private static async Task StartOnDatabaseAsync(Stream stream, string database, CancellationToken cancellationToken)
     {
-        await stream.WriteAsync(StartupPacket(database), cancellationToken);
-        _ = await ReadUntilReadyAsync(stream, cancellationToken);
+        _ = await StartAsync(stream, cancellationToken, database: database);
     }
-
-    private static byte[] StartupPacket(string database)
-    {
-        List<byte> payload = [];
-        AppendInt32(payload, 196608);
-        foreach (var part in new[] { "user", "admin", "database", database, "client_encoding", "UTF8" })
-        {
-            payload.AddRange(CString(part));
-        }
-
-        payload.Add(0);
-        var packet = new byte[payload.Count + 4];
-        BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(0, 4), packet.Length);
-        payload.CopyTo(packet, 4);
-        return packet;
-    }
-
-    private static void AppendInt32(List<byte> buffer, int value)
-    {
-        var bytes = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(bytes, value);
-        buffer.AddRange(bytes);
-    }
-
-    private static byte[] CString(string value) => [.. Encoding.UTF8.GetBytes(value), 0];
 }

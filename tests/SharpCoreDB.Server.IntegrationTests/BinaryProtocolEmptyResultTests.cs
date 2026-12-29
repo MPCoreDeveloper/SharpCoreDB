@@ -75,7 +75,7 @@ public sealed class BinaryProtocolEmptyResultTests : IAsyncLifetime
         Assert.All(fields, static f => Assert.Equal(1, f.Format));
     }
 
-    private static async Task CreateFixtureAsync(System.Net.Sockets.NetworkStream stream, CancellationToken cancellationToken)
+    private static async Task CreateFixtureAsync(Stream stream, CancellationToken cancellationToken)
     {
         _ = await QueryAsync(stream, "CREATE TABLE IF NOT EXISTS empty_result (id INTEGER, note TEXT, total REAL)", cancellationToken);
         _ = await QueryAsync(stream, "DELETE FROM empty_result", cancellationToken);
