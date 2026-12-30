@@ -8279,3 +8279,28 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   `Table.TrySelectIndexedPointLookup` 1,446.2 -> 942.2, `Table.RecordPrimaryKeySeek` 504.0 -> 0.0,
   `db.FindByPrimaryKey` 854.2 unchanged. Targeted tests: 13/13 pass (allocation canary included).
 - NEXT: T012 (#1125) READ paired A/B verification with the quiet-gate caveat; T010/T011 are conditional on T012.
+
+### 2026-12-30 — Spec 019 epic #1116: T012 READ paired A/B verdict published; T010/T011 closed measured-not-needed
+
+- Commit measured: `66fc671b` (T005–T009). Quiet gate re-run after shutting down build servers: still **NOISY**
+  (balanced power plan, `WSearch`; `WSearch` stop needs elevation), so the whole verdict is provisional.
+- Archived `pk_default_20261230_111349.json` (**16 interleaved paired reps**, `--pk-default`; arm order
+  alternated) and `pk_comparative_20261230_111421.json` (3 reps, `--pk` tuned plain/at-rest/legacy vs SQLite).
+  New verdict record: `docs/performance/SPEC019_T012_READ_VERDICT.md`.
+- Fair-PK paired medians (16 reps, range): INSERT 1.09x (0.78–1.30, sign p 0.0213), **READ 1.04x (0.75–1.31,
+  sign p 0.4545 — undecided/noise)**, UPDATE 1.20x (0.78–1.63, p 0.2101), DELETE 1.64x (0.65–3.41, p 0.0042).
+  READ median moved from 0.90x baseline to 1.04x but the range still straddles 1.00x and the sign test is not
+  significant — not a claimable win; slow reps kept.
+- Tuned `--pk` (3 reps, provisional): READ arm/SQLite legacy 0.59x, fixed-width plaintext 0.72x, fixed-width
+  at-rest **0.89x**, SQLite 1.00x; at-rest READ tax 0.81x. Plaintext and at-rest reported side by side.
+- Allocation `--read-alloc`: `db.ExecuteQuery` 1,208.6 B/op (from 1,872.6, −35.5%), parser 1,070.2 (from 1,734.2),
+  `TrySelectIndexedPointLookup` 942.2 (from 1,446.2), `RecordPrimaryKeySeek` 0.0, `FindByPrimaryKey` 854.2
+  unchanged; `ReadPathAllocationTests` canary ≤1,000 B/op passes (992 B/op documented). Raw first-touch 1,208.6 /
+  steady-state ~1,070 recorded without picking the flattering one.
+- `--readtest`: SQL 186,430 vs Direct 400,856 ops/s → 2.15x (baseline 2.12x); material reduction **not achieved**
+  and recorded as missed.
+- T010 (#1123) closed measured-not-needed: primary READ median not below 1.00x and allocation canary in target;
+  T009's validation guards allocate nothing, so schema-version validation caching has no allocation lever left.
+  T011 (#1124) closed design-only/measured-not-needed with
+  `docs/performance/SPEC019_T011_PK_SPAN_DESIGN_NOTE.md` (byte-identical key format, fallback semantics, owner gate).
+- NEXT: US3 T013 (#1126) audit/remove redundant PK auto hash index; then T014/T015/T016/T017.

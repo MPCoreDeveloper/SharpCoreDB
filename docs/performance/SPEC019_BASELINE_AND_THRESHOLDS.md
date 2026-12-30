@@ -129,5 +129,12 @@ $exe = 'tests\benchmarks\SharpCoreDB.Benchmarks.Comparative\bin\Release\net11.0\
 
 No engine/test code changed for T006; archives are append-only under
 `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/` and were not overwritten. The 2026-12-30 starting
-archives remain the baseline of record until a QUIET run is obtained; US2 mixed/after results live in the T012
-verification record and `docs/performance/WORKLOG.md`.
+archives remain the baseline of record until a QUIET run is obtained; US2 mixed/after results live in the
+T012 verification record and `docs/performance/WORKLOG.md`.
+
+## 6. T012 READ verification record
+
+The after-change 16-rep paired archive and verdict are recorded in
+[`SPEC019_T012_READ_VERDICT.md`](SPEC019_T012_READ_VERDICT.md) (provisional on the NOISY box): READ paired median
+1.04x (0.75–1.31, sign p 0.45, undecided), allocation canary ≤1,000 B/op, `--readtest` SQL/Direct gap 2.15x
+(2.12x baseline, not reduced). T010/T011 remain closed measured-not-needed per that verdict.
