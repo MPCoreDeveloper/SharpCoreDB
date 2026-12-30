@@ -619,7 +619,7 @@ public class HashIndex : IDisposable
             // a one-time hint only: the later batches rely on Dictionary's own amortised doubling, which
             // the session-80 A/B found better than re-hinting Count+keys.Length on every call (that made
             // each batch rebuild the entry/bucket pair, O(total keys) of copying per batch -> quadratic).
-            if (_index.Count == 0 && _duplicates is null && keys.Length > 0)
+            if (_index.Count == 0 && keys.Length > 0)
             {
                 _index.EnsureCapacity(keys.Length);
             }

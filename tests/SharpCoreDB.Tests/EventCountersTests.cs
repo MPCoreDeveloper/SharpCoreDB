@@ -64,7 +64,11 @@ public sealed class EventCountersTests : IDisposable
         _ = db.ExecuteQuery("SELECT * FROM docs WHERE id = @id", parameters);
 
         // EventCounter payloads are emitted on the configured interval by the runtime timer.
-        Thread.Sleep(2200);
+        string[] expected = ["record-cache-hits", "record-cache-misses", "plan-cache-hits",
+            "plan-cache-misses", "index-usage-cache-hits", "index-usage-cache-misses"];
+        Assert.True(
+            SpinWait.SpinUntil(() => listener.Snapshot().IsSupersetOf(expected), TimeSpan.FromSeconds(10)),
+            "Expected EventCounter payloads were not emitted in time.");
         var snapshot = listener.Snapshot();
         Assert.Contains("record-cache-hits", snapshot);
         Assert.Contains("record-cache-misses", snapshot);

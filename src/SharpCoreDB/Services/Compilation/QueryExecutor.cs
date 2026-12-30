@@ -132,7 +132,7 @@ public sealed class QueryExecutor
         if (plan.HasWhereClause && plan.WhereFilter != null)
         {
             rows = FilterStructRowsWithParameters(
-                rows, plan.WhereFilter, plan.WhereText, table, columnNames, columnIndexMap, table.ColumnTypes, parameters);
+                rows, plan.WhereFilter, plan.WhereText, table, columnIndexMap, table.ColumnTypes, parameters);
         }
 
         // Convert to list for ordering/limit operations
@@ -170,7 +170,6 @@ public sealed class QueryExecutor
         Func<Dictionary<string, object>, Dictionary<string, object?>?, bool> whereFilter,
         string? whereText,
         Table table,
-        IReadOnlyList<string> columnNames,
         Dictionary<string, int> columnIndexMap,
         List<DataType> columnTypes,
         Dictionary<string, object?>? parameters)
@@ -200,7 +199,7 @@ public sealed class QueryExecutor
         foreach (var row in rows)
         {
             tempDict.Clear();
-            row.CopyValuesBoxed(tempDict, columnNames);
+            row.CopyValuesBoxed(tempDict, table.Columns);
 
             if (whereFilter(tempDict, parameters))
             {

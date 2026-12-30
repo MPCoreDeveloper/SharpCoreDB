@@ -9,6 +9,7 @@ using LinqToDB;
 using LinqToDB.Data;
 using LinqToDB.Mapping;
 using Microsoft.EntityFrameworkCore;
+using SharpCoreDB.Benchmarks.ProviderPaths;
 using SharpCoreDB.Data.Provider;
 using SharpCoreDB.EntityFrameworkCore;
 using SharpCoreDB.Functional.Linq2DB;
@@ -36,8 +37,10 @@ void Record(string arm, string metric, double opsPerSec)
     values.Add(opsPerSec);
 }
 
+string benchCredential = Environment.GetEnvironmentVariable("SHARPCOREDB_BENCH_CREDENTIAL")
+    ?? Guid.NewGuid().ToString("N");
 string NewConnectionString(string tag) =>
-    $"Data Source={Path.Combine(runDir, tag + ".scdb")};Password=T022Bench123!;Cache=Shared";
+    $"Data Source={Path.Combine(runDir, tag + ".scdb")};Password={benchCredential};Cache=Shared";
 
 static void CreateSchema(string cs)
 {
@@ -262,9 +265,11 @@ static void RunWarmup(string cs, int rows)
 
 static string NewConnectionStringStatic(string referenceCs, string tag)
 {
-    string dataSource = referenceCs.Split(';')[0]["Data Source=".Length..];
+    string[] parts = referenceCs.Split(';');
+    string dataSource = parts[0]["Data Source=".Length..];
+    string credential = parts.First(part => part.StartsWith("Password=", StringComparison.OrdinalIgnoreCase))["Password=".Length..];
     string dir = Path.GetDirectoryName(dataSource)!;
-    return $"Data Source={Path.Combine(dir, tag + ".scdb")};Password=T022Bench123!;Cache=Shared";
+    return $"Data Source={Path.Combine(dir, tag + ".scdb")};Password={credential};Cache=Shared";
 }
 
 static void RunAdoLiteral(string cs, int rows, bool seed)
@@ -374,42 +379,45 @@ static void EfDelete(string cs, int rows)
     ctx.SaveChanges();
 }
 
-public sealed class ProvItem
+namespace SharpCoreDB.Benchmarks.ProviderPaths
 {
-    public int Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-    public double Value { get; set; }
-    public int GroupId { get; set; }
-}
-
-public sealed class BenchContext(DbContextOptions<BenchContext> options) : DbContext(options)
-{
-    public DbSet<ProvItem> Items => Set<ProvItem>();
-
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    public sealed class ProvItem
     {
-        var entity = modelBuilder.Entity<ProvItem>();
-        entity.ToTable("prov_items");
-        entity.HasKey(x => x.Id);
-        entity.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
-        entity.Property(x => x.Name).HasColumnName("name");
-        entity.Property(x => x.Value).HasColumnName("value");
-        entity.Property(x => x.GroupId).HasColumnName("group_id");
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public double Value { get; set; }
+        public int GroupId { get; set; }
     }
-}
 
-[LinqToDB.Mapping.Table("prov_items")]
-public sealed class L2Item
-{
-    [LinqToDB.Mapping.Column("id"), LinqToDB.Mapping.PrimaryKey]
-    public int Id { get; set; }
+    public sealed class BenchContext(DbContextOptions<BenchContext> options) : DbContext(options)
+    {
+        public DbSet<ProvItem> Items => Set<ProvItem>();
 
-    [LinqToDB.Mapping.Column("name"), LinqToDB.Mapping.NotNull]
-    public string Name { get; set; } = string.Empty;
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var entity = modelBuilder.Entity<ProvItem>();
+            entity.ToTable("prov_items");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+            entity.Property(x => x.Name).HasColumnName("name");
+            entity.Property(x => x.Value).HasColumnName("value");
+            entity.Property(x => x.GroupId).HasColumnName("group_id");
+        }
+    }
 
-    [LinqToDB.Mapping.Column("value")]
-    public double Value { get; set; }
+    [LinqToDB.Mapping.Table("prov_items")]
+    public sealed class L2Item
+    {
+        [LinqToDB.Mapping.Column("id"), LinqToDB.Mapping.PrimaryKey]
+        public int Id { get; set; }
 
-    [LinqToDB.Mapping.Column("group_id")]
-    public int GroupId { get; set; }
+        [LinqToDB.Mapping.Column("name"), LinqToDB.Mapping.NotNull]
+        public string Name { get; set; } = string.Empty;
+
+        [LinqToDB.Mapping.Column("value")]
+        public double Value { get; set; }
+
+        [LinqToDB.Mapping.Column("group_id")]
+        public int GroupId { get; set; }
+    }
 }

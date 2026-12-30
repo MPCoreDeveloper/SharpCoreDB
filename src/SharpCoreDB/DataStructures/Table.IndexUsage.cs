@@ -86,9 +86,9 @@ public partial class Table
             return;
         }
 
-        foreach (var name in names)
+        foreach (var indexName in names)
         {
-            this.indexUsage.GetOrAdd(name, static _ => new IndexUsageCounter()).RecordSeek(rowsReturned);
+            this.indexUsage.GetOrAdd(indexName, static _ => new IndexUsageCounter()).RecordSeek(rowsReturned);
         }
     }
 
@@ -136,9 +136,9 @@ public partial class Table
             return;
         }
 
-        foreach (var name in names)
+        foreach (var indexName in names)
         {
-            var counter = this.indexUsage.GetOrAdd(name, static _ => new IndexUsageCounter());
+            var counter = this.indexUsage.GetOrAdd(indexName, static _ => new IndexUsageCounter());
             if (isScan)
             {
                 counter.RecordScan(rowsReturned);
