@@ -32,6 +32,14 @@ public partial class Table
     /// </summary>
     private volatile Dictionary<string, string[]>? catalogueIndexNamesByLeadingColumn;
 
+    /// <summary>
+    /// The primary key's own catalogue index names. Kept separately from <see cref="catalogueIndexNamesByLeadingColumn"/>
+    /// because <see cref="IndexCatalog.DescribeWithKey"/> is the catalogue reader and rebuilding the PK name list on
+    /// every indexed point read allocated ~504 B/op (spec 019 T007). The array is created once and replaced only by
+    /// <see cref="InvalidateIndexUsageMap"/>; it is never mutated after publishing.
+    /// </summary>
+    private volatile string[]? primaryKeyIndexNames;
+
     /// <summary>Counts a point lookup served by the index access path on <paramref name="column"/> (spec FR-1).</summary>
     /// <param name="column">The looked-up column, as the query named it.</param>
     /// <param name="rowsReturned">The number of index positions the lookup produced.</param>
@@ -91,8 +99,12 @@ public partial class Table
         return this.indexUsage.TryGetValue(indexName, out var counter) ? counter.Snapshot() : IndexUsageSnapshot.None;
     }
 
-    /// <summary>Drops the cached column→index-name map so the next lookup rebuilds it from the definitions.</summary>
-    private void InvalidateIndexUsageMap() => this.catalogueIndexNamesByLeadingColumn = null;
+    /// <summary>Drops the cached column→index-name map and PK name list so the next lookup rebuilds them from the definitions.</summary>
+    private void InvalidateIndexUsageMap()
+    {
+        this.catalogueIndexNamesByLeadingColumn = null;
+        this.primaryKeyIndexNames = null;
+    }
 
     /// <summary>
     /// Storage row reads performed by an index access path since this handle was opened (issue #932): the counter the
@@ -140,16 +152,23 @@ public partial class Table
 
     private string[]? ResolveCatalogueIndexNames(bool includePrimaryKey, string? column = null)
     {
+        if (includePrimaryKey)
+        {
+            var pkNames = this.primaryKeyIndexNames;
+            if (pkNames is null)
+            {
+                pkNames = PrimaryKeyIndexNames(this);
+                this.primaryKeyIndexNames = pkNames;
+            }
+
+            return pkNames;
+        }
+
         var map = this.catalogueIndexNamesByLeadingColumn;
         if (map is null)
         {
             map = BuildCatalogueIndexNamesByLeadingColumn(this);
             this.catalogueIndexNamesByLeadingColumn = map;
-        }
-
-        if (includePrimaryKey)
-        {
-            return PrimaryKeyIndexNames(this);
         }
 
         return column is not null && map.TryGetValue(column, out var names) ? names : null;

@@ -11,6 +11,10 @@ prototype is committed. All raw benchmark archives are under
 `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/` (see
 `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` for the benchmark publication).
 
+> **Measurement protocol (T004, 2026-12-30):** the authoritative quiet-gate, paired-rep, sign-test, archive-naming
+> and run-note runbook is [`MEASUREMENT_PROTOCOL.md`](MEASUREMENT_PROTOCOL.md). This report's measured numbers are
+> unchanged and provisional wherever that runbook's quiet gate was NOISY.
+
 ## 1. Executive verdict
 
 1. **The remaining real gap is READ through the SQL/Dictionary path, not the engine storage layer.** On the fair-PK

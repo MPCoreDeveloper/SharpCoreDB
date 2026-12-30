@@ -13,6 +13,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using SharpCoreDB.DataStructures;
 
 /// <summary>
 /// Parses and evaluates a scalar SQL expression against a row: literals, column references, SQLite's scalar
@@ -99,6 +100,24 @@ internal static class SqlScalarExpression
     // Ã¢â€â‚¬Ã¢â€â‚¬ Public surface Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬Ã¢â€â‚¬
 
     /// <summary>
+    /// The text half of the connection-scope decision: the seven case-insensitive substring checks
+    /// (<c>CHANGES</c>, <c>LAST_INSERT_ROWID</c>, <c>LASTVAL</c>, <c>VALUE FOR</c>, <c>NEXTVAL</c>, <c>CURRVAL</c>,
+    /// <c>SETVAL</c>) that <c>UseConnection</c> used to run per execution. Single source of truth, computed once
+    /// per <see cref="CachedQueryPlan"/> (spec 019 T008); the conservative substring semantics (a literal or comment
+    /// containing the token still counts) are preserved exactly.
+    /// </summary>
+    /// <param name="sql">The statement text.</param>
+    /// <returns><see langword="true"/> when the text names any connection-scoped function or token.</returns>
+    internal static bool TextUsesConnectionScopedFunctions(string sql) =>
+        sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("LASTVAL", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("NEXTVAL", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("CURRVAL", StringComparison.OrdinalIgnoreCase) ||
+        sql.Contains("SETVAL", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Lets <c>changes()</c>, <c>total_changes()</c> and <c>last_insert_rowid()</c> in <paramref name="sql"/> answer
     /// from <paramref name="parser"/> until the returned scope is disposed. A statement that names none of them is
     /// left alone, so the common statement pays only the text check.
@@ -106,16 +125,23 @@ internal static class SqlScalarExpression
     /// <param name="parser">The parser running the statement.</param>
     /// <param name="sql">The statement text.</param>
     /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
-    internal static ConnectionScope UseConnection(SqlParser parser, string sql)
+    internal static ConnectionScope UseConnection(SqlParser parser, string sql) =>
+        UseConnection(parser, TextUsesConnectionScopedFunctions(sql));
+
+    /// <summary>
+    /// The cached-plan overload: uses the precomputed text flag on <paramref name="plan"/> instead of scanning the
+    /// statement text on every execution (spec 019 T008). The profile check still runs per execution because the
+    /// PostgreSQL/T-SQL profile belongs to the parser handle, not to the shared plan.
+    /// </summary>
+    /// <param name="parser">The parser running the statement.</param>
+    /// <param name="plan">The cached query plan.</param>
+    /// <returns>The scope, which restores the enclosing statement's parser when disposed.</returns>
+    internal static ConnectionScope UseConnection(SqlParser parser, CachedQueryPlan plan) =>
+        UseConnection(parser, plan.UsesConnectionScopedFunctions);
+
+    private static ConnectionScope UseConnection(SqlParser parser, bool requiresConnectionScope)
     {
-        if (!parser.IsPostgresProfile && !parser.IsTSqlProfile &&
-            !sql.Contains("CHANGES", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("LAST_INSERT_ROWID", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("LASTVAL", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("VALUE FOR", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("NEXTVAL", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("CURRVAL", StringComparison.OrdinalIgnoreCase) &&
-            !sql.Contains("SETVAL", StringComparison.OrdinalIgnoreCase))
+        if (!parser.IsPostgresProfile && !parser.IsTSqlProfile && !requiresConnectionScope)
         {
             return default;
         }

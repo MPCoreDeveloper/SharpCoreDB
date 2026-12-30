@@ -8238,3 +8238,44 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: (1) implement P1 on a quiet box with allocation canaries + paired `--pk-default` READ verification;
   (2) run `SHARPCOREDB_PK_AB_ARM_A=plain` / `B=tuned` interleaved A/B on the quiet box to settle the at-rest
   UPDATE tax; (3) measure P2 candidates one at a time (PK hash-index removal first).
+
+### 2026-12-30 — Spec 019 epic #1116: T004 measurement protocol runbook published; ARM64 box still NOISY
+
+- Session: epic branch `mpcoredeveloper-epic-1116-sqlite-perf-parity`; task T004 (#1117), no engine/test code change.
+- Added `docs/performance/MEASUREMENT_PROTOCOL.md`: environment identity fields, quiet-gate commands and exit
+  meanings (0 QUIET / 1 NOISY / 2 error), NOISY → provisional rule, like-for-like `--pk*` arms vs non-like-for-like
+  ladder, interleaved paired reps (≥16, target 24) + warm-up, paired median/min–max/two-sided sign-test formula,
+  range-spanning-1.00x = undecided, encrypted/plaintext side-by-side rule, SQLite provider note (`e_sqlite3` v2.1.0
+  vs `sqlite3mc` v2.3.22), append-only archive naming `<mode>_<UTC yyyyMMdd_HHmmss>.json`, verified env knobs/modes
+  table, and per-task checklist. Linked from the research report; no measured numbers in it were changed.
+- Quiet gate re-run on the ARM64 reference box (`scripts/quiet-machine.ps1 -BenchTempDir D:\scdb-bench-tmp`):
+  **NOISY** (Balanced power plan, Defender exclusion ineffective 1.00x probe, WSearch/SysMain/DiagTrack running,
+  non-elevated shell) — all 2026-12-30 numbers remain provisional; same-run ratios only.
+- NEXT: T005 (#1118) READ allocation diagnostic probe + `ReadPathAllocationTests` scaffold; then T006 (#1119)
+  quiet-box baseline archives and acceptance threshold table; then US2 T007–T012.
+
+### 2026-12-30 — Spec 019 epic #1116: T005–T009 READ probes, PK-name cache, connection-scope cache and simple-SELECT cuts
+
+- T005 (#1118): added the opt-in `--read-alloc` diagnostic to the comparative harness (and
+  `InternalsVisibleTo("SharpCoreDB.Benchmarks.Comparative")`), plus `Net11/ReadPathAllocationTests` with
+  `[Trait("Category","Allocation")]`; recorded the baseline chain in `SPEC019_BASELINE_AND_THRESHOLDS.md`.
+- T006 (#1119): published `docs/performance/SPEC019_BASELINE_AND_THRESHOLDS.md` (environment identity, quiet-gate
+  NOISY caveat, baseline archives, acceptance thresholds, reproduction commands) and linked it from the ARM64
+  report. Quiet gate re-run on the ARM64 box stayed **NOISY** (Balanced power plan, WSearch/SysMain/DiagTrack,
+  non-elevated shell; `-Apply` could only shut build servers), so every claim remains provisional.
+- T007 (#1120): cached the PK catalogue index names in `Table.IndexUsage.cs`, invalidated by
+  `InvalidateIndexUsageMap()` (CREATE/DROP INDEX, schema change, rename table, rename/drop/add column).
+  `RecordPrimaryKeySeek` warm path dropped 504.0 -> **0.0 B/op**; `TableIndexUsageCacheTests` R2/R3 (warm zero-byte
+  and DDL invalidation vs cold reopen) green.
+- T008 (#1121): precomputed `CachedQueryPlan.UsesConnectionScopedFunctions` from the single
+  `SqlScalarExpression.TextUsesConnectionScopedFunctions` source of truth and added the cached-plan
+  `UseConnection` overload; the PostgreSQL/T-SQL profile check stays per parser and the conservative substring
+  semantics are preserved. `SqlParserConnectionScopeTests` green.
+- T009 (#1122): removed the LINQ closures (`Columns.Any`, `NormalizeTemporalRows` `Values.Any`) and the spare empty
+  result list from the simple-SELECT wrapper; `SimpleSelectFastPathTests` parity table (quoted identifiers, rowid
+  aliases, hidden columns, temporal values, NOCASE collation, ORDER BY/LIMIT/OFFSET, unbound parameters) green.
+- Evidence on the ARM64 NOISY box (provisional, same-run probe `--read-alloc`, 100k PK rows, 10k iterations):
+  `db.ExecuteQuery` **1,872.6 -> 1,208.6 B/op** (-35.5%), `parser.ExecuteQuery(plan)` 1,734.2 -> 1,070.2,
+  `Table.TrySelectIndexedPointLookup` 1,446.2 -> 942.2, `Table.RecordPrimaryKeySeek` 504.0 -> 0.0,
+  `db.FindByPrimaryKey` 854.2 unchanged. Targeted tests: 13/13 pass (allocation canary included).
+- NEXT: T012 (#1125) READ paired A/B verification with the quiet-gate caveat; T010/T011 are conditional on T012.
