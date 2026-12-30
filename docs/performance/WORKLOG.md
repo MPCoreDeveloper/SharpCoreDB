@@ -8379,3 +8379,22 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   format/API change), expected ~137 B/row plaintext encode allocation gain (encrypted path reported separately),
   canaries, risks and open owner questions. **Owner go/no-go required before any implementation; no src/tests
   changes.** NEXT: T017 (#1130) INSERT paired A/B verification.
+
+### 2026-12-30 — Spec 019 epic #1116: T017 INSERT paired A/B verdict (target achieved provisionally)
+
+- Commit measured `cb43cc98`; quiet gate **NOISY** (balanced power plan, Defender probe ineffective, WSearch,
+  build servers shut down with `-Apply`, non-elevated) so every number is provisional. Archives added:
+  `pk_default_20261230_112437.json` (**24 paired interleaved reps**, `--pk-default`) and
+  `pk_default_batch_20261230_113248.json` (8 reps, `--pk-default-batch`). Verdict record:
+  `docs/performance/SPEC019_T017_INSERT_VERDICT.md`.
+- Fair-PK paired medians (24 reps, range, sign test): **INSERT 1.31x (1.02–1.49), p = 1.19e-7, 24/24 positive**
+  — target ≥1.15x with p<0.05 **achieved provisionally** (baseline 1.07x 0.96–1.19); READ 1.18x (0.47–2.31,
+  p 0.064) undecided; UPDATE 0.97x (0.20–1.90, p 0.307) undecided; DELETE 1.55x (0.31–4.30, p 0.0066) noisy
+  provisional lead. No slow reps dropped; all old archives untouched.
+- Engine B/row: plaintext fixed-width **453 → 368 B/row**, at-rest **621 → 536 B/row** (gen0 5, arena 0 B);
+  stage profile hash-index 45.8 → 26.5 ms / 16.1 → 8.1 MB, validate-only 93.3 → 36.3 ms. Batch arm:
+  batch/SQLite INSERT 1.07x (1.00–1.93), SQL/SQLite 1.21x (1.02–1.79); READ/UPDATE/DELETE ranges recorded.
+- R7/R8 canaries green (PK hash removal, hash batch, validation parity, constraint/generated tests). Full core
+  suite / coverage / ApiCompat / QUIET confirmation / Sonar gate remain for T030. T016 stays owner-gated.
+- NEXT: US4 T018 (#1131) measure the interleaved at-rest tax and attribute the second `db.Flush()`; then
+  T019/T020/T021.
