@@ -24,6 +24,14 @@ internal sealed class DatabaseEventSource : EventSource
     private readonly IncrementingEventCounter _insertCounter;
     private readonly IncrementingEventCounter _updateCounter;
     private readonly IncrementingEventCounter _deleteCounter;
+    private readonly IncrementingEventCounter _recordCacheHits;
+    private readonly IncrementingEventCounter _recordCacheMisses;
+    private readonly IncrementingEventCounter _recordCacheEvictions;
+    private readonly IncrementingEventCounter _planCacheHits;
+    private readonly IncrementingEventCounter _planCacheMisses;
+    private readonly IncrementingEventCounter _indexUsageCacheHits;
+    private readonly IncrementingEventCounter _indexUsageCacheMisses;
+    private readonly IncrementingEventCounter _lockWaits;
 
     private DatabaseEventSource()
     {
@@ -50,6 +58,48 @@ internal sealed class DatabaseEventSource : EventSource
             DisplayName = "DELETE statements",
             DisplayUnits = "ops",
         };
+
+        // Spec 019 T026 (#1139): opt-in tail/cache counters (inert until a listener enables the provider).
+        _recordCacheHits = new IncrementingEventCounter("record-cache-hits", this)
+        {
+            DisplayName = "Record read cache hits",
+            DisplayUnits = "hits",
+        };
+        _recordCacheMisses = new IncrementingEventCounter("record-cache-misses", this)
+        {
+            DisplayName = "Record read cache misses",
+            DisplayUnits = "misses",
+        };
+        _recordCacheEvictions = new IncrementingEventCounter("record-cache-evictions", this)
+        {
+            DisplayName = "Record read cache evictions",
+            DisplayUnits = "pages",
+        };
+        _planCacheHits = new IncrementingEventCounter("plan-cache-hits", this)
+        {
+            DisplayName = "Query plan cache hits",
+            DisplayUnits = "hits",
+        };
+        _planCacheMisses = new IncrementingEventCounter("plan-cache-misses", this)
+        {
+            DisplayName = "Query plan cache misses",
+            DisplayUnits = "misses",
+        };
+        _indexUsageCacheHits = new IncrementingEventCounter("index-usage-cache-hits", this)
+        {
+            DisplayName = "Index usage catalogue-map cache hits",
+            DisplayUnits = "hits",
+        };
+        _indexUsageCacheMisses = new IncrementingEventCounter("index-usage-cache-misses", this)
+        {
+            DisplayName = "Index usage catalogue-map cache misses",
+            DisplayUnits = "misses",
+        };
+        _lockWaits = new IncrementingEventCounter("statement-lock-waits", this)
+        {
+            DisplayName = "Statement lock waits",
+            DisplayUnits = "waits",
+        };
     }
 
     public void IncrementSelect() => _selectCounter.Increment();
@@ -59,4 +109,15 @@ internal sealed class DatabaseEventSource : EventSource
     public void IncrementUpdate() => _updateCounter.Increment();
 
     public void IncrementDelete() => _deleteCounter.Increment();
+
+    // IncrementingEventCounter.Increment is allocation-free and only emits when the source is enabled by a
+    // listener; with no listener these calls are a plain counter increment (same pattern as the statement counters).
+    public void RecordRecordCacheHit() => _recordCacheHits.Increment();
+    public void RecordRecordCacheMiss() => _recordCacheMisses.Increment();
+    public void RecordRecordCacheEviction(long count = 1) => _recordCacheEvictions.Increment(count);
+    public void RecordPlanCacheHit() => _planCacheHits.Increment();
+    public void RecordPlanCacheMiss() => _planCacheMisses.Increment();
+    public void RecordIndexUsageCacheHit() => _indexUsageCacheHits.Increment();
+    public void RecordIndexUsageCacheMiss() => _indexUsageCacheMisses.Increment();
+    public void RecordStatementLockWait() => _lockWaits.Increment();
 }

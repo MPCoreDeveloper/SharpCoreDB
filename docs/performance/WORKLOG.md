@@ -8510,4 +8510,27 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   LIMIT/OFFSET, DISTINCT preserve output names/order/values; allocation canary asserts narrow < full decode.
 - Mutation check: dropping the second projected ordinal in `ResolveProjectedOrdinals` failed the narrow-projection
   test (1/1 failed); reverted green. Build clean; targeted tests green.
-- NEXT: T025 (#1138) RecordReadCache page-range invalidation and per-file LRU with mixed-workload test.
+### 2026-12-30 — Spec 019 epic #1116: T025 RecordReadCache range invalidation + per-file LRU; T026 opt-in EventCounters + mixed benchmark
+
+- T025 (#1138): `CachedRecordPage` carries last-access timestamps and capacity overflow evicts the one LRU page of
+  that file (`EvictLeastRecentlyUsed`) instead of clearing the file cache; `Storage.Append` batch overwrite/tombstone/
+  flush paths now invalidate only their known byte ranges (`TryBufferInPlaceOverwrites`, `BufferTombstonesForCommit`,
+  `TombstoneRecords`, `TombstoneRecordsWithSlotSize`, `WriteTombstoneMarkersBatched`, `FlushTombstonedPages`,
+  `FlushBufferedOverwrites`, `FlushOverwritePages`). Whole-file replacement writes keep whole-file invalidation.
+  R13 `RecordReadCacheRangeInvalidationTests` 3/3 (mixed 70/20/10 over 200 rows + reopen, tight capacity 8 over 400
+  rows with updates/deletes/compaction, append+overwrite distant pages) and existing `RecordReadCacheTests` 11/11
+  green. Docs `SPEC019_T025_RECORD_READ_CACHE.md`.
+- T026 (#1139): `DatabaseEventSource` adds `record-cache-hits/misses/evictions`, `plan-cache-hits/misses`,
+  `index-usage-cache-hits/misses`, `statement-lock-waits` (all in-process `EventPayload`/out-of-process dictionary
+  shapes supported; listener test `EventCountersTests` green; counters are allocation-free increments when no
+  listener). Hooked `RecordReadCache`, `QueryPlanCache`, `Table.IndexUsage`, `ExecuteSQL` statement-lock TryEnter.
+  Added comparative mode `--mixed` (`MixedWorkloadBenchmark.cs`, dispatch in `Program.cs`): 70R/20U/10D, 500 rows,
+  2000 ops/rep, 3 reps, one transaction per rep, SharpCoreDB encrypted default vs plaintext SQLite prepared commands,
+  per-rep + aggregated JSON with EventCounters and workload metadata.
+- Mixed benchmark (`results/mixed_workload_t026.json`, NOISY, provisional): SharpCoreDB median 1,307 ops/s vs
+  SQLite median 335,531 ops/s, paired median ratio **0.0039x** (SQLite range 106,577–437,388). Observed counters:
+  record-cache hits 1,842 / misses 1,120 / evictions 0, plan hits 3,357 / misses 3, index-usage hits 3,959 / misses 3,
+  statement-lock-waits 0, select 3,360 / update 958 / delete 479. Honest finding: per-statement SQL/parameter execution
+  on the product-default single-writer Directory path is ~2 orders of magnitude below prepared SQLite; caches are
+  warm, not the bottleneck. Docs `SPEC019_T026_EVENTCOUNTERS_MIXED.md`; `docs/manual/performance.md` §7.3.5 added.
+- NEXT: T027 (#1140) design note integer PK B-tree/rowid-like key (owner-gated, no implementation).

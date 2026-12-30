@@ -157,8 +157,13 @@ public partial class Table
             var pkNames = this.primaryKeyIndexNames;
             if (pkNames is null)
             {
+                SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordIndexUsageCacheMiss();
                 pkNames = PrimaryKeyIndexNames(this);
                 this.primaryKeyIndexNames = pkNames;
+            }
+            else
+            {
+                SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordIndexUsageCacheHit();
             }
 
             return pkNames;
@@ -167,8 +172,13 @@ public partial class Table
         var map = this.catalogueIndexNamesByLeadingColumn;
         if (map is null)
         {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordIndexUsageCacheMiss();
             map = BuildCatalogueIndexNamesByLeadingColumn(this);
             this.catalogueIndexNamesByLeadingColumn = map;
+        }
+        else
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordIndexUsageCacheHit();
         }
 
         return column is not null && map.TryGetValue(column, out var names) ? names : null;

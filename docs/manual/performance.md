@@ -295,6 +295,39 @@ provisional on a NOISY box. Ratios are same-run and paired per rep; the archive 
    keeps its literal SQL generation; do not hand-parameterise a single-file hot loop expecting a
    speedup — benchmark the shape.
 
+### 7.3.5 Opt-in EventCounters and the mixed workload benchmark
+
+The engine exposes process-wide `EventCounters` on the EventSource named **`SharpCoreDB`** (additive; inert until a
+listener enables the source — no listener means no event emission and no allocation on the hot path):
+
+| Counter | Unit | What it measures |
+|---|---|---|
+| `record-cache-hits` / `record-cache-misses` | hits / misses | append-only record read cache page lookups |
+| `record-cache-evictions` | pages | per-file LRU / clear/drop evictions |
+| `plan-cache-hits` / `plan-cache-misses` | hits / misses | query plan cache `GetOrAdd` |
+| `index-usage-cache-hits` / `index-usage-cache-misses` | hits / misses | catalogue index-name cache resolution |
+| `statement-lock-waits` | waits | contended `ExecuteSQL` statement-lock waits |
+| `select-count` / `insert-count` / `update-count` / `delete-count` | ops | statement counters (existing) |
+
+Collect them with `dotnet-counters monitor --process-id <pid> --counters SharpCoreDB`, or in-process with an
+`EventListener` that enables source `SharpCoreDB` with `EventCounterIntervalSec` (in-process payloads are
+`System.Diagnostics.Tracing.EventPayload`, a generic dictionary).
+
+**Mixed 70% read / 20% update / 10% delete benchmark:**
+
+```powershell
+tests\benchmarks\SharpCoreDB.Benchmarks.Comparative\bin\Release\net11.0\SharpCoreDB.Benchmarks.Comparative.exe --mixed
+```
+
+Defaults: 500 rows, 2,000 ops/rep, 3 reps, one warm-up, 3 reps, one transaction per rep on both arms. Override with
+`SHARPCOREDB_MIXED_ROWS`, `SHARPCOREDB_MIXED_OPS`, `SHARPCOREDB_BENCH_REPS`; archives land in
+`tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/mixed_workload_*.json` with workload metadata, per-rep
+results, the same-run SQLite ratio and observed EventCounters. Measured 2026-12-30 (ARM64 X2 Elite, .NET 11.0.1,
+NOISY, provisional): SharpCoreDB encrypted product-default median **1,307 ops/s** vs plaintext SQLite prepared
+commands **335,531 ops/s** (paired median ratio 0.0039x). The record cache hit 62% of lookups and the plan cache
+99.9%; the gap is the per-statement SQL/parameter execution path on the default single-writer Directory layout, not
+cache misses. Treat this mode as a reproduction harness and an honest baseline for the next optimization round.
+
 ---
 
 ## 7.4 The v2.0 fast-path machinery (what changed)

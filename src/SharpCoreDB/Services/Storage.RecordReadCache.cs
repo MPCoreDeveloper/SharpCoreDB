@@ -6,6 +6,7 @@
 namespace SharpCoreDB.Services;
 
 using SharpCoreDB.Constants;
+using SharpCoreDB.Diagnostics;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
@@ -159,6 +160,35 @@ public partial class Storage
         public void NotePageStored() => Interlocked.Increment(ref this.pageCount);
 
         /// <summary>
+        /// Evicts the least-recently-used cached page of this file (Spec 019 T025, #1138) and returns the
+        /// number dropped (0 or 1). Keeps the cache bounded page-by-page instead of clearing the whole file;
+        /// buffers are left to the GC because a concurrent reader may still hold the evicted page.
+        /// </summary>
+        public int EvictLeastRecentlyUsed()
+        {
+            long victimPage = -1;
+            long oldestAccess = long.MaxValue;
+            foreach (var entry in Pages)
+            {
+                long access = Volatile.Read(ref entry.Value.LastAccess);
+                if (access < oldestAccess)
+                {
+                    oldestAccess = access;
+                    victimPage = entry.Key;
+                }
+            }
+
+            if (victimPage < 0 || !Pages.TryRemove(victimPage, out _))
+            {
+                return 0;
+            }
+
+            Interlocked.Decrement(ref this.pageCount);
+            DatabaseEventSource.Log.RecordRecordCacheEviction();
+            return 1;
+        }
+
+        /// <summary>
         /// Drops every cached page of this file and returns the approximate number dropped, so the
         /// Storage-wide capacity counter stays close to the truth. Generations are left alone: an
         /// in-flight reader still validates whatever it holds.
@@ -167,15 +197,31 @@ public partial class Storage
         {
             int dropped = Interlocked.Exchange(ref this.pageCount, 0);
             Pages.Clear();
+            if (dropped > 0)
+            {
+                DatabaseEventSource.Log.RecordRecordCacheEviction(dropped);
+            }
+
             return dropped;
         }
     }
 
-    /// <summary>A cached page: the raw file bytes and the generation they were loaded under.</summary>
+    /// <summary>
+    /// A cached page: the raw file bytes, the generation they were loaded under and the last access timestamp
+    /// for the per-file LRU eviction (Spec 019 T025).
+    /// </summary>
     /// <param name="Buffer">The rented page buffer (ArrayPool.Shared; released at <c>CloseReadHandles</c>).</param>
     /// <param name="Length">The number of valid bytes (the last page of a file may be shorter than the page size).</param>
     /// <param name="Generation">The file's generation when the page was loaded.</param>
-    private readonly record struct CachedRecordPage(byte[] Buffer, int Length, long Generation);
+    private sealed class CachedRecordPage(byte[] buffer, int length, long generation)
+    {
+        public byte[] Buffer { get; } = buffer;
+        public int Length { get; } = length;
+        public long Generation { get; } = generation;
+        public long LastAccess = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        public void Touch() => Volatile.Write(ref LastAccess, System.Diagnostics.Stopwatch.GetTimestamp());
+    }
 
     /// <summary>
     /// Bumps <paramref name="path"/>'s read-cache generation, making every page cached before this call a
@@ -303,12 +349,21 @@ public partial class Storage
         long pageIndex = offset / pageSizeBytes;
         int inPage = (int)(offset - (pageIndex * pageSizeBytes));
 
-        if ((!cache.Pages.TryGetValue(pageIndex, out var page) || cache.IsStale(pageIndex, page.Generation)) &&
-            !this.TryLoadRecordPage(cache, path, pageIndex, generation, out page))
+        bool cacheHit = cache.Pages.TryGetValue(pageIndex, out var page) && !cache.IsStale(pageIndex, page.Generation);
+        if (!cacheHit)
         {
-            return false;
+            DatabaseEventSource.Log.RecordRecordCacheMiss();
+            if (!this.TryLoadRecordPage(cache, path, pageIndex, generation, out page))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            DatabaseEventSource.Log.RecordRecordCacheHit();
         }
 
+        page.Touch();
         var buffer = page.Buffer;
         int valid = page.Length;
         if (inPage < 0 || inPage + 4 > valid)
@@ -410,12 +465,14 @@ public partial class Storage
 
         if (Interlocked.Increment(ref this.recordReadCachePageCount) > this.maxRecordReadCachePages)
         {
-            // Bounded like the page cache it borrows its capacity from, but evict only the cache that just
-            // crossed the bound: the old global Clear dropped every other file's warm pages too, so a single
-            // file over the limit evicted the whole database. Generations stay as they are, so an in-flight
-            // reader still validates what it holds; the decrement keeps the capacity counter exact.
-            int evicted = cache.ClearPages();
-            Interlocked.Add(ref this.recordReadCachePageCount, -evicted);
+            // Bounded like the page cache it borrows its capacity from; Spec 019 T025 (#1138): evict only the
+            // least-recently-used page of this file instead of clearing every warm page of it or the whole
+            // database. Generations stay as they are, so an in-flight reader still validates what it holds.
+            int evicted = cache.EvictLeastRecentlyUsed();
+            if (evicted > 0)
+            {
+                Interlocked.Add(ref this.recordReadCachePageCount, -evicted);
+            }
         }
 
         return true;

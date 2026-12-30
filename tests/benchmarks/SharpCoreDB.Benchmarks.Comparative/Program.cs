@@ -234,6 +234,14 @@ class Program
                 : "  [from SHARPCOREDB_BENCH_TEMP]"));
 
         // Optional: --readtest → focused SQL-vs-Direct read micro-benchmark (median of N runs).
+        // Optional: --mixed -> Spec 019 T026 mixed 70R/20U/10D workload (fair-PK product-default SharpCoreDB
+        // vs plaintext SQLite, one transaction per rep), archives JSON under results/mixed_workload_*.json.
+        if (args.Any(a => a.Equals("--mixed", StringComparison.OrdinalIgnoreCase)))
+        {
+            MixedWorkloadBenchmark.Run();
+            return;
+        }
+
         if (args.Any(a => a.Equals("--readtest", StringComparison.OrdinalIgnoreCase)))
         {
             RunReadMicroBenchmark();
