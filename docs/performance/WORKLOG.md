@@ -8533,4 +8533,17 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   statement-lock-waits 0, select 3,360 / update 958 / delete 479. Honest finding: per-statement SQL/parameter execution
   on the product-default single-writer Directory path is ~2 orders of magnitude below prepared SQLite; caches are
   warm, not the bottleneck. Docs `SPEC019_T026_EVENTCOUNTERS_MIXED.md`; `docs/manual/performance.md` §7.3.5 added.
-- NEXT: T027 (#1140) design note integer PK B-tree/rowid-like key (owner-gated, no implementation).
+### 2026-12-30 — Spec 019 epic #1116: T027/T028 owner-gated design notes (no code)
+
+- T027 (#1140) `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`: design-only integer PK B-tree / rowid-like key note —
+  motivated by T012/T017/T021 evidence (fair-PK READ 1.04x undecided, INSERT 1.31x, UPDATE 1.44x/DELETE 1.95x
+  provisionally; at-rest tax 1.2–1.9x, flush 0.0 ms); covers SQLite rowid alias semantics, fallback for
+  composite/string PK, format-version/migration/rollback, fixed-width default unchanged, phases/risk, test plan and
+  owner questions. Recommendation: do not implement without explicit owner go/no-go and a target workload.
+  No `src/`/`tests/` changes.
+- T028 (#1141) `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md`: design-only notes for (a) DELETE slot reuse from
+  tombstones with in-memory free-list rebuilt on reopen (no on-disk format change for the conservative single-writer
+  exact-size version), encryption/deferred-delete/crash risks, expected file-growth gain vs neutral delete CPU; and
+  (b) PageBased evaluation — no evidenced workload where it beats AppendOnly on the current benchmarks; fixed-width
+  default and AppendOnly remain unchanged. Owner questions listed; no `src/`/`tests/` changes.
+- NEXT: T029 (#1142) sync documentation, benchmark report, WORKLOG and CHANGELOG with final outcomes.
