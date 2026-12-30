@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Data loss (issue #1146): the single-file new-block guard no longer rewrites a valid allocation below `FsmBlockEnd` to an unreserved offset after FSM relocation.** Since the dynamic-metadata layout (#345), `GrowFsmBlockAsync` frees the old FSM pages below the relocated block, and `AllocatePages` legitimately returns them for small new blocks. The guard now rejects only an allocated extent that truly overlaps the current FSM block (`[FsmBlockEnd - FsmBlockLength, FsmBlockEnd)`), throws `InvalidDataException` without leaking pages or persisting a block entry, and accepts extents that merely touch the FSM boundary; zero-length blocks keep offset `0` and allocate no pages. Pinned by `FsmRelocationAllocationTests` (`FsmRelocation_NewSmallBlock_UsesFreedOldFsmPages_AndRoundtripsAfterReopen`, `FsmRelocation_AllocationBelowFsmBlockEnd_DoesNotAliasWithFollowingBlock`, `WriteNewBlock_ExtentOverlappingFsmBlock_ThrowsInvalidDataException`, `WriteNewBlock_ExtentAdjacentToFsmBlock_IsAccepted`, `WriteNewBlock_ZeroLength_KeepsOffsetZero`).
+
 ### Changed (performance — Spec 019 SQLite parity epic, provisional on a NOISY ARM64 box)
 
 - **INSERT / index maintenance:** no longer creates a redundant automatic hash index on primary-key columns (PK
