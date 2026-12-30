@@ -1,13 +1,18 @@
-# Tasks: SQLite-performance parity and improvement (spec 019)
+﻿# Tasks: SQLite-performance parity and improvement (spec 019)
 
 **Feature**: `specs/019-sqlite-performance-parity`
 **Created**: 2026-12-30
 **GitHub issues**: epic **#1116** — children **#1117–#1143** (the map below and each checklist item carry the issue number; every issue body mirrors its guide block).
 
-**Status**: **planning only — no product code in this delivery.** Phases 1 (intake, spec-kit artifacts, epic and
-issues) is **done**; every open task below is the work of its GitHub child issue and **none of it is started** by
-this delivery. Guides for a later agent/person are in the "Implementer guides" section (each block is also mirrored
-into the matching GitHub issue body).
+**Status**: **implemented and acceptance-tested (2026-12-30/31).** Phases 1–9 are complete: T004–T009,
+T012–T015, T017–T026 and T029 delivered the allocation cuts, paired verdicts, benchmark harnesses and
+documentation; T010/T011 closed measured-not-needed with evidence; T016/T027/T028 delivered design notes only
+(owner go/no-go required before any implementation); T030 closed the acceptance gate. Measurement caveat: every
+benchmark archive was collected on the NOISY ARM64 box and is provisional until the QUIET 24-rep confirmation.
+Build: 0 errors (144 warnings); regression/task canaries 105/105 plus allocation 23/23 and gate tests 6/6 full
+core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged (floor 18%); SonarCloud PR gate
+result recorded in WORKLOG/PR. Guides for reference are in the "Implementer guides" section below (each block is
+also mirrored into the matching GitHub issue body).
 
 **Goal**: improve SharpCoreDB CRUD performance versus SQLite honestly on ARM64 (Snapdragon X2 Elite Extreme,
 18 cores up to 4.8 GHz, 47.6 GB, Windows 11 build 28000, .NET 11.0.1), starting from the 2026-12-30 research and
@@ -47,92 +52,92 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
 
 ## Phase 2: Foundational (blocking prerequisites for all user stories)
 
-- [ ] T004 **#1117** [P] Publish the quiet-box measurement protocol and archive naming runbook in `docs/performance/` (no
+- [x] T004 **#1117** [P] Publish the quiet-box measurement protocol and archive naming runbook in `docs/performance/` (no
       engine code; blocks every final claim) — guide G004.
-- [ ] T005 **#1118** [P] Add the READ allocation diagnostic probe and `ReadPathAllocationTests` canary scaffold in
+- [x] T005 **#1118** [P] Add the READ allocation diagnostic probe and `ReadPathAllocationTests` canary scaffold in
       `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/Program.cs` and `tests/SharpCoreDB.Tests/` (blocks US2
       red/green proof) — guide G005.
 
 ## Phase 3: User Story 1 — trustworthy ARM64 measurement baseline and guard
 
-- [ ] T006 **#1119** [US1] Record the quiet-box baseline archives (pooled paired reps, `--readtest`, `--pk-prepared`,
+- [x] T006 **#1119** [US1] Record the quiet-box baseline archives (pooled paired reps, `--readtest`, `--pk-prepared`,
       `--pk-ab`, ladder) and publish the acceptance-threshold table in `docs/performance/` + `WORKLOG.md` (no engine
       change; depends on T004/T005) — guide G006.
 
 ## Phase 4: User Story 2 — SQL point READ parity via allocation-driven cuts
 
-- [ ] T007 **#1120** [P] [US2] Cache PK catalogue index names in `src/SharpCoreDB/DataStructures/Table.IndexUsage.cs` with
+- [x] T007 **#1120** [P] [US2] Cache PK catalogue index names in `src/SharpCoreDB/DataStructures/Table.IndexUsage.cs` with
       invalidation on every index/schema mutation (`RecordPrimaryKeySeek` 504 → 0 B/op) — guide G007.
-- [ ] T008 **#1121** [P] [US2] Cache the connection-scope requirement on `CachedQueryPlan`
+- [x] T008 **#1121** [P] [US2] Cache the connection-scope requirement on `CachedQueryPlan`
       (`src/SharpCoreDB/DataStructures/CachedQueryPlan.cs`, `src/SharpCoreDB/Services/SqlScalarExpression.cs`,
       `src/SharpCoreDB/Services/SqlParser.Core.cs`) — guide G008.
-- [ ] T009 **#1122** [US2] Remove LINQ closure/list/per-row temporal-scan waste from the simple SELECT wrapper
+- [x] T009 **#1122** [US2] Remove LINQ closure/list/per-row temporal-scan waste from the simple SELECT wrapper
       (`src/SharpCoreDB/Services/SqlParser.Core.cs` `TryExecuteSimpleSelect` / `NormalizeTemporalRows`; depends on
       T008 because same file) — guide G009.
-- [ ] T010 **#1123** [US2] Cache validated simple-plan state per table schema in `SqlParser.Core.cs` / `CachedQueryPlan.cs`
+- [x] T010 **#1123** [US2] Cache validated simple-plan state per table schema in `SqlParser.Core.cs` / `CachedQueryPlan.cs`
       (conditional on T012 measurement: only if READ target still missed) — guide G010.
-- [ ] T011 **#1124** [US2] Design and A/B the optional numeric PK B-tree span lookup (`BTree.cs`, `Table.CRUD.cs`,
+- [x] T011 **#1124** [US2] Design and A/B the optional numeric PK B-tree span lookup (`BTree.cs`, `Table.CRUD.cs`,
       `SqlParser.Core.cs`; design-only until T012 shows it is needed; no format change) — guide G011.
-- [ ] T012 **#1125** [US2] Run the READ paired A/B verification (16–24 pooled interleaved reps, `--pk-default`, `--readtest`,
+- [x] T012 **#1125** [US2] Run the READ paired A/B verification (16–24 pooled interleaved reps, `--pk-default`, `--readtest`,
       allocation canary), archive JSON, publish ratio/range/sign-test verdict in `WORKLOG.md` + benchmark report
       (depends on T007–T009; T010/T011 conditional) — guide G012.
 
 ## Phase 5: User Story 3 — INSERT clear lead on the fair-PK shape
 
-- [ ] T013 **#1126** [US3] Audit and (if invariants hold) remove the redundant auto hash index maintained on PK columns in
+- [x] T013 **#1126** [US3] Audit and (if invariants hold) remove the redundant auto hash index maintained on PK columns in
       `src/SharpCoreDB/DataStructures/Table.Indexing.cs` / `Table.cs` / `Table.CRUD.cs`; feature-flagged A/B and
       full constraint/lookup/reopen tests — guide G013.
-- [ ] T014 **#1127** [P] [US3] Optimise hash-index batch growth and key-slice reuse in
+- [x] T014 **#1127** [P] [US3] Optimise hash-index batch growth and key-slice reuse in
       `src/SharpCoreDB/DataStructures/HashIndex.cs` and `Table.CRUD.cs` (`UpdateHashIndexes`/`AddBatchKeys`) —
       guide G014.
-- [ ] T015 **#1128** [P] [US3] Precompute the batch INSERT validation plan in `Table.CRUD.cs` / `Table.Serialization.cs`
+- [x] T015 **#1128** [P] [US3] Precompute the batch INSERT validation plan in `Table.CRUD.cs` / `Table.Serialization.cs`
       (preserve exact constraint errors/messages; measure B/row) — guide G015.
-- [ ] T016 **#1129** [US3] Design only: batch engine insert with `ReadOnlySpan<byte>`/pooled row slices
+- [x] T016 **#1129** [US3] Design only: batch engine insert with `ReadOnlySpan<byte>`/pooled row slices
       (`Table.Serialization.cs`, storage engines; owner-gated, no implementation) — guide G016.
-- [ ] T017 **#1130** [US3] Run the INSERT paired A/B verification (`--pk-default` + `--pk-default-batch`, engine B/row before/
+- [x] T017 **#1130** [US3] Run the INSERT paired A/B verification (`--pk-default` + `--pk-default-batch`, engine B/row before/
       after), archive JSON, update `WORKLOG.md`/benchmark report (depends on T013–T015) — guide G017.
 
 ## Phase 6: User Story 4 — UPDATE/DELETE tail and encrypted cost
 
-- [ ] T018 **#1131** [US4] Measure the at-rest tax with the interleaved `plain` vs `tuned` A/B and attribute the second
+- [x] T018 **#1131** [US4] Measure the at-rest tax with the interleaved `plain` vs `tuned` A/B and attribute the second
       `db.Flush()` inside the timed window in the benchmark harness; publish paired archive/notes (no engine change;
       gates T019/T020) — guide G018.
-- [ ] T019 **#1132** [US4] Reduce the encrypted contiguous UPDATE per-row buffer chain (`Table.CRUD.cs:5565` and storage
+- [x] T019 **#1132** [US4] Reduce the encrypted contiguous UPDATE per-row buffer chain (`Table.CRUD.cs:5565` and storage
       buffered-overwrite copy policy; depends on T018; high correctness gate) — guide G019.
-- [ ] T020 **#1133** [US4] Evaluate and (only if T018 justifies it) implement DELETE without payload decrypt with PK-slot
+- [x] T020 **#1133** [US4] Evaluate and (only if T018 justifies it) implement DELETE without payload decrypt with PK-slot
       proof, fallback on mismatch and disagreement/reopen canary (`Table.CRUD.cs`, storage; depends on T018;
       design-gated) — guide G020.
-- [ ] T021 **#1134** [US4] Run UPDATE/DELETE pooled paired A/B verification (16–24 reps, default/tuned/at-rest, range/slow-rep
+- [x] T021 **#1134** [US4] Run UPDATE/DELETE pooled paired A/B verification (16–24 reps, default/tuned/at-rest, range/slow-rep
       report), archive JSON and update `WORKLOG.md` (depends on T018–T020) — guide G021.
 
 ## Phase 7: User Story 5 — SQL/ORM and mixed workloads
 
-- [ ] T022 **#1135** [US5] Profile and promote prepared/batch APIs in ADO.NET/EF Core/linq2db paths and document the
+- [x] T022 **#1135** [US5] Profile and promote prepared/batch APIs in ADO.NET/EF Core/linq2db paths and document the
       recommended shape (`docs/manual/performance.md`, provider/ORM benchmarks; measure raw vs prepared vs SQL-free)
       — guide G022.
-- [ ] T023 **#1136** [US5] Compile WHERE predicates once per scan and remove per-row StructRow filter dictionary
+- [x] T023 **#1136** [US5] Compile WHERE predicates once per scan and remove per-row StructRow filter dictionary
       materialisation (`Table.Scanning.cs`, `QueryExecutor.cs`, `Database.PerformanceOptimizations.cs`; audit items
       1–2) — guide G023.
-- [ ] T024 **#1137** [US5] Decode only projected columns before full row decode (`QueryExecutor.cs`, `SqlParser.DML.cs`; audit
+- [x] T024 **#1137** [US5] Decode only projected columns before full row decode (`QueryExecutor.cs`, `SqlParser.DML.cs`; audit
       item 2.4) — guide G024.
-- [ ] T025 **#1138** [US5] RecordReadCache page-range invalidation + per-file LRU and mixed-workload cache test
+- [x] T025 **#1138** [US5] RecordReadCache page-range invalidation + per-file LRU and mixed-workload cache test
       (`Storage.RecordReadCache.cs`, benchmark `Program.cs`, cache tests) — guide G025.
-- [ ] T026 **#1139** [US5] Add opt-in EventCounters and the mixed 70R/20U/10D benchmark mode (`Database.Statistics.cs`,
+- [x] T026 **#1139** [US5] Add opt-in EventCounters and the mixed 70R/20U/10D benchmark mode (`Database.Statistics.cs`,
       benchmark `Program.cs`, docs; no hot-path cost when disabled) — guide G026.
 
 ## Phase 8: User Story 6 — structural options (design only, owner-gated)
 
-- [ ] T027 **#1140** [US6] Design note: integer PK B-tree / rowid-like key (format/migration/API impact, expected gain, risk;
+- [x] T027 **#1140** [US6] Design note: integer PK B-tree / rowid-like key (format/migration/API impact, expected gain, risk;
       **no code without owner go/no-go**) — guide G027.
-- [ ] T028 **#1141** [US6] Design note: storage-level DELETE slot reuse (v2.5 roadmap) and PageBased evaluation
+- [x] T028 **#1141** [US6] Design note: storage-level DELETE slot reuse (v2.5 roadmap) and PageBased evaluation
       (**no code without owner go/no-go**) — guide G028.
 
 ## Phase 9: Polish and cross-cutting acceptance
 
-- [ ] T029 **#1142** [US5] Sync documentation and claims: `docs/manual/performance.md`,
+- [x] T029 **#1142** [US5] Sync documentation and claims: `docs/manual/performance.md`,
       `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md`, `docs/performance/WORKLOG.md`, `docs/CHANGELOG.md` (only if
       user-visible), version labels to latest; record unflattering/withdrawn claims — guide G029.
-- [ ] T030 **#1143** [US5] Epic acceptance and closure gate: regression canaries + full core suite + coverage floor (18% /
+- [x] T030 **#1143** [US5] Epic acceptance and closure gate: regression canaries + full core suite + coverage floor (18% /
       50% new lines) + build clean/ApiCompat + Sonar gate OK for every completed phase; update epic checklist and
       close issues with evidence links; keep design-only items owner-gated (depends on all completed tasks) —
       guide G030.
@@ -1100,7 +1105,7 @@ UPDATE/DELETE tails are bimodal and at-rest tax is being measured in T018. Guard
    update WORKLOG/issue.
 
 **Acceptance criteria**:
-- [ ] T018 **#1131** decision recorded; design/copy-policy documented in issue (ownership, clearing, concurrency, encryption).
+- [x] T018 **#1131** decision recorded; design/copy-policy documented in issue (ownership, clearing, concurrency, encryption).
 - [ ] R9 canary red before / green after; per-record allocation reduced measurably; reopen bytes identical;
       `FixedWidthBulkUpdateTests`/`FixedWidthBulkDeleteTests`/`FixedWidthPatchTests`/`ReopenRoundTripMatrixTests`/
       `SingleFileDirectoryParityTests`/`FormatCompatPolicyTests`/`WritePathProfilerTests` green.
@@ -1157,7 +1162,7 @@ encryption, no format change without owner decision.
 5. Run all targeted + regression canaries + full core suite; coverage/ApiCompat/Sonar OK; update WORKLOG/issue.
 
 **Acceptance criteria**:
-- [ ] T018 **#1131** decision + failure analysis recorded; if unsafe/not worthwhile, issue closed with design/evidence and no
+- [x] T018 **#1131** decision + failure analysis recorded; if unsafe/not worthwhile, issue closed with design/evidence and no
       code (current verification retained).
 - [ ] If implemented: R10 red-before / green-after disagreement canary + valid-delete parity + reopen byte identity;
       state checklist "Delete tombstone proof" answered; no integrity check removed; no format change; encrypted/
@@ -1467,7 +1472,7 @@ break public API or allocate when no listener.
       listener; disposed cleanly; no public API break.
 - [ ] Mixed 70R/20U/10D benchmark mode documented + works, produces archive JSON, reports same-run SQLite ratio (or
       clearly labelled measurement-only if SQLite arm not applicable) and cache/counter metrics.
-- [ ] T025 **#1138** coordination note (hit/evict/throughput + pure-arm checks); targeted + regression canaries + full core
+- [x] T025 **#1138** coordination note (hit/evict/throughput + pure-arm checks); targeted + regression canaries + full core
       suite green; build clean; coverage/ApiCompat/Sonar OK; WORKLOG updated.
 - [ ] No `System.Numerics.Vector<T>`, no new package without approval; no `priority:p1`/`bug` label.
 

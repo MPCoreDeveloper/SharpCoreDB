@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
@@ -121,6 +122,23 @@ public sealed class PkAutoHashIndexRemovalTests : IDisposable
         Assert.Equal("a", Convert.ToString(row["name"], CultureInfo.InvariantCulture));
         Assert.Single(table.FindByIndex("id", 1));
         Assert.Equal(0, table.TotalRegisteredIndexes);
+    }
+
+    [Fact]
+    public void UpdateOfBTreeCoveringIncludedColumn_WithNoHashIndexes_RefreshesPayload()
+    {
+        using var db = Open();
+        db.ExecuteSQL("CREATE TABLE cover_t (id INTEGER PRIMARY KEY, a TEXT, n INTEGER)");
+        db.ExecuteSQL("INSERT INTO cover_t (id, a, n) VALUES (1, 'x', 10), (2, 'y', 20)");
+        db.ExecuteSQL("CREATE INDEX ix_cover_t_a ON cover_t(a) USING BTREE INCLUDE (n)");
+        Assert.Equal(0, TableOf(db, "cover_t").TotalRegisteredIndexes);
+
+        db.ExecuteSQL("UPDATE cover_t SET n = 0 WHERE id = 1");
+
+        var values = db.ExecuteQuery("SELECT n FROM cover_t WHERE a BETWEEN 'x' AND 'y'")
+            .Select(row => Convert.ToString(row["n"], CultureInfo.InvariantCulture))
+            .ToArray();
+        Assert.Equal(["0", "20"], values);
     }
 
     [Fact]

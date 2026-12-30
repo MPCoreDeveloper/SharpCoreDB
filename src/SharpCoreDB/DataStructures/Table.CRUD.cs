@@ -2251,7 +2251,10 @@ public partial class Table
             return true;
         }
 
-        if (this.hashIndexes.Count == 0)
+        // A table can have no hash index and still maintain a B-tree covering payload (T013 removed the
+        // automatic PK hash index): the payload refresh below relies on this gate, so only skip when
+        // there is neither a hash index nor a B-tree covering payload to keep current.
+        if (this.hashIndexes.Count == 0 && !this.hasBTreeCoveringPayload)
         {
             return false;
         }

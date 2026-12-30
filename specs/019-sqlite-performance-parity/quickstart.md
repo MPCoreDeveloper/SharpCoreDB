@@ -1,6 +1,6 @@
 # Quickstart: reproduce and validate spec 019 performance work
 
-**All paths relative to the repository root** (`D:\Repos\copilot-worktrees\SharpCoreDB\mpcoredeveloper-musical-potato`).
+**All paths relative to the repository root** (the feature branch checkout for spec 019).
 No `pwsh` is installed in the ARM64 session; use Windows PowerShell (`powershell`) for the scripts. Never run
 `dotnet test`; use the Microsoft.Testing.Platform executable.
 
@@ -17,7 +17,7 @@ No `pwsh` is installed in the ARM64 session; use Windows PowerShell (`powershell
 
 - Machine (reference): ASUS Zenbook A16 UX3607OA, Snapdragon X2 Elite Extreme X2E94100 (Oryon), 18 cores up to
   4.8 GHz, 47.6 GB RAM, Windows 11 Home build 10.0.28000 ARM64, .NET 11.0.1 / SDK 11.0.101, Release/JIT.
-- Branch: session branch `mpcoredeveloper-honest-benchmark-arm64`; no force-push, no history rewrite.
+- Branch: the spec 019 epic feature branch (currently `mpcoredeveloper-spec-019-epic-acceptance`); no force-push, no history rewrite.
 - Never disable encryption, trade WAL/FullSync durability, flip the fixed-width default, change on-disk format,
   break public API, or use `System.Numerics.Vector<T>` (SIMD uses `System.Runtime.Intrinsics`).
 - Real bugs are `priority:p1` and outrank this epic; this epic is roadmap `priority:p2`/`priority:p3`.
