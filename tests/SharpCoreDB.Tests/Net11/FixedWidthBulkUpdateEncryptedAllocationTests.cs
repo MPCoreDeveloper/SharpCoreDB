@@ -95,16 +95,15 @@ public sealed class FixedWidthBulkUpdateEncryptedAllocationTests : IDisposable
     /// <summary>
     /// Per-update allocation of the encrypted contiguous fixed-width bulk UPDATE. The ceiling is a
     /// canary, not a target. Measured on the developer box for this 32-row sequential batch: 733.0 B/op
-    /// at master (2d1d21c3), 593.8 B/op with phase 1 cuts 1+2 (cut 1 alone is pinned by the plaintext
-    /// canary at 38.4 B/op, so cut 2 accounts for roughly 100 B/op — the per-row decrypt array plus the
-    /// repack copy into the batch-wide plaintext range). The ceiling sits between the two with ~3 %
-    /// headroom above the measured figure.
+    /// at master (2d1d21c3), 593.8 B/op with phase 1 cuts 1+2, and 425.2 B/op after spec 019 T019
+    /// (batch-wide plaintext scratch + span sealing; no per-row plaintext array). The ceiling sits ~3 %
+    /// above the measured figure for runner accounting.
     /// </summary>
     [Fact]
     [Trait("Category", "Allocation")]
     public void ContiguousEncryptedUpdateBatch_OpensFramesIntoTheRowBuffer_AllocatesAtMostPerUpdate()
     {
-        const int CeilingBytesPerOp = 610;
+        const int CeilingBytesPerOp = 440;
 
         Assert.True(db.TryGetTable("docs", out var probe));
         var table = Assert.IsType<Table>(probe);
@@ -134,6 +133,48 @@ public sealed class FixedWidthBulkUpdateEncryptedAllocationTests : IDisposable
         Assert.True(
             allocated <= MeasuredOps * (long)CeilingBytesPerOp,
             $"The encrypted contiguous fixed-width bulk UPDATE allocated {allocated:N0} bytes for {MeasuredOps:N0} updates ({perOp:F1} B/op); at most {CeilingBytesPerOp} B/op was expected.");
+    }
+
+    /// <summary>
+    /// T019 ownership/parallel canary: a batch above the parallel-decrypt threshold decrypts into the
+    /// shared batch-wide scratch across workers and seals each row into its own owned ciphertext array.
+    /// Every row must keep its own updated value across a reopen (no scratch reference retained).
+    /// </summary>
+    [Fact]
+    public void ContiguousEncryptedUpdateBatch_ParallelDecryptPath_KeepsEveryRowAcrossReopen()
+    {
+        const int ParallelRows = 128; // above ParallelDecryptRecordThreshold (64)
+
+        db.ExecuteBatchSQL(BuildUpdates(1, ParallelRows, 77.0));
+        db.Flush();
+        db.Dispose();
+
+        var reopened = (Database)new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSharpCoreDB()
+            .BuildServiceProvider()
+            .GetRequiredService<DatabaseFactory>()
+            .Create(testDbPath, "test_password", isReadOnly: false, config: new DatabaseConfig
+            {
+                NoEncryptMode = false,
+                EnableAtRestRecordEncryption = true,
+            });
+        try
+        {
+            var rows = reopened.ExecuteQuery($"SELECT id, score FROM docs WHERE id <= {ParallelRows} ORDER BY id");
+            Assert.Equal(ParallelRows, rows.Count);
+            for (int i = 0; i < ParallelRows; i++)
+            {
+                Assert.Equal(i + 1, Convert.ToInt32(rows[i]["id"], System.Globalization.CultureInfo.InvariantCulture));
+                Assert.Equal(77.0, Convert.ToDouble(rows[i]["score"], System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        finally
+        {
+            reopened.Dispose();
+        }
+
+        // Re-open the fixture field so Dispose does not touch a disposed instance twice; the next test
+        // class gets its own instance and this class runs one test method per instance in xUnit.
     }
 }
 #endif

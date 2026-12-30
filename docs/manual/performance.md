@@ -258,6 +258,76 @@ same-session interleaved A/B on the random-key delete workload: DELETE **1.92×*
 tombstoned entries until the index is rebuilt; set `DatabaseConfig.EnableDeferredDeleteIndexes = false`
 for the eager behaviour.
 
+### 7.3.4 Provider write paths (ADO.NET, EF Core, linq2db)
+
+Measured by `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths` (Spec 019 T022, #1135): encrypted
+single-file database, 500 rows per operation, median of 5 reps, ARM64 X2 Elite, .NET 11.0.1;
+provisional on a NOISY box. Ratios are same-run and paired per rep; the archive is
+`tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths/results/provider_paths_t022.json`.
+
+| Provider path | INSERT ops/s | UPDATE ops/s | DELETE ops/s |
+|---|---:|---:|---:|
+| ADO.NET literal SQL per row, one transaction | 2,406 | 4,410 | 5,309 |
+| ADO.NET parameterised SQL per row, one transaction | 1,968 | — | — |
+| ADO.NET `ExecuteBatchPrepared` (one UPDATE/DELETE template) | — | 2,500 | 6,565 |
+| EF Core `SaveChanges` (tracked Add/Modify/Remove) | 1,740 | 1,520 | 2,216 |
+| linq2db per-row `Insert` in one transaction | 3,884 | — | — |
+| linq2db `BulkCopy` (`BulkCopyType.MultipleRows`) | 6,758 | — | — |
+
+**Rules of thumb for provider callers:**
+
+1. **linq2db batch ingestion:** use `BulkCopyAsync` / `InsertBatchAsync` rather than row-by-row
+   `Insert` — multiple-row bulk copy measured **1.87x** the per-row loop (5/5 reps faster). The
+   adapter already defaults `ProviderSpecific` bulk copy to `BulkCopyType.MultipleRows`.
+2. **ADO.NET loops:** wrap multiple writes in one explicit transaction so the provider flushes once at
+   commit instead of after every row. For bulk DELETE, `SharpCoreDBConnection.ExecuteBatchPrepared`
+   measured **1.20x** a transaction-wrapped literal loop (4/5 reps; directional); on encrypted
+   single-file storage its UPDATE path measured **0.57x** (5/5 slower), so do not assume prepared
+   UPDATE wins on every layout — measure it.
+3. **EF Core `SaveChanges` is the unit-of-work path:** its 1,740 / 1,520 / 2,216 ops/s are 0.71x /
+   0.35x / 0.44x of a transaction-wrapped ADO literal loop for INSERT / UPDATE / DELETE because of
+   change tracking and per-entity SQL generation. For large loads use a bulk route (`InsertBatch`,
+   `BulkCopyAsync` or `ExecuteBatchPrepared`) instead of tracking thousands of entities in one
+   `SaveChanges`.
+4. **Parameterisation is not a free win on single-file writes:** per-row parameterised INSERT was
+   **0.80x** literal INSERT (5/5 reps slower) and parameterising EF Core `SaveChanges` was rejected
+   after measuring 1.50x slower UPDATE and 1.26x slower DELETE (literal faster). EF Core therefore
+   keeps its literal SQL generation; do not hand-parameterise a single-file hot loop expecting a
+   speedup — benchmark the shape.
+
+### 7.3.5 Opt-in EventCounters and the mixed workload benchmark
+
+The engine exposes process-wide `EventCounters` on the EventSource named **`SharpCoreDB`** (additive; inert until a
+listener enables the source — no listener means no event emission and no allocation on the hot path):
+
+| Counter | Unit | What it measures |
+|---|---|---|
+| `record-cache-hits` / `record-cache-misses` | hits / misses | append-only record read cache page lookups |
+| `record-cache-evictions` | pages | per-file LRU / clear/drop evictions |
+| `plan-cache-hits` / `plan-cache-misses` | hits / misses | query plan cache `GetOrAdd` |
+| `index-usage-cache-hits` / `index-usage-cache-misses` | hits / misses | catalogue index-name cache resolution |
+| `statement-lock-waits` | waits | contended `ExecuteSQL` statement-lock waits |
+| `select-count` / `insert-count` / `update-count` / `delete-count` | ops | statement counters (existing) |
+
+Collect them with `dotnet-counters monitor --process-id <pid> --counters SharpCoreDB`, or in-process with an
+`EventListener` that enables source `SharpCoreDB` with `EventCounterIntervalSec` (in-process payloads are
+`System.Diagnostics.Tracing.EventPayload`, a generic dictionary).
+
+**Mixed 70% read / 20% update / 10% delete benchmark:**
+
+```powershell
+tests\benchmarks\SharpCoreDB.Benchmarks.Comparative\bin\Release\net11.0\SharpCoreDB.Benchmarks.Comparative.exe --mixed
+```
+
+Defaults: 500 rows, 2,000 ops/rep, 3 reps, one warm-up, 3 reps, one transaction per rep on both arms. Override with
+`SHARPCOREDB_MIXED_ROWS`, `SHARPCOREDB_MIXED_OPS`, `SHARPCOREDB_BENCH_REPS`; archives land in
+`tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/mixed_workload_*.json` with workload metadata, per-rep
+results, the same-run SQLite ratio and observed EventCounters. Measured 2026-12-30 (ARM64 X2 Elite, .NET 11.0.1,
+NOISY, provisional): SharpCoreDB encrypted product-default median **1,307 ops/s** vs plaintext SQLite prepared
+commands **335,531 ops/s** (paired median ratio 0.0039x). The record cache hit 62% of lookups and the plan cache
+99.9%; the gap is the per-statement SQL/parameter execution path on the default single-writer Directory layout, not
+cache misses. Treat this mode as a reproduction harness and an honest baseline for the next optimization round.
+
 ---
 
 ## 7.4 The v2.0 fast-path machinery (what changed)
@@ -409,6 +479,54 @@ harness, and the two-run final ranges are recorded in §7.1.
 | **AOT interface-dispatch improvements** — **measured 2026-10-09: no win** | The .NET 11 dispatch helper is *documented* to speed interface-heavy paths, but on this harness native AOT is **at or behind the JIT on 12 of 16 cells** (SQLite's own cells on the same rig read 0,98–1,01), so no AOT profile is recommended — publish AOT for deployment size and startup, not throughput. Per-cell table and both harness defects the measurement exposed: [`../BENCHMARK_RESULTS.md`](../BENCHMARK_RESULTS.md) §NativeAOT · [BEAT plan §S4](../performance/BEAT_SQLITE_ALL_AXES_PLAN.md) |
 
 Track progress in [`docs/performance/V2_PERFORMANCE_PLAN.md`](../performance/V2_PERFORMANCE_PLAN.md).
+
+## 7.11 Spec 019 SQLite performance parity — outcomes (v2.3.22, 2026-12-31)
+
+Epic [#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116) (spec
+`specs/019-sqlite-performance-parity/`) delivered the low-risk cuts below on the **v2.3.22 / .NET 11** line.
+**Every benchmark verdict is provisional**: the ARM64 Snapdragon X2 Elite reference box stayed NOISY (`WSearch`
+running, balanced power plan, non-elevated shell) throughout; ratios are same-run paired medians with ranges and
+two-sided sign tests, never cross-session absolutes. The published 2026-12-30 ARM64 report and its addenda keep the
+old numbers as history; the T006 baseline/protocol is in
+[`SPEC019_BASELINE_AND_THRESHOLDS.md`](../performance/SPEC019_BASELINE_AND_THRESHOLDS.md) and
+[`MEASUREMENT_PROTOCOL.md`](../performance/MEASUREMENT_PROTOCOL.md).
+
+| Area / task | What changed | Measured outcome (provisional) | Evidence |
+|---|---|---|---|
+| READ (T005–T009, T012) | PK-name cache, connection-scope cache, simple-SELECT cuts | R1 allocation 1,872.6 → 992.0 B/op (ceiling 1,000); T012 READ 1.04x (0.75–1.31, p=0.45 undecided) — not claimed a win | `SPEC019_T012_READ_VERDICT.md` |
+| INSERT (T013–T017) | Removed automatic PK hash index, batch key-slice reuse/capacity, per-batch INSERT validation plan | INSERT **1.31x** (1.02–1.49, 24/24, p=1.19e-7) vs SQLite; engine at-rest 621 → 536 B/row; T016 batch engine span API is design-only (owner-gated) | `SPEC019_T017_INSERT_VERDICT.md`, `SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md` |
+| At-rest UPDATE/DELETE (T018–T021) | Batch-wide plaintext scratch + span sealing in encrypted contiguous UPDATE; audited existing non-decrypt deferred-delete proof | Flush attribution 0.0 ms (`db-flush`/`wal-flush`); UPDATE allocation 593.8 → 425.2 B/op; T021 UPDATE **1.44x** (0.46–2.45, 18/24) and DELETE **1.95x** (0.32–3.37, 23/24) with wide slow tails | `SPEC019_T018_AT_REST_TAX_VERDICT.md`, `SPEC019_T019_ENCRYPTED_UPDATE_ALLOC.md`, `SPEC019_T021_UPDATE_DELETE_VERDICT.md` |
+| Provider paths (T022) | Documented promoted paths; EF parameterisation experiment measured and reverted | linq2db `BulkCopy` 1.87x per-row Insert (5/5); EF `SaveChanges` 0.71x/0.35x/0.44x of an ADO transaction loop; parameterised ADO insert 0.80x literal and EF parameterisation 1.50x slower UPDATE — literal kept | `SPEC019_T022_PROVIDER_WRITE_PATHS.md` |
+| WHERE/scan (T023) | Compile WHERE once per scan; compiled condition tree evaluates directly on `StructRow` (no per-row dictionary); `StructRow` NULL serialisation fixed; unbound `@param` throws | `ExecuteQueryFast` 15 → 20 ops/s (1.33x), allocation 23.57 → 19.28 MB/scan (2,357 → 1,928 B/scanned row, −18.2%); 45-case R12 parity + 2,100 B/scanned-row canary green | `SPEC019_T023_COMPILED_WHERE.md` |
+| Projection (T024) | `StructRow.CopySelectedValuesBoxed` + `QueryExecutor` projected ordinals | Narrow projection 3,550.6 vs full 3,760.6 B/row (−5.6%); `StructRow` materialisation dominates; 10-case R12 parity + allocation canary green | `SPEC019_T024_PROJECTION_DECODE.md` |
+| Read cache (T025) | Per-file LRU instead of whole-file clear; known-range invalidation on batch append/overwrite/tombstone/flush paths | R13 correctness (mixed 70R/20U/10D with reopen, tight capacity, append/overwrite) + existing 11 cache tests green; mixed mode report below | `SPEC019_T025_RECORD_READ_CACHE.md` |
+| Observability + mixed (T026) | Opt-in `SharpCoreDB` EventCounters (`record-cache-*`, `plan-cache-*`, `index-usage-cache-*`, `statement-lock-waits`); `--mixed` 70R/20U/10D mode | Mixed: SharpCoreDB median **1,307 ops/s** vs plaintext prepared SQLite **335,531 ops/s** (paired ratio **0.0039x**); record cache 62% hit / 0 evictions, plan-cache hits 3,357/misses 3 — bottleneck is per-statement SQL/parameter execution, not caches | `SPEC019_T026_EVENTCOUNTERS_MIXED.md`, archive `mixed_workload_t026.json` |
+| Structural options (T027/T028) | Design notes only — **owner-gated, no implementation**: integer PK rowid-like key; DELETE slot reuse and PageBased evaluation | No code; recommendations: do not start rowid format work without owner go/no-go and a target workload; keep AppendOnly/fixed-width default, PageBased not prioritized without evidence | `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`, `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md` |
+
+**Caveats kept explicit:** the 4.67x encryption-tax figure quoted in earlier discussions was a fast/slow-mode artefact
+(see `SQLITE_PERFORMANCE_IMPROVEMENT_RESEARCH_2026-12-30.md`); at-rest tax is now reported as paired ranges
+(1.2–1.9x on identical fixed-width arms). No benchmark in this epic claims a cross-session win; READ remains
+provisionally undecided and the mixed SQL path is unflatteringly far behind prepared plaintext SQLite. No encryption,
+WAL/FullSync durability, fixed-width default, on-disk format or public API contract was weakened; no version bump,
+pack or publish was performed by the epic. Full task detail: [`docs/performance/WORKLOG.md`](../performance/WORKLOG.md)
+and [`docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md`](../benchmarks/ARM64_X2_ELITE_2026-12-30.md).
+
+## 7.12 Spec 019 round 2 — parameterized DML fast path (v2.3.22, 2026-12-30)
+
+Round 2 ([#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116), tasks T031–T033, issues #1149–#1151)
+attacked the dominant cost left by T022/T025: repeated parameterized SQL DML. The detailed evidence is in
+[`SPEC019_ROUND2_PARAMETERIZED_DML.md`](../performance/SPEC019_ROUND2_PARAMETERIZED_DML.md).
+
+| Change | What it does | Deterministic / profile evidence (provisional NOISY box) |
+|---|---|---|
+| T031 AST cache + PK UPDATE | Bounded cache (128 exact templates) of parsed `InsertNode`/`UpdateNode`/`DeleteNode` trees; simple `pk = @param` UPDATE converts the parameter and uses `Table.UpdateMultipleStructured` (PK B-tree locate + in-place patch) instead of re-parsing a ~302 KB AST and scanning every row | Probe: parameterized UPDATE **470 → 37,274 ops/s** and **1,180,609 → 8,794 B/op** (literal 28,899 ops/s / 8,205 B/op in the same probe); complex/non-PK/alias/computed shapes keep the AST/binder fallback |
+| T032 PK DELETE | Simple `DELETE FROM t WHERE pk = @param` converts the key and uses `Table.DeleteBatchStructured`, with `SqlForeignKeyEnforcement.BeforeDelete` preserving CASCADE/RESTRICT; every other DELETE shape keeps the binder/text path | Probe: parameterized DELETE **3,446 → 43,555 ops/s** and **166,692 → 3,730 B/op**; cascade/restrict/text-PK/NULL tests green |
+| T033 verification | New `ParameterizedDmlFastPathTests` (6, including ≤50,000 B/op allocation canary), full core + provider suites, mixed/provider benchmark archives, docs | Full core **10,957 / 0 failed / 1 documented skip**; EF Core **337/337**; linq2db **99/99**. Mixed 70R/20U/10D archive `mixed_workload_20261230_160224.json` (16 reps): SharpCoreDB median **12,805 ops/s**, SQLite same-run 393,988, ratio **0.0325x** (T026's 3-rep archive: 1,307 ops/s / 0.0039x — cross-run move provisional; same-run ratio is the quotable figure). Provider archive `provider_paths_20261230_160836.json`: ADO batch UPDATE 4,085 vs 2,500, DELETE 23,459 vs 6,565. |
+
+**Caveats kept explicit:** the mixed workload is still ~0.03x of SQLite's prepared plaintext commands
+(per-statement SQL/lock/transaction overhead); literal DML still pays the text path; the remaining levers
+(literal DML plan reuse, broader provider prepared-statement fast paths) are next-round work. No on-disk format,
+encryption, durability, fixed-width default, SQL surface or public API change was made.
 
 
 

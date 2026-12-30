@@ -131,7 +131,8 @@ public sealed class QueryExecutor
         // Apply WHERE filter if present (using the correct signature)
         if (plan.HasWhereClause && plan.WhereFilter != null)
         {
-            rows = FilterStructRowsWithParameters(rows, plan.WhereFilter, columnIndexMap, table.ColumnTypes, parameters);
+            rows = FilterStructRowsWithParameters(
+                rows, plan.WhereFilter, plan.WhereText, table, columnIndexMap, table.ColumnTypes, parameters);
         }
 
         // Convert to list for ordering/limit operations
@@ -167,20 +168,38 @@ public sealed class QueryExecutor
     private static IEnumerable<StructRow> FilterStructRowsWithParameters(
         IEnumerable<StructRow> rows,
         Func<Dictionary<string, object>, Dictionary<string, object?>?, bool> whereFilter,
+        string? whereText,
+        Table table,
         Dictionary<string, int> columnIndexMap,
         List<DataType> columnTypes,
         Dictionary<string, object?>? parameters)
     {
-        // Note: We need to convert to Dictionary for the filter function
-        // This is a compatibility layer - ideally filters would work on StructRow directly
+        // Spec 019 T023 (#1136): when the plan carries its WHERE text and the scan is not parameterised, compile the
+        // predicate once and evaluate it directly against each StructRow through the shared compiled condition tree.
+        // No dictionary is materialised per row; conditions touching a declared collation/locale or outside the
+        // compiled subset keep the compatibility delegate below.
+        if (whereText is not null &&
+            (parameters is null || parameters.Count == 0) &&
+            table.TryCompileStructWhere(whereText, columnIndexMap, out var structPredicate))
+        {
+            foreach (var row in rows)
+            {
+                if (structPredicate(row))
+                {
+                    yield return row;
+                }
+            }
+
+            yield break;
+        }
+
+        // Compatibility layer for plans without WHERE text, parameterised plans and custom delegates: a dictionary
+        // is still needed for the delegate's signature, but the row is decoded once in column order.
+        var tempDict = new Dictionary<string, object>(columnIndexMap.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
         {
-            // Create temporary dictionary for filter evaluation
-            var tempDict = new Dictionary<string, object>(columnIndexMap.Count);
-            foreach (var kvp in columnIndexMap)
-            {
-                tempDict[kvp.Key] = row.GetValueBoxed(kvp.Value);
-            }
+            tempDict.Clear();
+            row.CopyValuesBoxed(tempDict, table.Columns);
 
             if (whereFilter(tempDict, parameters))
             {
@@ -229,11 +248,23 @@ public sealed class QueryExecutor
     {
         var results = new List<Dictionary<string, object>>(rows.Count);
 
+        // Spec 019 T024 (#1137): for a column projection, decode only the projected ordinals before calling the
+        // projection delegate. A wildcard/no-projection plan or a projection naming an unknown column falls back to
+        // decoding every column (existing behaviour).
+        int[]? selectedOrdinals = ResolveProjectedOrdinals(plan, columns);
+
         foreach (var row in rows)
         {
-            var dict = new Dictionary<string, object>(columns.Count);
+            var dict = new Dictionary<string, object>(selectedOrdinals?.Length ?? columns.Count);
 
-            row.CopyValuesBoxed(dict, columns);
+            if (selectedOrdinals is not null)
+            {
+                row.CopySelectedValuesBoxed(dict, columns, selectedOrdinals);
+            }
+            else
+            {
+                row.CopyValuesBoxed(dict, columns);
+            }
 
             // Apply projection if present
             if (plan.HasProjection && plan.ProjectionFunc != null)
@@ -245,6 +276,37 @@ public sealed class QueryExecutor
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Resolves the sorted ordinals of a simple column projection (<c>plan.SelectColumns</c>) against the table's
+    /// schema. Returns <c>null</c> for wildcard plans, plans without a projection delegate, or unknown/ambiguous
+    /// column names, so the caller keeps the full-row decode.
+    /// </summary>
+    private static int[]? ResolveProjectedOrdinals(ExecutionPlan plan, List<string> columns)
+    {
+        if (!plan.HasProjection || plan.ProjectionFunc is null || plan.IsSelectAll ||
+            plan.SelectColumns is not { Count: > 0 } selectColumns)
+        {
+            return null;
+        }
+
+        var ordinals = new HashSet<int>(selectColumns.Count);
+        foreach (var selected in selectColumns)
+        {
+            int index = columns.FindIndex(column => string.Equals(column, selected, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return null;
+            }
+
+            ordinals.Add(index);
+        }
+
+        var result = new int[ordinals.Count];
+        ordinals.CopyTo(result);
+        Array.Sort(result);
+        return result;
     }
 
     #endregion

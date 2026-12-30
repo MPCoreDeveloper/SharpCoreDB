@@ -73,10 +73,25 @@ public partial class Table : ITable, IDisposable
         }
     }
 
+    private string name = string.Empty;
+
     /// <summary>
     /// Gets or sets the table name.
     /// </summary>
-    public string Name { get; set; } = string.Empty;
+    public string Name
+    {
+        get => this.name;
+        set
+        {
+            if (!string.Equals(this.name, value, StringComparison.Ordinal))
+            {
+                this.name = value;
+                // The PK catalogue index name is derived from the table name (<table>_pkey); a rename must not leave
+                // the warm PK name cache crediting the old catalogue name.
+                this.InvalidateIndexUsageMap();
+            }
+        }
+    }
     
     /// <summary>
     /// Gets or sets the column names.
@@ -598,6 +613,9 @@ public partial class Table : ITable, IDisposable
         // list and throws IndexOutOfRangeException (issue #546 follow-up).
         _fixedWidthLayout = null;
 
+        // The catalogue index names/map depend on the schema; drop the warm cache so the next lookup rebuilds it.
+        this.InvalidateIndexUsageMap();
+
         // Handle UNIQUE constraint
         if (columnDef.IsUnique)
         {
@@ -627,6 +645,7 @@ public partial class Table : ITable, IDisposable
         _fixedWidthLayout = null;
         _cachedVariableSchema = null;
         _columnIndexCache = null;
+        this.InvalidateIndexUsageMap();
 
         UniqueConstraints.RemoveAll(uc => uc.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)));
         ForeignKeys.RemoveAll(fk => fk.HasKeyColumn(columnName));

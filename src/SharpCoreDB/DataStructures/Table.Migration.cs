@@ -525,6 +525,7 @@ public partial class Table
 
             // Clear column index cache
             _columnIndexCache = null;
+            this.InvalidateIndexUsageMap();
 
 #if DEBUG
             System.Diagnostics.Debug.WriteLine($"[RenameColumn] Column renamed: '{oldName}' → '{newName}'");

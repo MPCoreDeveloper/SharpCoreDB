@@ -194,7 +194,11 @@ public sealed class CryptoService : ICryptoService, IDisposable
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public byte[] Encrypt(byte[] key, byte[] data)
+    public byte[] Encrypt(byte[] key, byte[] data) => this.Encrypt(key, (ReadOnlySpan<byte>)data);
+
+    /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    public byte[] Encrypt(byte[] key, ReadOnlySpan<byte> data)
     {
         // SECURITY: the nonce is [prefix(8)][counter(4)], and ResetEncryptionCounter swaps the prefix *and*
         // resets the counter. The two must therefore be read as one unit: a call that took counter 5 before a

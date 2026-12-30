@@ -54,6 +54,12 @@ public partial class Database
     }
 
     /// <summary>
+    /// The shared parser for internal diagnostics and allocation probes (spec 019 T005). Internal only;
+    /// this adds no public API surface.
+    /// </summary>
+    internal SqlParser SharedSqlParser => GetSharedSqlParser();
+
+    /// <summary>
     /// Attaches the optional SQL extensions that live in separate assemblies and are therefore
     /// resolved from the service provider instead of being referenced directly: the GRAPH_RAG
     /// provider and the vector query optimizer.

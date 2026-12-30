@@ -1,0 +1,8 @@
+{
+  "armA": "plain",
+  "armB": "tuned",
+  "medianUpdateRatio_B_over_A": 1.186200373828419,
+  "medianDeleteRatio_B_over_A": 0.6421667164862024,
+  "medianInsertRatio_B_over_A": 0.8281408872651692,
+  "medianReadRatio_B_over_A": 1.3082401464590003
+}

@@ -25,13 +25,14 @@ using Xunit;
 /// </para>
 /// <para>
 /// <b>The contract changed in the session that implemented §9 row 5</b> (owner-decided 2026-09-26): the
-/// auto-index set is not created per column at <c>CREATE TABLE</c> any more. Only a user-declared PRIMARY KEY
-/// is registered up front; every other column registers itself the first time an operation filters on it
-/// (<c>Table.EnsureAutoHashIndexRegistered</c>, called by every lookup gate), and the dial still turns the
-/// whole thing off. The old "one index per column by default" assertions were rewritten to this contract —
-/// deliberately, because that behaviour is what the owner changed — and the last two tests pin the defect the
-/// implementation uncovered: an index built from the data file <em>after</em> a length-changing update used to
-/// answer with the superseded row.
+/// auto-index set is not created per column at <c>CREATE TABLE</c> any more. Spec 019 T013 (#1126) removed
+/// the last eager registration too: the declared PRIMARY KEY no longer gets an automatic hash index because
+/// the authoritative PK B-tree serves its point lookups; every non-PK column registers itself the first time
+/// an operation filters on it (<c>Table.EnsureAutoHashIndexRegistered</c>, called by every lookup gate), and
+/// the dial still turns the whole thing off. An explicit <c>CREATE INDEX</c> on the PK column is still
+/// honoured. The old "one index per column by default" assertions were rewritten to this contract — and the
+/// last two tests pin the defect the implementation uncovered: an index built from the data file
+/// <em>after</em> a length-changing update used to answer with the superseded row.
 /// </para>
 /// </summary>
 public sealed class HashIndexAutoCreationGateTests : IDisposable
@@ -81,20 +82,25 @@ public sealed class HashIndexAutoCreationGateTests : IDisposable
     }
 
     [Fact]
-    public void AutoCreation_WithDeclaredPrimaryKey_RegistersOnlyThatKey()
+    public void AutoCreation_WithDeclaredPrimaryKey_RegistersNoAutoHashIndex()
     {
+        // Spec 019 T013 (#1126): the PK B-tree is authoritative, so neither the declared primary key nor
+        // any other column registers an automatic hash index at CREATE TABLE. A filtered query on the PK
+        // is still served (by the B-tree) and must not register a hash index on demand either.
         using var db = CreateDb(enableHashIndexes: true);
         db.ExecuteSQL("CREATE TABLE gated_on (id INTEGER PRIMARY KEY, name TEXT, email TEXT, age INTEGER, score REAL)");
+        InsertOne(db, "gated_on", ("id", 1), ("name", "u1"), ("email", "u1@test.com"), ("age", 20), ("score", 1.5));
         var table = TableOf(db, "gated_on");
 
-        var registered = table.GetIndexLoadStatistics();
+        Assert.Equal(0, table.TotalRegisteredIndexes);
+        Assert.Empty(table.GetIndexLoadStatistics());
 
-        Assert.Equal(1, table.TotalRegisteredIndexes);
-        Assert.True(registered.ContainsKey("id"), "the declared primary key is registered up front");
-        foreach (var column in new[] { "name", "email", "age", "score" })
-        {
-            Assert.False(registered.ContainsKey(column), $"'{column}' must register on demand, not at CREATE TABLE");
-        }
+        var row = Assert.Single(db.ExecuteQuery(
+            "SELECT name FROM gated_on WHERE id = @id",
+            new Dictionary<string, object?> { ["@id"] = 1 }));
+        Assert.Equal("u1", Convert.ToString(row["name"], CultureInfo.InvariantCulture));
+        Assert.Equal(0, table.TotalRegisteredIndexes);
+        Assert.Empty(table.GetIndexLoadStatistics());
     }
 
     [Fact]
@@ -202,9 +208,9 @@ public sealed class HashIndexAutoCreationGateTests : IDisposable
     [Fact]
     public void LateIndexBuild_OnDemandAfterLengthChangingUpdate_IgnoresTheSupersededRow()
     {
-        // The on-demand variant of the same defect: with the dial ON nothing is registered for `v` while the
-        // update runs (only the declared PK is), so the FIRST filtered query on `v` is what registers and
-        // builds the index — after the superseded record exists.
+        // The on-demand variant of the same defect: with the dial ON nothing is registered for `v` (nor for
+        // the declared PK after T013) while the update runs, so the FIRST filtered query on `v` is what
+        // registers and builds the index — after the superseded record exists.
         const string Table = "late_ondemand";
         using var db = CreateDb(enableHashIndexes: true, autoFixedWidth: false);
         db.ExecuteSQL($"CREATE TABLE {Table} (id INTEGER PRIMARY KEY, v TEXT)");
@@ -214,7 +220,7 @@ public sealed class HashIndexAutoCreationGateTests : IDisposable
         }
 
         db.ExecuteSQL($"UPDATE {Table} SET v = 'newvalue1-newvalue1-newvalue1' WHERE id = 1");
-        Assert.Equal(1, TableOf(db, Table).TotalRegisteredIndexes); // the declared PK only
+        Assert.Equal(0, TableOf(db, Table).TotalRegisteredIndexes); // T013: no auto hash index for the PK either
 
         Assert.Empty(db.ExecuteQuery($"SELECT id FROM {Table} WHERE v = @v",
             new Dictionary<string, object?> { ["@v"] = "old1" }));

@@ -220,6 +220,7 @@ public partial class Table
         _cachedSchemaSignature = null;
         _isBenchmarkSchema = null;
         InvalidateVirtualRowIdCache();
+        InvalidateIndexUsageMap();
     }
 
     /// <summary>Takes the full schema state for a DDL undo action (issue #1097: <c>DROP COLUMN</c> inside a transaction).</summary>

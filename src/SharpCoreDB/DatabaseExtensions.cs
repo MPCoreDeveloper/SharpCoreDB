@@ -1772,9 +1772,25 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // per-database WAL lock around the whole statement), and docs/manual/database.md §3.5 states it for both.
         // The lock is reentrant, so a statement that runs another one (a T-SQL batch, a catalog DDL that runs its DML)
         // keeps the same critical section.
-        lock (_statementLock)
+        // T026 (#1139): count only an actual contended wait on the statement lock; the uncontended TryEnter takes
+        // the same lock with no counter work.
+        bool lockTaken = System.Threading.Monitor.TryEnter(_statementLock);
+        if (!lockTaken)
+        {
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordStatementLockWait();
+            System.Threading.Monitor.Enter(_statementLock, ref lockTaken);
+        }
+
+        try
         {
             ExecuteSQLCore(sql, parameters);
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                System.Threading.Monitor.Exit(_statementLock);
+            }
         }
     }
 

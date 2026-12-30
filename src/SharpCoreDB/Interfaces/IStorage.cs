@@ -314,6 +314,17 @@ public interface IStorage
     byte[] SealInPlaceOverwritePayload(string path, byte[] payload) => payload;
 
     /// <summary>
+    /// Span sibling of <see cref="SealInPlaceOverwritePayload(string, byte[])"/>: seals the payload from a
+    /// batch-wide plaintext scratch straight into an owned ciphertext frame (spec 019 T019), so the encrypted
+    /// contiguous UPDATE no longer creates one plaintext array per row. Always returns a fresh owned array
+    /// (the buffered-overwrite path retains the reference). The default copies the span and delegates.
+    /// </summary>
+    /// <param name="path">The table data file path.</param>
+    /// <param name="payload">The plaintext record payload (same length as the stored plaintext).</param>
+    byte[] SealInPlaceOverwritePayload(string path, ReadOnlySpan<byte> payload) =>
+        SealInPlaceOverwritePayload(path, payload.ToArray());
+
+    /// <summary>
     /// Buffers a batch of same-length in-place overwrites — records already sealed by
     /// <see cref="SealInPlaceOverwritePayload"/> — under ONE lock acquisition: the base-length lookup and the
     /// per-file dictionary lookup that <see cref="OverwriteRecordAtSameLength"/> pays per record are resolved

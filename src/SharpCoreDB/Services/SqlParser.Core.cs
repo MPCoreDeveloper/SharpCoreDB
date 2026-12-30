@@ -485,15 +485,43 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
 
     /// <summary>
     /// Returns <c>true</c> when any column of <paramref name="row"/> holds a <see cref="DateTime"/> or
-    /// <see cref="DateTimeOffset"/> that the temporal normalization would rewrite. Allocation-free scan.
+    /// <see cref="DateTimeOffset"/> that the temporal normalization would rewrite. Allocation-free scan: a manual
+    /// <c>foreach</c> over the dictionary's struct value enumerator avoids the LINQ interface box/enumerator per row.
     /// </summary>
-    private static bool HasTemporalValue(Dictionary<string, object> row) =>
-        row.Values.Any(value => value is DateTime or DateTimeOffset);
+    private static bool HasTemporalValue(Dictionary<string, object> row)
+    {
+        foreach (var value in row.Values)
+        {
+            if (value is DateTime or DateTimeOffset)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Case-insensitive column-name probe over <paramref name="table"/>'s columns without a LINQ closure allocation.
+    /// </summary>
+    private static bool HasColumnIgnoringCase(SharpCoreDB.Interfaces.ITable table, ReadOnlySpan<char> name)
+    {
+        var columns = table.Columns;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (columns[i].AsSpan().Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private List<Dictionary<string, object>> ExecuteQueryPlan(CachedQueryPlan plan, Dictionary<string, object?>? parameters = null)
     {
         ParameterBinder.ThrowIfPositionalUnbound(plan.Sql, parameters);
-        using var connection = SqlScalarExpression.UseConnection(this, plan.Sql);
+        using var connection = SqlScalarExpression.UseConnection(this, plan);
 
         // v2 fast path: pre-parsed simple point-lookup plans skip parameter binding,
         // tokenization, and SQL re-parsing entirely on repeat executions.
@@ -557,7 +585,9 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         Dictionary<string, object?>? parameters,
         out List<Dictionary<string, object>> results)
     {
-        results = [];
+        // No spare empty list on the hot path: every `return true` below assigns `results`; `return false` callers
+        // ignore the out parameter. (spec 019 T009 — one List allocation saved per cached point read.)
+        results = null!;
 
         if (!this.tables.TryGetValue(simple.TableName, out var table))
             return false;
@@ -584,8 +614,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
         // A double-quoted select item that is not a column is SQLite's string literal, which the general path reads
         // (SqlParser.DoubleQuotedNames); this path projected NULL for it.
         if (simple.SelectColumn is { } selected && selected.StartsWith('"') &&
-            !table.Columns.Any(column => column.Equals(
-                SqlIdentifierScanner.IdentifierText(selected.AsSpan()), StringComparison.OrdinalIgnoreCase)))
+            !HasColumnIgnoringCase(table, SqlIdentifierScanner.IdentifierText(selected.AsSpan())))
             return false;
 
         // rowid, oid and _rowid_ read the INTEGER PRIMARY KEY, which the general path resolves (SqlParser.RowId); this
@@ -615,7 +644,7 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             if (!IsPseudoColumnName(simple.WhereColumn) &&
                 !IsSqlValueKeyword(simple.WhereColumn) &&
                 !TryEvaluateCurrentTimeKeyword(simple.WhereColumn, out _) &&
-                !table.Columns.Any(column => column.Equals(simple.WhereColumn, StringComparison.OrdinalIgnoreCase)))
+                !HasColumnIgnoringCase(table, simple.WhereColumn.AsSpan()))
             {
                 throw new InvalidOperationException(SqlErrors.NoSuchColumn(simple.WhereColumn));
             }

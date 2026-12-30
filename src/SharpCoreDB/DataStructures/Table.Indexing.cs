@@ -402,6 +402,16 @@ public partial class Table
             return true;
         }
 
+        // Spec 019 T013 (#1126): the PK B-tree is authoritative for PK point lookups, so no automatic hash
+        // index is registered for the primary-key column on demand either. An explicit CREATE INDEX on the
+        // PK column still registers through CreateHashIndex and hits the already-registered fast path above.
+        if (this.PrimaryKeyIndex >= 0 &&
+            this.PrimaryKeyIndex < this.Columns.Count &&
+            string.Equals(columnName, this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         if (!this.AutoHashIndexesEnabled)
         {
             return false;

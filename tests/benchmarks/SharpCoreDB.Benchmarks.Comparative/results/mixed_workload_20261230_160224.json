@@ -1,0 +1,183 @@
+{
+  "Workload": {
+    "ReadPercent": 70,
+    "UpdatePercent": 20,
+    "DeletePercent": 10,
+    "Rows": 500,
+    "OpsPerRep": 2000,
+    "WarmupRuns": 1,
+    "Reps": 16,
+    "Concurrency": 1,
+    "TransactionMode": "one storage transaction per rep on both arms; flush/commit included in timing",
+    "SharpArm": "encrypted product default (DatabaseFactory default config)",
+    "SqliteArm": "plaintext Microsoft.Data.Sqlite, measurement-only same-run reference"
+  },
+  "SharpCoreDB": {
+    "MedianOpsPerSec": 12805.13024738231,
+    "MinOpsPerSec": 9969.910809177902,
+    "MaxOpsPerSec": 24742.033374528815,
+    "PerRep": [
+      9969.910809177902,
+      11256.590029925645,
+      11294.470566044982,
+      11326.849844482353,
+      11347.421156699374,
+      11741.230328302412,
+      12136.040155729666,
+      12722.01506541024,
+      12805.13024738231,
+      13388.995852089085,
+      14014.31702627404,
+      14898.422555019873,
+      16137.673722057618,
+      21771.574814206822,
+      23525.509297869412,
+      24742.033374528815
+    ]
+  },
+  "Sqlite": {
+    "MedianOpsPerSec": 393987.7469810689,
+    "MinOpsPerSec": 105111.57593785804,
+    "MaxOpsPerSec": 478091.45889608684,
+    "PerRep": [
+      105111.57593785804,
+      211026.11448166711,
+      238860.15931972628,
+      298302.6578766817,
+      352131.2745391482,
+      380727.5703870096,
+      386286.81796233705,
+      392195.3132660065,
+      393987.7469810689,
+      403128.2754172378,
+      411556.50670837105,
+      412881.91577208915,
+      414327.44297818566,
+      426402.8654272557,
+      432694.3879537883,
+      478091.45889608684
+    ]
+  },
+  "MedianRatioSharpToSqlite": 0.03250134133739341,
+  "EventCounters": {
+    "select-count": 23800,
+    "insert-count": 0,
+    "update-count": 6800,
+    "delete-count": 3400,
+    "record-cache-hits": 12002,
+    "record-cache-misses": 7701,
+    "record-cache-evictions": 0,
+    "plan-cache-hits": 23783,
+    "plan-cache-misses": 17,
+    "index-usage-cache-hits": 29886,
+    "index-usage-cache-misses": 17,
+    "statement-lock-waits": 0
+  },
+  "EventCountersNote": "Approximate increments observed by an in-process EventListener polling the SharpCoreDB EventSource during the recorded reps (0.25s interval); also collectable out-of-process with dotnet-counters.",
+  "PerRepResults": [
+    {
+      "Rep": 1,
+      "SharpCoreDBOpsPerSec": 11256.590029925645,
+      "SqliteOpsPerSec": 411556.50670837105,
+      "RatioSharpToSqlite": 0.02735126245471333
+    },
+    {
+      "Rep": 2,
+      "SharpCoreDBOpsPerSec": 12805.13024738231,
+      "SqliteOpsPerSec": 352131.2745391482,
+      "RatioSharpToSqlite": 0.036364649133028656
+    },
+    {
+      "Rep": 3,
+      "SharpCoreDBOpsPerSec": 13388.995852089085,
+      "SqliteOpsPerSec": 105111.57593785804,
+      "RatioSharpToSqlite": 0.12737888983801993
+    },
+    {
+      "Rep": 4,
+      "SharpCoreDBOpsPerSec": 11741.230328302412,
+      "SqliteOpsPerSec": 426402.8654272557,
+      "RatioSharpToSqlite": 0.027535533365934815
+    },
+    {
+      "Rep": 5,
+      "SharpCoreDBOpsPerSec": 16137.673722057618,
+      "SqliteOpsPerSec": 393987.7469810689,
+      "RatioSharpToSqlite": 0.04095983655764054
+    },
+    {
+      "Rep": 6,
+      "SharpCoreDBOpsPerSec": 14014.31702627404,
+      "SqliteOpsPerSec": 380727.5703870096,
+      "RatioSharpToSqlite": 0.03680930438536008
+    },
+    {
+      "Rep": 7,
+      "SharpCoreDBOpsPerSec": 9969.910809177902,
+      "SqliteOpsPerSec": 298302.6578766817,
+      "RatioSharpToSqlite": 0.03342213200560708
+    },
+    {
+      "Rep": 8,
+      "SharpCoreDBOpsPerSec": 11347.421156699374,
+      "SqliteOpsPerSec": 386286.81796233705,
+      "RatioSharpToSqlite": 0.029375636519405505
+    },
+    {
+      "Rep": 9,
+      "SharpCoreDBOpsPerSec": 11326.849844482353,
+      "SqliteOpsPerSec": 211026.11448166711,
+      "RatioSharpToSqlite": 0.05367510970054075
+    },
+    {
+      "Rep": 10,
+      "SharpCoreDBOpsPerSec": 11294.470566044982,
+      "SqliteOpsPerSec": 478091.45889608684,
+      "RatioSharpToSqlite": 0.023624079359467986
+    },
+    {
+      "Rep": 11,
+      "SharpCoreDBOpsPerSec": 12136.040155729666,
+      "SqliteOpsPerSec": 238860.15931972628,
+      "RatioSharpToSqlite": 0.050808138913970034
+    },
+    {
+      "Rep": 12,
+      "SharpCoreDBOpsPerSec": 12722.01506541024,
+      "SqliteOpsPerSec": 414327.44297818566,
+      "RatioSharpToSqlite": 0.030705219461120883
+    },
+    {
+      "Rep": 13,
+      "SharpCoreDBOpsPerSec": 14898.422555019873,
+      "SqliteOpsPerSec": 392195.3132660065,
+      "RatioSharpToSqlite": 0.03798725290966192
+    },
+    {
+      "Rep": 14,
+      "SharpCoreDBOpsPerSec": 24742.033374528815,
+      "SqliteOpsPerSec": 412881.91577208915,
+      "RatioSharpToSqlite": 0.05992520483310879
+    },
+    {
+      "Rep": 15,
+      "SharpCoreDBOpsPerSec": 23525.509297869412,
+      "SqliteOpsPerSec": 432694.3879537883,
+      "RatioSharpToSqlite": 0.05436980453830599
+    },
+    {
+      "Rep": 16,
+      "SharpCoreDBOpsPerSec": 21771.574814206822,
+      "SqliteOpsPerSec": 403128.2754172378,
+      "RatioSharpToSqlite": 0.05400656848412144
+    }
+  ],
+  "Environment": {
+    "Machine": "SNAPDRAGONX2MP",
+    "OS": "Microsoft Windows NT 10.0.28000.0",
+    "Processors": 18,
+    "Runtime": "11.0.1",
+    "Architecture": "Arm64",
+    "TimestampUtc": "2026-12-30T15:02:24.6795183Z"
+  }
+}

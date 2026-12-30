@@ -81,6 +81,7 @@ public sealed class QueryPlanCache
         if (map.TryGetValue(key, out var entry))
         {
             Interlocked.Increment(ref hits);
+            SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordPlanCacheHit();
             entry.Touch();
             // PERF: no LRU reorder on the hit path — it took lruLock and did an O(n)
             // LinkedList scan on every query (scalability bottleneck for concurrent
@@ -90,6 +91,7 @@ public sealed class QueryPlanCache
         }
 
         Interlocked.Increment(ref misses);
+        SharpCoreDB.Diagnostics.DatabaseEventSource.Log.RecordPlanCacheMiss();
         var created = factory(key, state);
         // Insert into dict
         map[key] = created;

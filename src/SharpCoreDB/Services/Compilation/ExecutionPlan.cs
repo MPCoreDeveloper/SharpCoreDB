@@ -35,6 +35,12 @@ public readonly struct ExecutionPlan
     public Func<Dictionary<string, object>, Dictionary<string, object?>?, bool>? WhereFilter { get; init; }
 
     /// <summary>
+    /// Gets the original WHERE condition text when the plan was built from SQL, enabling the compiled
+    /// StructRow predicate (no per-row dictionary materialisation) in <c>QueryExecutor</c> (Spec 019 T023).
+    /// </summary>
+    public string? WhereText { get; init; }
+
+    /// <summary>
     /// Gets the projection delegate to select specific columns.
     /// Takes full row and returns projected row.
     /// Null if SELECT * or no projection needed.

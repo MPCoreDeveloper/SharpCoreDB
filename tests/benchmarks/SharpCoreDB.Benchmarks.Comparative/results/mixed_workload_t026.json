@@ -1,0 +1,79 @@
+{
+  "Workload": {
+    "ReadPercent": 70,
+    "UpdatePercent": 20,
+    "DeletePercent": 10,
+    "Rows": 500,
+    "OpsPerRep": 2000,
+    "WarmupRuns": 1,
+    "Reps": 3,
+    "Concurrency": 1,
+    "TransactionMode": "one storage transaction per rep on both arms; flush/commit included in timing",
+    "SharpArm": "encrypted product default (DatabaseFactory default config)",
+    "SqliteArm": "plaintext Microsoft.Data.Sqlite, measurement-only same-run reference"
+  },
+  "SharpCoreDB": {
+    "MedianOpsPerSec": 1307.1441768916386,
+    "MinOpsPerSec": 1224.340051634093,
+    "MaxOpsPerSec": 3029.4088956774576,
+    "PerRep": [
+      1224.340051634093,
+      1307.1441768916386,
+      3029.4088956774576
+    ]
+  },
+  "Sqlite": {
+    "MedianOpsPerSec": 335531.06178804504,
+    "MinOpsPerSec": 106577.4258354338,
+    "MaxOpsPerSec": 437387.9193456677,
+    "PerRep": [
+      106577.4258354338,
+      335531.06178804504,
+      437387.9193456677
+    ]
+  },
+  "MedianRatioSharpToSqlite": 0.003895747147598995,
+  "EventCounters": {
+    "select-count": 3360,
+    "insert-count": 0,
+    "update-count": 958,
+    "delete-count": 479,
+    "record-cache-hits": 1842,
+    "record-cache-misses": 1120,
+    "record-cache-evictions": 0,
+    "plan-cache-hits": 3357,
+    "plan-cache-misses": 3,
+    "index-usage-cache-hits": 3959,
+    "index-usage-cache-misses": 3,
+    "statement-lock-waits": 0
+  },
+  "EventCountersNote": "Approximate increments observed by an in-process EventListener polling the SharpCoreDB EventSource during the recorded reps (0.25s interval); also collectable out-of-process with dotnet-counters.",
+  "PerRepResults": [
+    {
+      "Rep": 1,
+      "SharpCoreDBOpsPerSec": 1224.340051634093,
+      "SqliteOpsPerSec": 437387.9193456677,
+      "RatioSharpToSqlite": 0.0027992086600510265
+    },
+    {
+      "Rep": 2,
+      "SharpCoreDBOpsPerSec": 1307.1441768916386,
+      "SqliteOpsPerSec": 335531.06178804504,
+      "RatioSharpToSqlite": 0.003895747147598995
+    },
+    {
+      "Rep": 3,
+      "SharpCoreDBOpsPerSec": 3029.4088956774576,
+      "SqliteOpsPerSec": 106577.4258354338,
+      "RatioSharpToSqlite": 0.028424489256807232
+    }
+  ],
+  "Environment": {
+    "Machine": "SNAPDRAGONX2MP",
+    "OS": "Microsoft Windows NT 10.0.28000.0",
+    "Processors": 18,
+    "Runtime": "11.0.1",
+    "Architecture": "Arm64",
+    "TimestampUtc": "2026-12-30T12:20:58.1797865Z"
+  }
+}

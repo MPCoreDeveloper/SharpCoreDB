@@ -230,6 +230,14 @@ public partial class Storage
         encryptWrites ? crypto.Encrypt(key, data) : data;
 
     /// <summary>
+    /// Span sibling of <see cref="EncryptRecord(byte[], bool)"/>: seals a slice of the batch-wide plaintext
+    /// scratch into a fresh owned ciphertext frame (spec 019 T019). Even when the file is not encrypted the
+    /// returned array is a fresh copy, because the buffered-overwrite path retains the reference.
+    /// </summary>
+    private byte[] EncryptRecord(ReadOnlySpan<byte> data, bool encryptWrites) =>
+        encryptWrites ? crypto.Encrypt(key, data) : data.ToArray();
+
+    /// <summary>
     /// Decrypts a single per-record payload. Passthrough when the configuration does not
     /// enable encryption.
     /// </summary>
@@ -971,6 +979,10 @@ public partial class Storage
         return EncryptRecord(payload, ShouldEncryptWrites(path));
     }
 
+    /// <inheritdoc />
+    public byte[] SealInPlaceOverwritePayload(string path, ReadOnlySpan<byte> payload) =>
+        EncryptRecord(payload, ShouldEncryptWrites(path));
+
     /// <summary>
     /// Buffers a batch of sealed same-length in-place overwrites under ONE lock acquisition (CRUD parity plan
     /// phase 1, cut 3): the base-length lookup and the per-file dictionary lookup that the per-row
@@ -989,11 +1001,19 @@ public partial class Storage
             return false;
         }
 
-        InvalidateRecordReadCache(path);
-
         if (offsets.Length == 0)
         {
             return true;
+        }
+
+        // Spec 019 T025 (#1138): invalidate only the page ranges of the records being overwritten, not the
+        // whole file's warm read cache.
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            if (sealedRecords[i] is { } record)
+            {
+                InvalidateRecordReadCacheRange(path, offsets[i], offsets[i] + 4 + record.Length);
+            }
         }
 
         if (!IsInTransaction)
@@ -1182,7 +1202,13 @@ public partial class Storage
             return;
         }
 
-        InvalidateRecordReadCache(path);
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            if (offsets[i] >= 0)
+            {
+                InvalidateRecordReadCacheRange(path, offsets[i], offsets[i] + 4 + slotSize);
+            }
+        }
 
         lock (appendLock)
         {
@@ -1298,7 +1324,13 @@ public partial class Storage
             return;
         }
 
-        InvalidateRecordReadCache(path);
+        foreach (var offset in offsets)
+        {
+            if (offset >= 0)
+            {
+                InvalidateRecordReadCacheRange(path, offset, offset + 4);
+            }
+        }
 
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
 
@@ -1386,7 +1418,13 @@ public partial class Storage
     /// </summary>
     private void TombstoneRecordsWithSlotSize(string path, List<long> offsets, int slotSize)
     {
-        InvalidateRecordReadCache(path);
+        foreach (long offset in offsets)
+        {
+            if (offset >= 0)
+            {
+                InvalidateRecordReadCacheRange(path, offset, offset + 4 + slotSize);
+            }
+        }
 
         if (path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
         {
@@ -1630,7 +1668,13 @@ public partial class Storage
     /// </remarks>
     private void WriteTombstoneMarkersBatched(string path, long[] offsets, byte[] wholeFile, HashSet<int>? pagesToEvict)
     {
-        InvalidateRecordReadCache(path);
+        foreach (long offset in offsets)
+        {
+            if (offset >= 0)
+            {
+                InvalidateRecordReadCacheRange(path, offset, offset + 4);
+            }
+        }
 
         int pageSizeInt = this.pageSize > 0 ? this.pageSize : 4096;
         long pageBytes = pageSizeInt;
@@ -1673,7 +1717,10 @@ public partial class Storage
     /// </summary>
     private void FlushTombstonedPages(string path, HashSet<int>? pagesToEvict, byte[] wholeFile, HashSet<long> pages, long pageBytes)
     {
-        InvalidateRecordReadCache(path);
+        foreach (long pageStart in pages)
+        {
+            InvalidateRecordReadCacheRange(path, pageStart, pageStart + pageBytes);
+        }
 
         bool isOvf = path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase);
         SafeFileHandle? writeHandle = isOvf ? null : GetOrOpenWriteHandle(path);
@@ -2116,7 +2163,10 @@ public partial class Storage
                 continue;
             }
 
-            InvalidateRecordReadCache(path);
+            foreach (var (overwriteOffset, overwriteRecord) in overwrites)
+            {
+                InvalidateRecordReadCacheRange(path, overwriteOffset, overwriteOffset + 4 + overwriteRecord.Length);
+            }
 
             try
             {
@@ -2287,8 +2337,6 @@ public partial class Storage
     /// </summary>
     private bool FlushOverwritePages(string path, long fileLength, int pageBytes, Dictionary<long, List<(int RelOffset, byte[] Payload)>> pages, List<long> pageStarts)
     {
-        InvalidateRecordReadCache(path);
-
         SafeFileHandle readHandle = GetOrOpenReadHandle(path);
         SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
         byte[]? pageBuffer = null;
@@ -2347,6 +2395,7 @@ public partial class Storage
                 // the split has to be measured.
                 long writeHalfStart = Diagnostics.WritePathProfiler.Stamp();
                 RandomAccess.Write(writeHandle, pageBuffer.AsSpan(0, (int)runBytes), runStart);
+                InvalidateRecordReadCacheRange(path, runStart, runStart + runBytes);
                 Diagnostics.WritePathProfiler.Add(Diagnostics.WritePathProfiler.Stage.CommitOverwritesWrite, writeHalfStart);
 
                 if (this.pageCache != null)

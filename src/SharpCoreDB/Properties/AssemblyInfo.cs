@@ -8,3 +8,4 @@ using System.Runtime.CompilerServices;
 // ✅ Phase 1: Allow test assemblies to access internal members for performance testing
 [assembly: InternalsVisibleTo("SharpCoreDB.Tests")]
 [assembly: InternalsVisibleTo("SharpCoreDB.Benchmarks")]
+[assembly: InternalsVisibleTo("SharpCoreDB.Benchmarks.Comparative")]

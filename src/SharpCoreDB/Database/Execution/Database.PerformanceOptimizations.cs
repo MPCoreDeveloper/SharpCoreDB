@@ -100,6 +100,17 @@ public partial class Database
         // Check for WHERE clause
         var whereMatch = WhereClauseFastRegex.Match(sql);
         var whereClause = whereMatch.Success ? whereMatch.Groups[1].Value.Trim() : string.Empty;
+
+        // ExecuteQueryFast has no parameter dictionary: an unbound placeholder must fail like ExecuteQuery does
+        // instead of silently matching no row (T023 R12 parameter/unbound-error parity).
+        if (!string.IsNullOrEmpty(whereClause))
+        {
+            var unbound = Services.ParameterExtractor.ExtractParameters(whereClause);
+            if (unbound.Length > 0)
+            {
+                throw new ArgumentException($"Missing required parameter: {unbound[0].FullName}", nameof(sql));
+            }
+        }
         
         // Execute using StructRow path (lightweight, memory-efficient, zero-copy)
         if (string.IsNullOrEmpty(whereClause))
@@ -110,8 +121,23 @@ public partial class Database
         }
         else
         {
-            // With a WHERE clause the result is still StructRows; only the WHERE evaluation materialises a row's
-            // values — by column name, through the table's own evaluator, so the rows match ExecuteQuery's.
+            // Spec 019 T023 (#1136): compile the WHERE once per scan and evaluate it directly against each StructRow
+            // through the shared compiled condition tree — no per-row dictionary/boxing of every column. Conditions
+            // touching a declared collation/locale or outside the compiled subset keep the table's legacy evaluator.
+            var columnNames = actualTable.Columns;
+            var columnIndexMap = new Dictionary<string, int>(columnNames.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < columnNames.Count; i++)
+            {
+                columnIndexMap[columnNames[i]] = i;
+            }
+
+            if (actualTable.TryCompileStructWhere(whereClause, columnIndexMap, out var predicate))
+            {
+                return actualTable.SelectStructWhere(row => predicate(row), enableCaching: false).ToList();
+            }
+
+            // Legacy fallback: materialise the row values — by column name, through the table's own evaluator — so
+            // the rows still match ExecuteQuery's.
             return actualTable.SelectStructWhere(
                     row => EvaluateWhereOnStructRow(row, whereClause, actualTable),
                     enableCaching: false)

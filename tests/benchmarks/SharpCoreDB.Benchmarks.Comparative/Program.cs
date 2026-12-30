@@ -234,9 +234,25 @@ class Program
                 : "  [from SHARPCOREDB_BENCH_TEMP]"));
 
         // Optional: --readtest → focused SQL-vs-Direct read micro-benchmark (median of N runs).
+        // Optional: --mixed -> Spec 019 T026 mixed 70R/20U/10D workload (fair-PK product-default SharpCoreDB
+        // vs plaintext SQLite, one transaction per rep), archives JSON under results/mixed_workload_*.json.
+        if (args.Any(a => a.Equals("--mixed", StringComparison.OrdinalIgnoreCase)))
+        {
+            MixedWorkloadBenchmark.Run();
+            return;
+        }
+
         if (args.Any(a => a.Equals("--readtest", StringComparison.OrdinalIgnoreCase)))
         {
             RunReadMicroBenchmark();
+            return;
+        }
+
+        // Optional: --read-alloc → opt-in READ allocation diagnostic (spec 019 T005): B/op + ops/s for every
+        // link of the cached SQL point-read chain. Default runs are unchanged; nothing is archived.
+        if (args.Any(a => a.Equals("--read-alloc", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunReadAllocationDiagnostic();
             return;
         }
 
@@ -675,6 +691,182 @@ class Program
             try { Directory.Delete(dbPath, true); }
             catch { /* best-effort temp-dir cleanup */ }
         }
+    }
+
+    /// <summary>
+    /// Opt-in READ allocation diagnostic (spec 019 T005): creates the benchmark's fair-PK `docs` table with
+    /// 100k rows in the product default config, warms JIT, then prints B/op (from
+    /// <see cref="GC.GetAllocatedBytesForCurrentThread"/>) and ops/s for every link of the cached SQL
+    /// point-read chain. Diagnostic only: no production-path change, no archive written.
+    /// </summary>
+    static void RunReadAllocationDiagnostic()
+    {
+        const int rows = 100_000;
+        const int iterations = 10_000;
+        const string selectSql = "SELECT * FROM docs WHERE id = @id";
+
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var sp = services.BuildServiceProvider();
+        var factory = sp.GetRequiredService<DatabaseFactory>();
+        var config = BuildPkDefaultVariantConfig(SharpCoreDB.Interfaces.StorageEngineType.AppendOnly, variant: string.Empty);
+        var dbPath = Path.Combine(BenchTempDirectory(), $"scdb-readalloc-{Guid.NewGuid()}");
+
+        using var db = (SharpCoreDB.Database)factory.Create(
+            dbPath: dbPath,
+            masterPassword: BenchDbPassword,
+            isReadOnly: false,
+            config: config);
+
+        try
+        {
+            db.ExecuteSQL("""
+                CREATE TABLE docs (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    email TEXT,
+                    age INTEGER,
+                    score REAL,
+                    data TEXT
+                )
+                """);
+            db.ExecuteSQL(CreateDocsIndexSql);
+
+            for (int batch = 0; batch < rows; batch += 10_000)
+            {
+                var list = new List<Dictionary<string, object>>(10_000);
+                for (int i = batch; i < batch + 10_000; i++)
+                {
+                    list.Add(new Dictionary<string, object>
+                    {
+                        ["id"] = i + 1,
+                        ["name"] = $"User{i}",
+                        [EmailColumn] = $"user{i}@test.com",
+                        ["age"] = 20 + i % 60,
+                        [ScoreColumn] = i * 0.1,
+                        ["data"] = $"payload-{i}",
+                    });
+                }
+
+                db.InsertBatch("docs", list);
+            }
+
+            db.Flush();
+
+            var parser = db.SharedSqlParser;
+            if (!db.TryGetTable("docs", out var tableInterface) ||
+                tableInterface is not SharpCoreDB.DataStructures.Table table)
+            {
+                throw new InvalidOperationException("docs table was not created");
+            }
+
+            var parameters = new Dictionary<string, object?> { ["@id"] = 1 };
+            var planEntry = db.GetOrAddPlan(selectSql, parameters, SharpCoreDB.SqlCommandType.SELECT)
+                ?? throw new InvalidOperationException("plan cache is expected to be enabled");
+            var plan = planEntry.CachedPlan;
+
+            for (int i = 0; i < 1_000; i++)
+            {
+                parameters["@id"] = (i % rows) + 1;
+                _ = db.ExecuteQuery(selectSql, parameters);
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("═══ READ allocation diagnostic (spec 019 T005; 100k PK rows, 10k iterations) ═══");
+            Console.WriteLine("  probe                                       B/op           ops/s");
+            Console.WriteLine("  --------------------------------------- -------- ---------------");
+
+            // Order note: this first probe touches ids 1..10k for the first time in the run; the same probe repeated
+            // after the other probes reads ~138 B/op lower (the one-time first-touch row/cache fill). This order keeps
+            // the T005 baseline comparable with the research's 1,872 / 1,734 numbers; quote steady-state from a repeat
+            // if comparing prose allocates.
+            MeasureAllocationProbe("db.ExecuteQuery(sql, reusedDict)", iterations, 200, i =>
+            {
+                parameters["@id"] = (i % rows) + 1;
+                _ = db.ExecuteQuery(selectSql, parameters);
+            });
+
+            MeasureAllocationProbe("parser.ExecuteQuery(plan, dict)", iterations, 200, i =>
+            {
+                parameters["@id"] = (i % rows) + 1;
+                _ = parser.ExecuteQuery(plan, parameters);
+            });
+
+            MeasureAllocationProbe("Table.TrySelectIndexedPointLookup", iterations, 200, i =>
+            {
+                _ = table.TrySelectIndexedPointLookup("id", (i % rows) + 1, out _, includeInternalRowId: false);
+            });
+
+            MeasureAllocationProbe("db.FindByPrimaryKey(docs, id)", iterations, 200, i =>
+            {
+                _ = db.FindByPrimaryKey("docs", (i % rows) + 1);
+            });
+
+            MeasureAllocationProbe("Table.FindByPrimaryKey(id)", iterations, 200, i =>
+            {
+                _ = table.FindByPrimaryKey((i % rows) + 1);
+            });
+
+            MeasureAllocationProbe("Table.RecordPrimaryKeySeek(1)", iterations, 200, _ =>
+            {
+                table.RecordPrimaryKeySeek(1);
+            });
+
+            MeasureAllocationProbe("db.GetOrAddPlan", iterations, 200, i =>
+            {
+                parameters["@id"] = (i % rows) + 1;
+                _ = db.GetOrAddPlan(selectSql, parameters, SharpCoreDB.SqlCommandType.SELECT);
+            });
+
+            MeasureAllocationProbe("SqlStatementText.Normalize", iterations, 200, i =>
+            {
+                _ = SharpCoreDB.Services.SqlStatementText.Normalize(selectSql);
+            });
+
+            MeasureAllocationProbe("SqlScalarExpression.UseConnection", iterations, 200, _ =>
+            {
+                using var scope = SharpCoreDB.Services.SqlScalarExpression.UseConnection(parser, selectSql);
+            });
+
+            MeasureAllocationProbe("ParameterBinder.ThrowIfPositionalUnbound", iterations, 200, _ =>
+            {
+                SharpCoreDB.Services.ParameterBinder.ThrowIfPositionalUnbound(selectSql, parameters);
+            });
+        }
+        finally
+        {
+            try { Directory.Delete(dbPath, true); }
+            catch { /* best-effort temp-dir cleanup */ }
+        }
+    }
+
+    /// <summary>
+    /// Runs one allocation probe: JIT warm-up, full GC, then count bytes and time over
+    /// <paramref name="iterations"/> calls. The probe loop itself allocates nothing beyond the target call.
+    /// </summary>
+    static void MeasureAllocationProbe(string label, int iterations, int warmup, Action<int> probe)
+    {
+        for (int i = 0; i < warmup; i++)
+        {
+            probe(i);
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < iterations; i++)
+        {
+            probe(i);
+        }
+
+        sw.Stop();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        double bytesPerOp = allocated / (double)iterations;
+        double opsPerSec = iterations / sw.Elapsed.TotalSeconds;
+        Console.WriteLine($"  {label,-39} {bytesPerOp,8:F1} {opsPerSec,15:N0}");
     }
 
     /// <summary>

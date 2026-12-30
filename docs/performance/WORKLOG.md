@@ -8238,3 +8238,407 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: (1) implement P1 on a quiet box with allocation canaries + paired `--pk-default` READ verification;
   (2) run `SHARPCOREDB_PK_AB_ARM_A=plain` / `B=tuned` interleaved A/B on the quiet box to settle the at-rest
   UPDATE tax; (3) measure P2 candidates one at a time (PK hash-index removal first).
+
+### 2026-12-30 — Spec 019 epic #1116: T004 measurement protocol runbook published; ARM64 box still NOISY
+
+- Session: epic branch `mpcoredeveloper-epic-1116-sqlite-perf-parity`; task T004 (#1117), no engine/test code change.
+- Added `docs/performance/MEASUREMENT_PROTOCOL.md`: environment identity fields, quiet-gate commands and exit
+  meanings (0 QUIET / 1 NOISY / 2 error), NOISY → provisional rule, like-for-like `--pk*` arms vs non-like-for-like
+  ladder, interleaved paired reps (≥16, target 24) + warm-up, paired median/min–max/two-sided sign-test formula,
+  range-spanning-1.00x = undecided, encrypted/plaintext side-by-side rule, SQLite provider note (`e_sqlite3` v2.1.0
+  vs `sqlite3mc` v2.3.22), append-only archive naming `<mode>_<UTC yyyyMMdd_HHmmss>.json`, verified env knobs/modes
+  table, and per-task checklist. Linked from the research report; no measured numbers in it were changed.
+- Quiet gate re-run on the ARM64 reference box (`scripts/quiet-machine.ps1 -BenchTempDir D:\scdb-bench-tmp`):
+  **NOISY** (Balanced power plan, Defender exclusion ineffective 1.00x probe, WSearch/SysMain/DiagTrack running,
+  non-elevated shell) — all 2026-12-30 numbers remain provisional; same-run ratios only.
+- NEXT: T005 (#1118) READ allocation diagnostic probe + `ReadPathAllocationTests` scaffold; then T006 (#1119)
+  quiet-box baseline archives and acceptance threshold table; then US2 T007–T012.
+
+### 2026-12-30 — Spec 019 epic #1116: T005–T009 READ probes, PK-name cache, connection-scope cache and simple-SELECT cuts
+
+- T005 (#1118): added the opt-in `--read-alloc` diagnostic to the comparative harness (and
+  `InternalsVisibleTo("SharpCoreDB.Benchmarks.Comparative")`), plus `Net11/ReadPathAllocationTests` with
+  `[Trait("Category","Allocation")]`; recorded the baseline chain in `SPEC019_BASELINE_AND_THRESHOLDS.md`.
+- T006 (#1119): published `docs/performance/SPEC019_BASELINE_AND_THRESHOLDS.md` (environment identity, quiet-gate
+  NOISY caveat, baseline archives, acceptance thresholds, reproduction commands) and linked it from the ARM64
+  report. Quiet gate re-run on the ARM64 box stayed **NOISY** (Balanced power plan, WSearch/SysMain/DiagTrack,
+  non-elevated shell; `-Apply` could only shut build servers), so every claim remains provisional.
+- T007 (#1120): cached the PK catalogue index names in `Table.IndexUsage.cs`, invalidated by
+  `InvalidateIndexUsageMap()` (CREATE/DROP INDEX, schema change, rename table, rename/drop/add column).
+  `RecordPrimaryKeySeek` warm path dropped 504.0 -> **0.0 B/op**; `TableIndexUsageCacheTests` R2/R3 (warm zero-byte
+  and DDL invalidation vs cold reopen) green.
+- T008 (#1121): precomputed `CachedQueryPlan.UsesConnectionScopedFunctions` from the single
+  `SqlScalarExpression.TextUsesConnectionScopedFunctions` source of truth and added the cached-plan
+  `UseConnection` overload; the PostgreSQL/T-SQL profile check stays per parser and the conservative substring
+  semantics are preserved. `SqlParserConnectionScopeTests` green.
+- T009 (#1122): removed the LINQ closures (`Columns.Any`, `NormalizeTemporalRows` `Values.Any`) and the spare empty
+  result list from the simple-SELECT wrapper; `SimpleSelectFastPathTests` parity table (quoted identifiers, rowid
+  aliases, hidden columns, temporal values, NOCASE collation, ORDER BY/LIMIT/OFFSET, unbound parameters) green.
+- Evidence on the ARM64 NOISY box (provisional, same-run probe `--read-alloc`, 100k PK rows, 10k iterations):
+  `db.ExecuteQuery` **1,872.6 -> 1,208.6 B/op** (-35.5%), `parser.ExecuteQuery(plan)` 1,734.2 -> 1,070.2,
+  `Table.TrySelectIndexedPointLookup` 1,446.2 -> 942.2, `Table.RecordPrimaryKeySeek` 504.0 -> 0.0,
+  `db.FindByPrimaryKey` 854.2 unchanged. Targeted tests: 13/13 pass (allocation canary included).
+- NEXT: T012 (#1125) READ paired A/B verification with the quiet-gate caveat; T010/T011 are conditional on T012.
+
+### 2026-12-30 — Spec 019 epic #1116: T012 READ paired A/B verdict published; T010/T011 closed measured-not-needed
+
+- Commit measured: `66fc671b` (T005–T009). Quiet gate re-run after shutting down build servers: still **NOISY**
+  (balanced power plan, `WSearch`; `WSearch` stop needs elevation), so the whole verdict is provisional.
+- Archived `pk_default_20261230_111349.json` (**16 interleaved paired reps**, `--pk-default`; arm order
+  alternated) and `pk_comparative_20261230_111421.json` (3 reps, `--pk` tuned plain/at-rest/legacy vs SQLite).
+  New verdict record: `docs/performance/SPEC019_T012_READ_VERDICT.md`.
+- Fair-PK paired medians (16 reps, range): INSERT 1.09x (0.78–1.30, sign p 0.0213), **READ 1.04x (0.75–1.31,
+  sign p 0.4545 — undecided/noise)**, UPDATE 1.20x (0.78–1.63, p 0.2101), DELETE 1.64x (0.65–3.41, p 0.0042).
+  READ median moved from 0.90x baseline to 1.04x but the range still straddles 1.00x and the sign test is not
+  significant — not a claimable win; slow reps kept.
+- Tuned `--pk` (3 reps, provisional): READ arm/SQLite legacy 0.59x, fixed-width plaintext 0.72x, fixed-width
+  at-rest **0.89x**, SQLite 1.00x; at-rest READ tax 0.81x. Plaintext and at-rest reported side by side.
+- Allocation `--read-alloc`: `db.ExecuteQuery` 1,208.6 B/op (from 1,872.6, −35.5%), parser 1,070.2 (from 1,734.2),
+  `TrySelectIndexedPointLookup` 942.2 (from 1,446.2), `RecordPrimaryKeySeek` 0.0, `FindByPrimaryKey` 854.2
+  unchanged; `ReadPathAllocationTests` canary ≤1,000 B/op passes (992 B/op documented). Raw first-touch 1,208.6 /
+  steady-state ~1,070 recorded without picking the flattering one.
+- `--readtest`: SQL 186,430 vs Direct 400,856 ops/s → 2.15x (baseline 2.12x); material reduction **not achieved**
+  and recorded as missed.
+- T010 (#1123) closed measured-not-needed: primary READ median not below 1.00x and allocation canary in target;
+  T009's validation guards allocate nothing, so schema-version validation caching has no allocation lever left.
+  T011 (#1124) closed design-only/measured-not-needed with
+  `docs/performance/SPEC019_T011_PK_SPAN_DESIGN_NOTE.md` (byte-identical key format, fallback semantics, owner gate).
+- NEXT: US3 T013 (#1126) audit/remove redundant PK auto hash index; then T014/T015/T016/T017.
+
+### 2026-12-30 — Spec 019 epic #1116: T013 removed the redundant automatic PK hash index
+
+- Audit: `SqlParser.DDL.cs` registered an auto hash index on the single user-declared PRIMARY KEY at
+  `CREATE TABLE`, and `EnsureAutoHashIndexRegistered` re-registered it on demand for any lookup/update/delete
+  gate. The PK B-tree is authoritative (`TrySelectIndexedPointLookup`, `FindByPrimaryKey`, `SelectInternal`
+  step 2, UPDATE/DELETE PK fast paths), so the hash index was a second copy maintained on every write. Composite
+  PKs already had no auto PK hash index (their `sqlite_autoindex_*` leading-column candidate index is still
+  required by the composite uniqueness check and was kept).
+- Change: no auto hash index is registered at CREATE TABLE (T013 block replaced by the authoritative-B-tree
+  comment) and `EnsureAutoHashIndexRegistered` returns false for the PK column unless it is already registered
+  explicitly; `FindByIndex` on the PK column now routes to the PK B-tree so its public result contract is kept;
+  an explicit `CREATE INDEX` on the PK column is still honoured and droppable. New
+  `PkAutoHashIndexRemovalTests` covers PK lookup/update/delete/uniqueness/reopen/`FindByIndex`, explicit
+  CREATE/DROP INDEX, composite PK uniqueness and `_rowid` having no hash index; `HashIndexAutoCreationGateTests`
+  expectations updated to the new contract. Targeted suite: 61/61 pass.
+- A/B evidence (ARM64 NOISY box, provisional): plaintext fixed-width `--pk-profile-insert` before → after:
+  INSERT 237,534 → 331,217 ops/s (single rep), engine alloc **453 → 368 B/row**, hash-index stage
+  **45.8 → 26.6 ms** (7.3% → 5.9%), hash-index alloc **16.1 → 8.1 MB** (10k rows), index-maint 87.6 → 58.2 ms.
+  16 paired reps `--pk-default` after T013: archive `pk_default_20261230_111902.json`, INSERT paired median
+  **1.11x (1.00–1.25)** vs 1.09x (0.78–1.30) before — direction consistent, target ≥1.15x not reached yet
+  (T014/T015 expected to add the rest); READ median 1.03x (0.77–1.33), UPDATE 1.30x, DELETE 1.98x.
+- Decision: keep the removal (no invariant weakened; measurable allocation/hash-index-stage cut). NEXT: T014
+  (#1127) hash-index batch growth/key-slice reuse; T015 (#1128) precompute batch INSERT validation plan.
+
+### 2026-12-30 — Spec 019 epic #1116: T014 hash-index batch key-slice reuse and first-batch capacity
+
+- `Table.CRUD.cs` `UpdateHashIndexes` now allocates one key-slice array per batch and reuses it across every
+  loaded hash index (previously one array per index per batch); `HashIndex.AddBatchKeys` sizes the dictionary
+  once when the index is still empty (`_index.EnsureCapacity(keys.Length)` on the first batch after creation /
+  reopen / Clear) and relies on Dictionary's amortised growth afterwards — deliberately no repeated
+  Count+batch capacity hint (the session-80 A/B rejected that as quadratic; comment preserved in code).
+- New `HashIndexBatchTests` (4 tests): 12,345-key duplicate batch growth/count/lookup, unique-index duplicate
+  rejection keeping the original mapping, `RemoveBatchKeys`/`Clear` round-trip, and a 2,000-row table batch
+  insert maintaining two secondary hash indexes through the shared key slice. Targeted HashIndex/PK suite:
+  48/48 pass.
+- Profile evidence (ARM64 NOISY, provisional, `--pk-profile-insert` plaintext fixed-width, 100k rows):
+  hash-index **45.8 → 26.5 ms**, **16.1 → 8.1 MB**, engine **453 → 368 B/row** versus the pre-T013 baseline;
+  the T014 incremental on this single-secondary-index arm is neutral within noise (26.6 → 26.5 ms), so the
+  measured gain is attributed to T013 and the T014 change is kept for the deterministic multi-index key-slice
+  reuse and first-batch capacity (low risk, documented). No format/API change.
+- NEXT: T015 (#1128) precompute the batch INSERT validation plan and cut per-row validation overhead; then
+  T016 design note, T017 INSERT paired A/B verification.
+
+### 2026-12-30 — Spec 019 epic #1116: T015 per-batch INSERT validation plan
+
+- `Table.CRUD.cs` dictionary `InsertBatch` validation now builds a per-batch plan once (column names/types,
+  generated flags + generated-column index list, NOT NULL flags, resolved-values scratch array, computed-column
+  flag) and reuses it for every row. The non-computed fast path looks each column up once per row, fills
+  defaults/coercions, observes generated keys from the resolved array (only generated columns), and checks
+  NOT NULL from the array instead of a second `row[col]` dictionary lookup per column; tables with computed
+  columns keep the original two-pass path verbatim. Exact error types/messages/row indexes preserved.
+- New `InsertBatchValidationParityTests` (6 tests): defaults + coercion, NOT NULL exact message/row index,
+  type-mismatch exact message, duplicate PK exact message, computed generated-column fallback, explicit
+  identity-key observation. Targeted validation/generated/constraint/batch suite: 106 run, 0 failed, 1 skipped
+  (pre-existing single-file UNIQUE skip).
+- Profile evidence (ARM64 NOISY, provisional, `--pk-profile-insert` plaintext fixed-width, 100k rows):
+  `validate` 164.4 → **152.3 ms**, `validate-only` 58.8 → **36.3 ms** (13.0% → 8.2%; vs 93.3 ms pre-T013),
+  `encode` ~109 ms (noise), engine **368 B/row** unchanged. Fast path is used for the non-computed benchmark
+  table (computed-column tables fall back). No semantics/format/API change.
+- NEXT: T016 (#1129) design-only batch engine insert with span/slice rows (owner-gated); then T017 (#1130)
+  INSERT paired A/B verification with T013+T014+T015.
+
+### 2026-12-30 — Spec 019 epic #1116: T016 batch engine insert design note (owner-gated, no code)
+
+- Published `docs/performance/SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md`: traced the per-row encode allocation
+  (`SerializeRowExact`/`SerializeRowFixedWidthHoisted` → `List<byte[]>` → `IStorageEngine.InsertBatch` →
+  `Storage.AppendBytesMultiple`), and documented the critical ownership finding: `EncryptRecord` returns the input
+  array unchanged when encryption is off (`Storage.Append.cs:229`), and the buffered transaction branch retains
+  that array in `bufferedAppends` — so a pooled scratch buffer must be copied/owned by storage or written
+  synchronously before return. Proposal covers an internal packed-buffer + row-lengths API, immediate vs buffered
+  paths, PageBased/OverflowArena copy policy, security buffer clearing, bounded batch memory, compatibility (no
+  format/API change), expected ~137 B/row plaintext encode allocation gain (encrypted path reported separately),
+  canaries, risks and open owner questions. **Owner go/no-go required before any implementation; no src/tests
+  changes.** NEXT: T017 (#1130) INSERT paired A/B verification.
+
+### 2026-12-30 — Spec 019 epic #1116: T017 INSERT paired A/B verdict (target achieved provisionally)
+
+- Commit measured `cb43cc98`; quiet gate **NOISY** (balanced power plan, Defender probe ineffective, WSearch,
+  build servers shut down with `-Apply`, non-elevated) so every number is provisional. Archives added:
+  `pk_default_20261230_112437.json` (**24 paired interleaved reps**, `--pk-default`) and
+  `pk_default_batch_20261230_113248.json` (8 reps, `--pk-default-batch`). Verdict record:
+  `docs/performance/SPEC019_T017_INSERT_VERDICT.md`.
+- Fair-PK paired medians (24 reps, range, sign test): **INSERT 1.31x (1.02–1.49), p = 1.19e-7, 24/24 positive**
+  — target ≥1.15x with p<0.05 **achieved provisionally** (baseline 1.07x 0.96–1.19); READ 1.18x (0.47–2.31,
+  p 0.064) undecided; UPDATE 0.97x (0.20–1.90, p 0.307) undecided; DELETE 1.55x (0.31–4.30, p 0.0066) noisy
+  provisional lead. No slow reps dropped; all old archives untouched.
+- Engine B/row: plaintext fixed-width **453 → 368 B/row**, at-rest **621 → 536 B/row** (gen0 5, arena 0 B);
+  stage profile hash-index 45.8 → 26.5 ms / 16.1 → 8.1 MB, validate-only 93.3 → 36.3 ms. Batch arm:
+  batch/SQLite INSERT 1.07x (1.00–1.93), SQL/SQLite 1.21x (1.02–1.79); READ/UPDATE/DELETE ranges recorded.
+- R7/R8 canaries green (PK hash removal, hash batch, validation parity, constraint/generated tests). Full core
+  suite / coverage / ApiCompat / QUIET confirmation / Sonar gate remain for T030. T016 stays owner-gated.
+- NEXT: US4 T018 (#1131) measure the interleaved at-rest tax and attribute the second `db.Flush()`; then
+  T019/T020/T021.
+
+### 2026-12-30 — Spec 019 epic #1116: T018 at-rest tax measured and second flush attributed
+
+- Interleaved `--pk-ab` A=plain (fixed-width plaintext) vs B=tuned (fixed-width at-rest encrypted), **16 paired
+  reps**, archive `pk_ab_plain_tuned_20261230_113401.json` plus per-rep raw log; NOISY box provisional.
+  Medians A→B and paired B/A (range, sign test): INSERT 639,502→518,304 = 0.86x (0.73–1.10, p 0.0042, tax
+  ~1.16x); READ 261,172→363,318 = 1.26x (0.65–2.04, p 0.0042, no at-rest tax observed — reported honestly);
+  UPDATE 1,249,592→742,578 = **0.76x (0.21–2.71, p 0.0042**, tax ~1.32x median, bimodal);
+  DELETE 4,816,878→1,681,321 = **0.51x (0.11–3.47, p 0.0213**, tax ~1.95x median, wide tails). Per-rep values
+  recorded in `docs/performance/SPEC019_T018_AT_REST_TAX_VERDICT.md`; a single 4.67x tax is not supported.
+- Flush attribution: `--pk-profile-enc`, `--pk-profile-delete-enc`, `--pk-profile`, `--pk-profile-delete`
+  all show **`db-flush` 0.0 ms and `wal-flush` 0.0 ms** — `ExecuteBatchSQL` already committed
+  (`storage.CommitSync` + `FlushTransactionBuffer`), so the second `db.Flush()` inside the timed window is
+  not a real fsync cost. `commit` 9.3→11.9 ms (UPDATE) and 12.9→16.7 ms (DELETE), `row-locate` 25.4→28.0 ms
+  / 0.6→7.4 ms, `engine-write` 3.8→5.8 ms; `parse` dominates the SQL-statement shape (71.8%/52.8% at-rest).
+- Recommendation: **T019 GO** (encrypted UPDATE per-row buffer allocation justified); **T020 GO for gated
+  evaluation** with strict PK-slot proof and decrypt fallback (DELETE at-rest tax larger); no work on the
+  second flush; no engine change in T018. NEXT: T019 (#1132) reduce encrypted contiguous UPDATE per-row
+  buffer allocation; T020 (#1133) evaluated next; T021 (#1134) UPDATE/DELETE paired A/B verdict.
+
+### 2026-12-30 — Spec 019 epic #1116: T019 encrypted UPDATE batch scratch + span sealing; T020 proof audit
+
+- T019 (#1132): `TryReadContiguousFixedWidthRecords` now decrypts the encrypted contiguous fixed-width
+  UPDATE batch into ONE batch-wide plaintext scratch instead of one `byte[layout.FixedSize]` per row;
+  `PrepareRow` patches the slice and seals it via new additive span overloads
+  (`ICryptoService.Encrypt(key, ReadOnlySpan<byte>)`, `IStorage.SealInPlaceOverwritePayload(path, span)`,
+  `IStorageEngine.SealInPlaceUpdatePayload(table, span)`) into a fresh owned ciphertext array per row. The
+  scratch is zeroed in `finally` on every path; storage still retains only distinct sealed arrays
+  (`FixedWidthBulkUpdateBufferIsolationTests` green); batch-unsupported fallback copies the slice on the rare
+  per-row path. R9 canary: encrypted contiguous UPDATE **593.8 → 425.2 B/op** (-28.4%), ceiling tightened
+  610 → 440 B/op; added 128-row parallel-path reopen canary. Fixed-width/reopen/format/single-file suite
+  59/59 green. Provisional NOISY paired `--pk-ab` archive `pk_ab_plain_tuned_20261230_114010.json` (16 reps):
+  UPDATE B/A 1.11x (0.38–2.48, p 0.80), DELETE 0.58x (0.11–4.26, p 0.21), INSERT 0.83x, READ 1.30x — noisy;
+  no claim that the at-rest tax is eliminated; allocation drop is the T019 evidence. Docs:
+  `SPEC019_T019_ENCRYPTED_UPDATE_ALLOC.md`.
+- T020 (#1133): audited the existing CRUD-parity-phase-3 non-decrypt deferred-delete proof
+  (`TryResolveDeferredDeleteTargets`: PK B-tree lookup + physical stride + 4-byte length-prefix witness +
+  decrypt-and-verify fallback) and its R10 canaries `FixedWidthBulkDeleteEncryptedProofTests`; no new code
+  required, current verification retained. Combined proof/delete suite 35/35 green. Docs:
+  `SPEC019_T020_DELETE_PROOF_AUDIT.md`.
+- NEXT: T021 (#1134) UPDATE/DELETE paired A/B verification and published verdict.
+
+### 2026-12-30 — Spec 019 epic #1116: T021 UPDATE/DELETE paired A/B verdict published
+
+- Commit `4f0925bb`; quiet gate NOISY (provisional). New archives:
+  `pk_default_20261230_114138.json` (24 paired reps), `pk_comparative_20261230_114203.json` (3 reps);
+  `pk_ab_plain_tuned_20261230_114010.json` (16 reps) reused from T019.
+- Fair-PK 24-rep paired medians (range, sign test): INSERT 1.17x (1.02–1.42, 24/24), READ 1.08x (0.60–1.94,
+  p 0.54, undecided), **UPDATE 1.44x (0.46–2.45, 18/6, p 0.0227)**, **DELETE 1.95x (0.32–3.37, 23/1, p≈0)** —
+  both UPDATE/DELETE medians ≥1.00x provisionally, wide slow-tail ranges kept (UPDATE 5/24 Sharp reps below
+  700k vs 3/24 SQLite; DELETE 1/24 vs 0). Provisional on the NOISY box.
+- `--pk-ab` 16 reps after T019: INSERT 0.83x, READ 1.30x, UPDATE 1.11x (0.38–2.48, p 0.80), DELETE 0.58x
+  (0.11–4.26, p 0.21); T018's adjacent run had UPDATE 0.76x/DELETE 0.51x — the drift is the honest noise
+  evidence; encrypted/plain side by side, no single-run at-rest claim. `--pk` 3-rep context: FW at-rest
+  UPDATE 0.82x/SQLite, DELETE 1.24x; FW plaintext UPDATE 1.16x/DELETE 4.09x; at-rest tax 1.42x/3.31x.
+- T019 implemented (593.8→425.2 B/op canary) and T020 audited/no-code (existing phase-3 proof + R10 tests
+  green); flush attribution from T018 cited (db-flush 0.0 ms, commit/row-locate/engine-write carry the cost).
+  Fixed-width/reopen/format/patch/profiler canaries green. Docs: `SPEC019_T021_UPDATE_DELETE_VERDICT.md`.
+### 2026-12-30 — Spec 019 epic #1116: T022 provider write-path profile and promotion
+
+- New benchmark harness `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths` (encrypted single-file,
+  schema `prov_items`, 500 rows, 5 reps, every arm warmed up before recording; quiet gate NOISY so
+  provisional). Archive `provider_paths_t022.json`; report `SPEC019_T022_PROVIDER_WRITE_PATHS.md`.
+- Median ops/s: ADO literal in one transaction 2,406 INSERT / 4,410 UPDATE / 5,309 DELETE; ADO
+  parameterised 1,968 INSERT; ADO `ExecuteBatchPrepared` 2,500 UPDATE / 6,565 DELETE; EF Core
+  `SaveChanges` 1,740 / 1,520 / 2,216; linq2db per-row 3,884 INSERT; linq2db `BulkCopy` MultipleRows
+  6,758 INSERT.
+- Paired ratios (median, range, sign, two-sided sign p): linq2db `BulkCopy`/per-row **1.87x**
+  (1.37–2.03, 5/5, p 0.0625); ADO param/literal INSERT 0.80x (0.63–0.93, 0/5); `ExecuteBatchPrepared`/
+  literal UPDATE 0.57x (0.41–0.60, 0/5) and DELETE 1.20x (0.69–1.28, 4/5, p 0.375); EF `SaveChanges`/
+  ADO literal 0.71x INSERT, 0.35x UPDATE, 0.44x DELETE.
+- EF Core `SaveChanges` parameterisation experiment: all 337 EF tests passed (with literal fallback for
+  `Half`/`UInt128`/vector/blob/non-DateTime temporal types, period values bound as text), but paired
+  benchmark showed parameterised slower — literal/parameterised 1.09x INSERT, 1.50x UPDATE, 1.26x DELETE
+  (5/5 on UPDATE/DELETE). Reverted; archives `provider_paths_t022_before_ef_parameterization.json` and
+  `provider_paths_t022_after_ef_parameterization_experiment.json` kept as evidence.
+- Promoted guidance in `docs/manual/performance.md` §7.3.4: use linq2db `BulkCopyAsync`/`InsertBatchAsync`
+  for ingestion; keep ADO loops in a transaction; treat EF `SaveChanges` as unit-of-work; do not assume
+  parameterised/prepared UPDATE wins on single-file storage. No provider API or format change.
+### 2026-12-30 — Spec 019 epic #1116: T023 compiled WHERE predicates once per scan
+
+- Implemented `RowView` in `SqlScalarExpression` (evaluates the existing compiled `Condition` tree directly on a
+  `StructRow` + column-name→ordinal map, no second evaluator); `SqlWhereEvaluator.TryCompileStructPredicate` /
+  `TryCompileDictionaryPredicate` compile once per scan with collation/unsupported fallbacks;
+  `Database.ExecuteQueryFast` and `Table.Scanning.ScanRowsWithSimd` use the compiled predicate; `ExecutionPlan.WhereText`
+  + `QueryExecutor` use it for non-parameterised plans and reuse one fallback dictionary otherwise; unbound `@age`
+  now throws the same `Missing required parameter` `ArgumentException` as `ExecuteQuery`.
+- Fixed a defect found by the NULL parity corpus: `StructRow.SerializeValue` treated only `null` as SQL NULL, not
+  `DBNull.Value`, so `FromDictionary` threw `InvalidCastException` on NULL columns; now both encode the null flag.
+- Profile (10k rows, `age > 30 AND score < 4000.0`, 6,240 matches, encrypted default directory layout): before →
+  after `ExecuteQueryFast` 15 → 20 ops/s (1.33x), allocation 23.57 → 19.28 MB/scan (−18.2%), 2,357 → 1,928 B per
+  scanned row; general `ExecuteQuery` unchanged at ~38–45 ops/s. Provisional on NOISY box; bytes deterministic.
+- R12 `CompiledWhereParityTests` (45 cases: operators, three-valued NULL, IN/BETWEEN/LIKE/ESCAPE/GLOB, affinity,
+  quoted/qualified columns, NOCASE collation fallback, DDL drop/recreate invalidation, unbound parameter error,
+  allocation canary 2,100 B/scanned row). Mutation check: `>` → `>=` in `CompareCondition` failed the boundary test
+  (1/45 failed); reverted green. Targeted 72/72 and broader WHERE/collation/compiled-query 490/490 green.
+- Docs: `SPEC019_T023_COMPILED_WHERE.md`; report addendum updated.
+### 2026-12-30 — Spec 019 epic #1116: T024 projection pushdown into StructRow decode
+
+- `StructRow.CopySelectedValuesBoxed` decodes only the requested column ordinals (walks variable-length schema once,
+  skips deserialising/boxing unselected columns; fixed schema direct offsets). `QueryExecutor` resolves the projected
+  ordinals from `ExecutionPlan.SelectColumns` and uses the selected decode for simple column projections, falling
+  back to full decode for wildcard/no-projection/unknown-column plans.
+- Profile (200 rows × 8 columns, 120 measured `QueryExecutor.Execute` ops, directory encrypted): narrow `SELECT id,c1`
+  3,550.6 B/row vs full-row decode 3,760.6 B/row (−5.6% allocation). The remainder is `StructRow` materialisation
+  (~3.3 KB/row), which dominates and caps the gain; no timing claim, provisional NOISY box. The main SQL parser path
+  still materialises full dictionaries and is unchanged (safe fallback preserved).
+- R12 `ProjectionDecodeTests` (10 cases): simple narrow projection decodes only selected columns; general SELECT
+  projections for duplicate (`id`, `id:1`), aliases, `*`, expressions, quoted identifiers, `COUNT(*)`, ORDER BY/
+  LIMIT/OFFSET, DISTINCT preserve output names/order/values; allocation canary asserts narrow < full decode.
+- Mutation check: dropping the second projected ordinal in `ResolveProjectedOrdinals` failed the narrow-projection
+  test (1/1 failed); reverted green. Build clean; targeted tests green.
+### 2026-12-30 — Spec 019 epic #1116: T025 RecordReadCache range invalidation + per-file LRU; T026 opt-in EventCounters + mixed benchmark
+
+- T025 (#1138): `CachedRecordPage` carries last-access timestamps and capacity overflow evicts the one LRU page of
+  that file (`EvictLeastRecentlyUsed`) instead of clearing the file cache; `Storage.Append` batch overwrite/tombstone/
+  flush paths now invalidate only their known byte ranges (`TryBufferInPlaceOverwrites`, `BufferTombstonesForCommit`,
+  `TombstoneRecords`, `TombstoneRecordsWithSlotSize`, `WriteTombstoneMarkersBatched`, `FlushTombstonedPages`,
+  `FlushBufferedOverwrites`, `FlushOverwritePages`). Whole-file replacement writes keep whole-file invalidation.
+  R13 `RecordReadCacheRangeInvalidationTests` 3/3 (mixed 70/20/10 over 200 rows + reopen, tight capacity 8 over 400
+  rows with updates/deletes/compaction, append+overwrite distant pages) and existing `RecordReadCacheTests` 11/11
+  green. Docs `SPEC019_T025_RECORD_READ_CACHE.md`.
+- T026 (#1139): `DatabaseEventSource` adds `record-cache-hits/misses/evictions`, `plan-cache-hits/misses`,
+  `index-usage-cache-hits/misses`, `statement-lock-waits` (all in-process `EventPayload`/out-of-process dictionary
+  shapes supported; listener test `EventCountersTests` green; counters are allocation-free increments when no
+  listener). Hooked `RecordReadCache`, `QueryPlanCache`, `Table.IndexUsage`, `ExecuteSQL` statement-lock TryEnter.
+  Added comparative mode `--mixed` (`MixedWorkloadBenchmark.cs`, dispatch in `Program.cs`): 70R/20U/10D, 500 rows,
+  2000 ops/rep, 3 reps, one transaction per rep, SharpCoreDB encrypted default vs plaintext SQLite prepared commands,
+  per-rep + aggregated JSON with EventCounters and workload metadata.
+- Mixed benchmark (`results/mixed_workload_t026.json`, NOISY, provisional): SharpCoreDB median 1,307 ops/s vs
+  SQLite median 335,531 ops/s, paired median ratio **0.0039x** (SQLite range 106,577–437,388). Observed counters:
+  record-cache hits 1,842 / misses 1,120 / evictions 0, plan hits 3,357 / misses 3, index-usage hits 3,959 / misses 3,
+  statement-lock-waits 0, select 3,360 / update 958 / delete 479. Honest finding: per-statement SQL/parameter execution
+  on the product-default single-writer Directory path is ~2 orders of magnitude below prepared SQLite; caches are
+  warm, not the bottleneck. Docs `SPEC019_T026_EVENTCOUNTERS_MIXED.md`; `docs/manual/performance.md` §7.3.5 added.
+### 2026-12-30 — Spec 019 epic #1116: T027/T028 owner-gated design notes (no code)
+
+- T027 (#1140) `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`: design-only integer PK B-tree / rowid-like key note —
+  motivated by T012/T017/T021 evidence (fair-PK READ 1.04x undecided, INSERT 1.31x, UPDATE 1.44x/DELETE 1.95x
+  provisionally; at-rest tax 1.2–1.9x, flush 0.0 ms); covers SQLite rowid alias semantics, fallback for
+  composite/string PK, format-version/migration/rollback, fixed-width default unchanged, phases/risk, test plan and
+  owner questions. Recommendation: do not implement without explicit owner go/no-go and a target workload.
+  No `src/`/`tests/` changes.
+- T028 (#1141) `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md`: design-only notes for (a) DELETE slot reuse from
+  tombstones with in-memory free-list rebuilt on reopen (no on-disk format change for the conservative single-writer
+  exact-size version), encryption/deferred-delete/crash risks, expected file-growth gain vs neutral delete CPU; and
+  (b) PageBased evaluation — no evidenced workload where it beats AppendOnly on the current benchmarks; fixed-width
+  default and AppendOnly remain unchanged. Owner questions listed; no `src/`/`tests/` changes.
+### 2026-12-31 — Spec 019 epic #1116: T029 documentation sync
+
+- `docs/manual/performance.md` §7.11 added: consolidated Spec 019 outcomes per area with archives, provisional/NOISY
+  caveats, withdrawn 4.67x tax claim note, encrypted/plain sides, no format/default/encryption/API weakening; §7.3.4
+  (provider paths) and §7.3.5 (EventCounters + mixed mode) already added in T022/T026.
+- `docs/CHANGELOG.md` [Unreleased] updated with the user-visible performance/observability changes and honest mixed
+  result; version labels left on 2.3.22 (no version bump/pack/publish).
+- `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` addenda now cover T012–T028 (including design-only T027/T028);
+  `docs/performance/WORKLOG.md` has per-task evidence/archives. No engine/test code changed for T029.
+- NEXT: T030 (#1143) epic acceptance/closure gate (full core suite, coverage, canaries, ApiCompat, Sonar, issues).
+
+### 2026-12-30 — Spec 019 epic #1116: T030 acceptance and closure gate
+
+- Branch: prior spec 019 commits fast-forwarded onto `mpcoredeveloper-spec-019-epic-acceptance`; PR **#1148** opened
+  against `master` (no merge/pack/publish: owner decision remains).
+- Build: `dotnet build SharpCoreDB.CI.slnf -c Release` **0 errors / 144 warnings**; comparative and ProviderPaths
+  benchmark projects build 0 errors / 0 warnings.
+- Regression/task canaries: **105/105** (`ReopenRoundTripMatrixTests`, `FormatCompatPolicyTests`,
+  `FixedWidth*`, `WritePathProfilerTests`, `SingleFileDirectoryParityTests`, `SqlParserConnectionScopeTests`,
+  `SimpleSelectFastPathTests`, `PkAutoHashIndexRemovalTests`, `HashIndexBatchTests`,
+  `InsertBatchValidationParityTests`, `RecordReadCacheRangeInvalidationTests`, `EventCountersTests`,
+  `FixedWidthBulkDeleteEncryptedProofTests`, `FixedWidthBulkUpdateBufferIsolationTests`, `RecordReadCacheTests`);
+  `HashIndexAutoCreationGateTests` **6/6**; allocation canaries **23/23** with `-parallelMode none` (a parallel
+  category run can perturb pre-existing allocation ceilings through shared `ArrayPool` state; the same tests are
+  included in the full suite and pass there).
+- Full core suite (`Category!=Debug&Category!=Manual&Category!=Performance`): **10,951 total, 0 failed, 1 skipped**
+  (the documented `UniqueConstraintTests` single-file UNIQUE skip; 196.3 s).
+- Defect found and fixed by this gate: `CoveringIndexRollbackTests.BTreeCoveringIndex_RangeReadAfterRollback_ReturnsTheRestoredValue`
+  failed (covered read returned `10` after `UPDATE n=0`). Cause: after T013 removed the automatic PK hash index,
+  `UpdateTouchesAnyLoadedIndex` returned `false` when `hashIndexes.Count == 0`, skipping the B-tree covering-payload
+  refresh (`RefreshBTreeCoveringPayloads`) even when `hasBTreeCoveringPayload` was true. Fixed the early-return gate
+  in `Table.CRUD.cs`; added `PkAutoHashIndexRemovalTests.UpdateOfBTreeCoveringIncludedColumn_WithNoHashIndexes_RefreshesPayload`
+  (red before / green after); full suite rerun green.
+- Coverage: `tools/measure-coverage.ps1 -Floor 0.18 -Filter "Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`
+  **PASS — 65.17% merged** (97,278 lines / 63,396 covered; core `SharpCoreDB` assembly 71.98%); all four suites green
+  under instrumentation (10,928 + 518 + 337 + 99).
+- SonarCloud PR #1148: first analysis flagged 2×S2068 hardcoded benchmark credential literals and 3×S3903
+  global-namespace benchmark entity types, plus new-code smells. Fixed in `71601fd8` (ephemeral generated benchmark
+  credential, named namespace, plus the nearby S1117/S2589/S107/S2925 smell fixes); analysis at `71601fd8`:
+  **quality gate OK** — reliability A, security A, maintainability A, duplicated lines 0.0%, hotspots reviewed 100%,
+  **0 bugs, 0 vulnerabilities, 0 hotspots** (34 non-gating new-code smells remain). PR gate:
+  `https://sonarcloud.io/api/qualitygates/project_status?projectKey=MPCoreDeveloper_SharpCoreDB&pullRequest=1148`.
+- State checklist: T007 cache invalidation covered by `TableIndexUsageCacheTests` R2/R3; T008/T010 plan caches by
+  `SqlParserConnectionScopeTests`; T015/T019 batch scratch by `InsertBatchValidationParityTests` and
+  `FixedWidthBulkUpdateEncryptedAllocationTests`/`FixedWidthBulkUpdateBufferIsolationTests` (scratch zeroed in
+  finally, sealed arrays owned); T013/T014 hash indexes by `PkAutoHashIndexRemovalTests`,
+  `HashIndexAutoCreationGateTests`, `HashIndexBatchTests`; T020 tombstone proof by
+  `FixedWidthBulkDeleteEncryptedProofTests`; T025 cache by `RecordReadCacheRangeInvalidationTests` +
+  `RecordReadCacheTests`; T026 counters by `EventCountersTests`; archives remain immutable (new JSON files only).
+- Design-only T016/T027/T028 notes delivered (`SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md`,
+  `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`, `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md`); implementation stays
+  owner-gated, no code changed for them. No on-disk format/encryption/durability/default/API weakening; no
+  `System.Numerics.Vector<T>`.
+- `specs/019-sqlite-performance-parity/tasks.md` updated (status + T004–T030 ticked); child issues #1117–#1143
+  closed with evidence links; epic #1116 summary posted and closed. Benchmark claims remain provisional (NOISY box).
+- NEXT: owner go/no-go decisions on T016/T027/T028; QUIET-box 24-rep confirmation before any final performance
+  claim; review/merge PR #1148 is an owner decision.
+
+### 2026-12-30 — Spec 019 epic #1116 round 2: parameterized DML AST cache + structured PK UPDATE/DELETE (T031–T033)
+
+- Trigger: T022/T025 left repeated parameterized SQL DML as the dominant provider/mixed workload cost. Same-shape
+  probe (500-row PK table, directory layout, NoEncryptMode, one storage transaction): `EnhancedSqlParser.Parse` of
+  the UPDATE template cost ~609 µs and **302,591 B/parse**; parameterized UPDATE ran **470 ops/s / 1,180,609 B/op**
+  (AST predicate scanned/materialised every row) and parameterized DELETE **3,446 ops/s / 166,692 B/op** (binder +
+  full text parse). Literal UPDATE context: 23,188 ops/s / 7,924 B/op.
+- T031 (#1149): `src/SharpCoreDB/Services/SqlParser.DML.Parameters.cs` now has a bounded parsed-DML AST cache
+  (128 exact templates, success-only, clear-on-overflow) and routes a simple unqualified binary-collation
+  `pk = @param|literal` UPDATE through `Table.UpdateMultipleStructured` (PK B-tree locate + in-place patch, same
+  validation/index maintenance/WAL/`LastChanges`); computed/non-PK/compound/alias/RETURNING/NULL shapes keep the
+  existing AST predicate fallback. Probe after: **37,274 ops/s / 8,794 B/op** (~79x ops/s, ~99.3% less allocation).
+- T032 (#1150): added `DeleteNode` handling for the exact simple PK equality; converts the parameter to the PK
+  column type, calls `SqlForeignKeyEnforcement.BeforeDelete` with the equivalent predicate (CASCADE/RESTRICT
+  preserved), then `Table.DeleteBatchStructured`; all other DELETE shapes keep the binder/text path. Probe after:
+  **43,555 ops/s / 3,730 B/op** (~12.6x ops/s, ~97.8% less allocation).
+- Tests: new `tests/SharpCoreDB.Tests/ParameterizedDmlFastPathTests.cs` (6 tests incl. ≤50,000 B/op allocation
+  canary; reopen, cascade, restrict, cached-template reuse across values, computed/compound/non-PK/alias fallbacks,
+  text PK apostrophe + NULL). Full core suite **10,957 total / 0 failed / 1 documented skip**; EF Core **337/337**;
+  linq2db **99/99**; new tests 6/6.
+- Mixed 70R/20U/10D benchmark (16 reps, 500 rows, 2,000 ops/rep, one transaction/rep): archive
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/mixed_workload_20261230_160224.json` — SharpCoreDB
+  median **12,805 ops/s** (9,970–24,742), SQLite same-run median 393,988 (105,112–478,091), paired median ratio
+  **0.0325x** (T026 archive 3 reps/prior code: 1,307 ops/s / 0.0039x; cross-run move provisional, NOISY box).
+  Counters: record-cache hits 12,002 / misses 7,701; plan-cache hits 23,783 / misses 17; statement-lock-waits 0.
+- Provider benchmark (500 rows, 5 reps, encrypted single-file): archive
+  `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths/results/provider_paths_20261230_160836.json` — ADO
+  `ExecuteBatchPrepared` UPDATE median 4,085 (T022 2,500), DELETE 23,459 (T022 6,565), parameterized INSERT 2,400
+  (T022 1,968), provisional on the NOISY box.
+- Docs: `docs/performance/SPEC019_ROUND2_PARAMETERIZED_DML.md`, `docs/manual/performance.md` §7.12,
+  `docs/CHANGELOG.md` [Unreleased], `specs/019-sqlite-performance-parity/tasks.md` T031–T033; issues #1149–#1151
+  under reopened epic #1116. No on-disk format/encryption/durability/fixed-width/API change.
+- Honest remaining gap: mixed workload is still ~0.03x of SQLite prepared plaintext SQL; literal DML still pays the
+  text path. Next levers: literal DML plan reuse and broader provider prepared-statement promotion.
+- Final verification on `7644503f`: coverage `tools/measure-coverage.ps1 -Floor 0.18` **PASS 65.19%** (97,351 lines /
+  63,462 covered; suites 10,933 + 518 + 337 + 99 green under instrumentation); SonarCloud PR #1148 analysis at
+  `7644503f` gate **OK** (0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Issues #1149–#1151 closed; epic #1116
+  round-2 update posted. No merge/pack/publish performed; PR #1148 stays open for owner review/merge.
