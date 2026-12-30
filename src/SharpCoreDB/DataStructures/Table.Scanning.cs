@@ -47,6 +47,20 @@ public partial class Table
             }
         }
 
+        // Spec 019 T023 (#1136): compile the WHERE once per scan instead of re-tokenising/re-parsing it for every
+        // decoded row. Conditions touching a declared collation or outside the compiled subset fall back to the
+        // table's shared evaluator per row (only computed/collated shapes pay the legacy cost).
+        Func<Dictionary<string, object>, bool> rowPredicate;
+        if (string.IsNullOrEmpty(where))
+        {
+            rowPredicate = static _ => true;
+        }
+        else if (!TryCompileDictionaryWhere(where, out rowPredicate))
+        {
+            var predicateText = where;
+            rowPredicate = row => EvaluateWhere(row, predicateText);
+        }
+
         // CRITICAL FIX: Use same length-prefixed reading logic as ReadRowAtPosition
         // Storage.AppendBytes writes: [4-byte length][data]
         // So we need to read length prefix, then data, then repeat
@@ -167,8 +181,8 @@ public partial class Table
                 }
             }
 
-            // Add row to results if it matches the WHERE clause
-            if (string.IsNullOrEmpty(where) || EvaluateWhere(row, where))
+            // Add row to results if it matches the WHERE clause (compiled once above)
+            if (rowPredicate(row))
             {
                 results.Add(row);
             }
@@ -224,6 +238,17 @@ public partial class Table
     /// <c>ExecuteQuery</c> uses. <c>Database.ExecuteQueryFast</c> calls it for its StructRow scan.
     /// </summary>
     internal bool MatchesWhere(Dictionary<string, object> row, string? where) => EvaluateWhere(row, where);
+
+    /// <summary>Compiles a WHERE clause once per scan into a StructRow predicate (T023).</summary>
+    internal bool TryCompileStructWhere(
+        string? where,
+        Dictionary<string, int> columnIndexMap,
+        out Func<StructRow, bool> predicate) =>
+        WhereEvaluator.TryCompileStructPredicate(where, columnIndexMap, out predicate);
+
+    /// <summary>Compiles a WHERE clause once per scan into a dictionary-row predicate (T023).</summary>
+    internal bool TryCompileDictionaryWhere(string? where, out Func<Dictionary<string, object>, bool> predicate) =>
+        WhereEvaluator.TryCompileDictionaryPredicate(where, out predicate);
 
     /// <summary>
     /// Public predicate evaluator for the server-side read-through overlay (issue #613): evaluates

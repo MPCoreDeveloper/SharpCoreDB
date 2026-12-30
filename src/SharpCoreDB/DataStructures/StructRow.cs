@@ -146,7 +146,9 @@ public readonly struct StructRow
 
     private static byte[] SerializeValue(object? value, DataType type)
     {
-        if (value is null)
+        // SQL NULL arrives as DBNull.Value in materialised rows (dictionary decode) and as null from callers;
+        // both must encode the null flag instead of falling into Convert.To* and throwing InvalidCastException.
+        if (value is null or DBNull)
         {
             return [0];
         }

@@ -131,7 +131,8 @@ public sealed class QueryExecutor
         // Apply WHERE filter if present (using the correct signature)
         if (plan.HasWhereClause && plan.WhereFilter != null)
         {
-            rows = FilterStructRowsWithParameters(rows, plan.WhereFilter, columnIndexMap, table.ColumnTypes, parameters);
+            rows = FilterStructRowsWithParameters(
+                rows, plan.WhereFilter, plan.WhereText, table, columnNames, columnIndexMap, table.ColumnTypes, parameters);
         }
 
         // Convert to list for ordering/limit operations
@@ -167,20 +168,39 @@ public sealed class QueryExecutor
     private static IEnumerable<StructRow> FilterStructRowsWithParameters(
         IEnumerable<StructRow> rows,
         Func<Dictionary<string, object>, Dictionary<string, object?>?, bool> whereFilter,
+        string? whereText,
+        Table table,
+        IReadOnlyList<string> columnNames,
         Dictionary<string, int> columnIndexMap,
         List<DataType> columnTypes,
         Dictionary<string, object?>? parameters)
     {
-        // Note: We need to convert to Dictionary for the filter function
-        // This is a compatibility layer - ideally filters would work on StructRow directly
+        // Spec 019 T023 (#1136): when the plan carries its WHERE text and the scan is not parameterised, compile the
+        // predicate once and evaluate it directly against each StructRow through the shared compiled condition tree.
+        // No dictionary is materialised per row; conditions touching a declared collation/locale or outside the
+        // compiled subset keep the compatibility delegate below.
+        if (whereText is not null &&
+            (parameters is null || parameters.Count == 0) &&
+            table.TryCompileStructWhere(whereText, columnIndexMap, out var structPredicate))
+        {
+            foreach (var row in rows)
+            {
+                if (structPredicate(row))
+                {
+                    yield return row;
+                }
+            }
+
+            yield break;
+        }
+
+        // Compatibility layer for plans without WHERE text, parameterised plans and custom delegates: a dictionary
+        // is still needed for the delegate's signature, but the row is decoded once in column order.
+        var tempDict = new Dictionary<string, object>(columnIndexMap.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
         {
-            // Create temporary dictionary for filter evaluation
-            var tempDict = new Dictionary<string, object>(columnIndexMap.Count);
-            foreach (var kvp in columnIndexMap)
-            {
-                tempDict[kvp.Key] = row.GetValueBoxed(kvp.Value);
-            }
+            tempDict.Clear();
+            row.CopyValuesBoxed(tempDict, columnNames);
 
             if (whereFilter(tempDict, parameters))
             {

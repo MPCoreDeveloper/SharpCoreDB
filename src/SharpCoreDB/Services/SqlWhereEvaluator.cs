@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using SharpCoreDB.DataStructures;
 
 /// <summary>
 /// The engine's WHERE evaluator — one implementation of the predicate semantics shared by the single-writer
@@ -74,6 +75,80 @@ internal sealed class SqlWhereEvaluator(
     /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty to match every row.</param>
     /// <returns><c>true</c> when the row satisfies the predicate.</returns>
     /// <exception cref="InvalidOperationException">The predicate is a shape this evaluator cannot answer.</exception>
+    /// <summary>
+    /// Compiles <paramref name="where"/> once per scan into a predicate over a <see cref="StructRow"/> and the
+    /// table's column-name-to-ordinal map (Spec 019 T023, #1136). The compiled condition tree evaluates directly from
+    /// the row without materialising a dictionary per row. Returns <c>false</c> — "use the caller's legacy path" —
+    /// when the condition touches a schema-declared collation/locale (the compiled evaluator compares ordinal text
+    /// unless the statement itself says <c>COLLATE</c>) or when the condition is outside the compiled subset.
+    /// </summary>
+    /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty for an always-true predicate.</param>
+    /// <param name="columnIndexMap">The table's column names mapped to ordinals (case-insensitive).</param>
+    /// <param name="predicate">The compiled predicate when this method returns <c>true</c>.</param>
+    /// <returns><c>true</c> when the compiled StructRow predicate can answer the condition.</returns>
+    internal bool TryCompileStructPredicate(
+        string? where,
+        Dictionary<string, int> columnIndexMap,
+        out Func<StructRow, bool> predicate)
+    {
+        if (string.IsNullOrEmpty(where))
+        {
+            predicate = static _ => true;
+            return true;
+        }
+
+        if (TouchesNonBinaryCollation(where))
+        {
+            predicate = static _ => false;
+            return false;
+        }
+
+        var compiled = SqlScalarExpression.CompileStructPredicate(where);
+        if (compiled is null)
+        {
+            predicate = static _ => false;
+            return false;
+        }
+
+        predicate = row => compiled(row, columnIndexMap);
+        return true;
+    }
+
+    /// <summary>
+    /// Compiles <paramref name="where"/> once per scan into a predicate over a materialised dictionary row.
+    /// Returns <c>false</c> when the condition touches a schema-declared collation/locale or is outside the
+    /// compiled subset, so the caller keeps the legacy evaluator.
+    /// </summary>
+    /// <param name="where">The SQL WHERE clause, or <c>null</c>/empty for an always-true predicate.</param>
+    /// <param name="predicate">The compiled predicate when this method returns <c>true</c>.</param>
+    /// <returns><c>true</c> when the compiled dictionary predicate can answer the condition.</returns>
+    internal bool TryCompileDictionaryPredicate(
+        string? where,
+        out Func<Dictionary<string, object>, bool> predicate)
+    {
+        if (string.IsNullOrEmpty(where))
+        {
+            predicate = static _ => true;
+            return true;
+        }
+
+        if (TouchesNonBinaryCollation(where))
+        {
+            predicate = static _ => false;
+            return false;
+        }
+
+        var compiled = SqlScalarExpression.CompileDictionaryPredicate(where);
+        if (compiled is null)
+        {
+            predicate = static _ => false;
+            return false;
+        }
+
+        predicate = compiled;
+        return true;
+    }
+
     public bool Matches(Dictionary<string, object> row, string? where)
     {
         if (string.IsNullOrEmpty(where)) return true;

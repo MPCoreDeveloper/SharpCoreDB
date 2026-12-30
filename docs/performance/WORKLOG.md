@@ -8477,4 +8477,22 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Promoted guidance in `docs/manual/performance.md` §7.3.4: use linq2db `BulkCopyAsync`/`InsertBatchAsync`
   for ingestion; keep ADO loops in a transaction; treat EF `SaveChanges` as unit-of-work; do not assume
   parameterised/prepared UPDATE wins on single-file storage. No provider API or format change.
-- NEXT: T023 (#1136) compile WHERE predicates once per scan and remove per-row StructRow filter dictionary.
+### 2026-12-30 — Spec 019 epic #1116: T023 compiled WHERE predicates once per scan
+
+- Implemented `RowView` in `SqlScalarExpression` (evaluates the existing compiled `Condition` tree directly on a
+  `StructRow` + column-name→ordinal map, no second evaluator); `SqlWhereEvaluator.TryCompileStructPredicate` /
+  `TryCompileDictionaryPredicate` compile once per scan with collation/unsupported fallbacks;
+  `Database.ExecuteQueryFast` and `Table.Scanning.ScanRowsWithSimd` use the compiled predicate; `ExecutionPlan.WhereText`
+  + `QueryExecutor` use it for non-parameterised plans and reuse one fallback dictionary otherwise; unbound `@age`
+  now throws the same `Missing required parameter` `ArgumentException` as `ExecuteQuery`.
+- Fixed a defect found by the NULL parity corpus: `StructRow.SerializeValue` treated only `null` as SQL NULL, not
+  `DBNull.Value`, so `FromDictionary` threw `InvalidCastException` on NULL columns; now both encode the null flag.
+- Profile (10k rows, `age > 30 AND score < 4000.0`, 6,240 matches, encrypted default directory layout): before →
+  after `ExecuteQueryFast` 15 → 20 ops/s (1.33x), allocation 23.57 → 19.28 MB/scan (−18.2%), 2,357 → 1,928 B per
+  scanned row; general `ExecuteQuery` unchanged at ~38–45 ops/s. Provisional on NOISY box; bytes deterministic.
+- R12 `CompiledWhereParityTests` (45 cases: operators, three-valued NULL, IN/BETWEEN/LIKE/ESCAPE/GLOB, affinity,
+  quoted/qualified columns, NOCASE collation fallback, DDL drop/recreate invalidation, unbound parameter error,
+  allocation canary 2,100 B/scanned row). Mutation check: `>` → `>=` in `CompareCondition` failed the boundary test
+  (1/45 failed); reverted green. Targeted 72/72 and broader WHERE/collation/compiled-query 490/490 green.
+- Docs: `SPEC019_T023_COMPILED_WHERE.md`; report addendum updated.
+- NEXT: T024 (#1137) decode only projected columns before full row decode.
