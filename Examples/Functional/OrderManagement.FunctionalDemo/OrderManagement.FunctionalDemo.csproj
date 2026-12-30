@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' != 'true'">
+    <ProjectReference Include="..\..\..\src\SharpCoreDB\SharpCoreDB.csproj" />
+    <ProjectReference Include="..\..\..\src\SharpCoreDB.Functional\SharpCoreDB.Functional.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseSharpCoreDBPackage)' == 'true'">
+    <PackageReference Include="SharpCoreDB" />
+    <PackageReference Include="SharpCoreDB.Functional" />
+  </ItemGroup>
+
+</Project>

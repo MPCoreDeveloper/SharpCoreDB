@@ -1,6 +1,6 @@
 # 2. Feature Overview
 
-> Everything SharpCoreDB ships in v2.0, organized by area. Each item links to the deep-dive docs.
+> Everything SharpCoreDB ships in v2.3.22, organized by area. Each item links to the deep-dive docs.
 
 ---
 
@@ -92,13 +92,21 @@ See [Server Mode](server.md) and [`docs/server/README.md`](../server/README.md).
 
 See [Providers & Adapters](providers.md) and [Architecture Packages](ecosystem.md).
 
-## 2.9 Performance (v2.0 headline)
+## 2.9 Performance (v2.3.22 provisional fair-PK headline)
+
+Fair-PK comparative harness, product-default **encrypted** arm vs same-run SQLite, warm-up + median of three
+16-rep runs on a **NOISY ARM64 box** (paired medians, provisional; ranges and caveats in the
+[Performance Guide](performance.md) §7.1/§7.14):
 
 | Workload | Result |
 |----------|--------|
-| Point reads (Direct API / `ExecuteQueryStruct`) | **~120K/s — beats SQLite (~90K/s)** |
-| Batch inserts (`InsertBatch`) | **~100–130K/s** |
-| Columnar SIMD aggregates | **~682x faster than SQLite** for `GROUP BY` SUM |
-| Everything vs LiteDB | **reads ~5–8x, updates ~5x, deletes ~6–10x faster** |
+| INSERT | **1.14x SQLite** (836,740 vs 744,521 ops/s) |
+| READ | **1.04x SQLite** (624,367 vs 623,029 ops/s) |
+| UPDATE | **1.09x SQLite** (1,548,946 vs 1,487,895 ops/s) |
+| DELETE | **1.79x SQLite** (3,295,544 vs 1,881,467 ops/s) |
 
-Full details + how to get these numbers: **[Performance Guide](performance.md)**.
+These are provisional same-run paired ratios, not a QUIET-box baseline; the historical v2.0/v2.1 numbers
+remain in the Performance Guide §7.1.1 and the dated benchmark reports. Spec 019 also lifted parameterized
+UPDATE ~470 → ~37k ops/s, parameterized DELETE ~3.4k → ~43.6k ops/s, deleted-key point reads ~387 ms → ~2.4 ms
+and mixed 70R/20U/10D 0.0039x → 0.1687x SQLite provisionally. Full details + how to get these numbers:
+**[Performance Guide](performance.md)**.

@@ -1,4 +1,7 @@
-# Functional Null Safety in SharpCoreDB 2.1
+# Functional Null Safety in SharpCoreDB 2.3.22
+
+> Practical guide with complete CRUD, error-handling and Functional SQL examples:
+> [`functional/FUNCTIONAL_GUIDE.md`](functional/FUNCTIONAL_GUIDE.md).
 
 ## Why This Exists
 

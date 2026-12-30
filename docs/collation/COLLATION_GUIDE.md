@@ -1,8 +1,8 @@
 # Collation Support Guide - Complete Reference
 
-**Version:** 1.2.0  
+**Version:** 2.3.22  
 **Status:** ✅ Complete (Phases 1-7)  
-**Last Updated:** January 28, 2025  
+**Last Updated:** 2026-12-30  
 
 ---
 
@@ -667,5 +667,5 @@ SELECT 'Café' = 'cafe' COLLATE UNICODE;  -- TRUE (full normalization)
 ---
 
 **Status:** ✅ Complete  
-**Last Updated:** January 28, 2025  
-**Version:** 1.2.0
+**Last Updated:** 2026-12-30  
+**Version:** 2.3.22

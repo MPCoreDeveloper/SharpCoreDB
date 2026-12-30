@@ -1,5 +1,12 @@
 # Spec 019 Round 3 — authoritative primary-key miss fast path (T034–T035)
 
+> **Later verification note:** the full-core/coverage figures below are the round-3 snapshot (10,965 /
+> 65.20%). After the `#1155` row-aliasing tests and the T025 cache-invalidation follow-up, the current record is
+> **10,966 / 0 failed / 1 documented skip**, coverage **PASS 65.20%** (`97,417` / `63,517` lines; T025-fix
+> snapshot 65.21%), SonarCloud PR #1156 gate OK at `469ee272`; see
+> [`docs/manual/performance.md`](../manual/performance.md) §7.14 and
+> [`SPEC019_T025_RECORD_READ_CACHE.md`](SPEC019_T025_RECORD_READ_CACHE.md) §5.
+
 **Issues:** #1152 (T034), #1153 (T035); epic #1116 round 3. **Date:** 2026-12-30.
 **Status:** implemented, verified and documented; benchmark numbers are **provisional on the NOISY ARM64 box**.
 

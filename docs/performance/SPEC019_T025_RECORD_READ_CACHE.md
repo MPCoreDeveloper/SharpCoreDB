@@ -80,4 +80,10 @@ NOISY-box warm-up + three 16-rep `--pk-default` runs, median of per-run paired r
 After-fix median run-medians: UPDATE 1,548,946 vs SQLite 1,487,895 ops/s; DELETE 3,295,544 vs 1,881,467 ops/s.
 Archives: `pk_default_20261230_165542.json`, `..._165552.json`, `..._165603.json` (after fix, warm-up
 `..._165530.json`); `..._165634.json`, `..._165648.json`, `..._165702.json` (pre-T025 control). Provisional on the
-NOISY ARM64 box; same-run paired ratios only, no QUIET baseline claimed.
+NOISY ARM64 box; same-run paired ratios only, no QUIET baseline claimed. Final verification after the follow-up:
+full core **10,966 / 0 failed / 1 documented skip**, coverage **PASS 65.21%** at the T025-fix run (97,407 / 63,516
+lines; core 72.02%; EF Core 337/337; linq2db 99/99) and **PASS 65.20%** after the Functional test addition
+(97,417 / 63,517 lines; Functional 99/99, Dapper 3/3, EFCore 3/3), CI filter build 0 errors, SonarCloud PR #1156 gate
+OK at `469ee272` (A/A/A, 0 vulnerabilities, 0.0% new duplication, 100% hotspots reviewed). See
+[`docs/manual/performance.md`](../manual/performance.md) §7.14 and
+[`DOCUMENTATION_AUDIT_2026-12-30.md`](DOCUMENTATION_AUDIT_2026-12-30.md).

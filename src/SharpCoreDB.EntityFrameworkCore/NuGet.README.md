@@ -68,5 +68,5 @@ dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.22
 
 ---
 
-**Version:** 1.9.1 | **Status:**  Production Ready (Guid FK fix included)
+**Version:** 2.3.22 | **Status:**  Production Ready
 

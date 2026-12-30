@@ -1,4 +1,4 @@
-# SharpCoreDB.CQRS Guide (v2.0.0)
+# SharpCoreDB.CQRS Guide (v2.3.22)
 
 This guide documents the optional `SharpCoreDB.CQRS` package and how to use it with SharpCoreDB Event Sourcing.
 
@@ -21,15 +21,16 @@ At a package level, `SharpCoreDB.CQRS` is responsible for:
 
 `SharpCoreDB.CQRS` does not persist event streams and it does not execute projections. Those responsibilities stay in `SharpCoreDB.EventSourcing` and `SharpCoreDB.Projections`.
 
-## v1.9.5 Highlights
+## v2.3.22 Highlights
 
-The `1.9.5` synchronized release keeps the CQRS docs aligned with the shipped package surface: persistent outbox storage, retry and dead-letter metadata, the hosted outbox worker, and the aggregate-to-outbox bridge are all included in the documented baseline.
+The `2.3.22` synchronized release aligns the CQRS package and documentation with the current .NET 11 / C# 15 line. The shipped surface includes persistent outbox storage, retry and dead-letter metadata, the hosted outbox worker, the aggregate-to-outbox bridge, and the event-sourcing companion packages (`SharpCoreDB.EventSourcing`, `SharpCoreDB.Projections`). Historical `v1.9.5` release notes remain in the changelog.
 
 ## Quickstart
 
-For a fast setup, see:
+For a fast setup and worked examples, see:
 
-- `docs/cqrs/QUICKSTART.md`
+- [CQRS Quickstart](QUICKSTART.md) — install, commands, outbox and worker
+- [Event sourcing and CQRS with SharpCoreDB: worked examples](EVENT_SOURCING_CQRS_GUIDE.md): persistent event store, snapshots, optimistic concurrency, projections, event-to-outbox bridge and server-mode placement
 - [Calling external APIs without holding a transaction](EXTERNAL_API_TRANSACTIONS.md): outbox pattern for embedded SharpCoreDB and server mode
 
 ## 1. Package Scope

@@ -1,7 +1,7 @@
 # 13. Advanced Features, Integration & Troubleshooting
 
 > Stored procedures, views, triggers, integration patterns, troubleshooting, and best practices.
-> This chapter consolidates the legacy `docs/USER_MANUAL.md` into the v2.0 manual.
+> This chapter consolidates the legacy `docs/USER_MANUAL.md` into the current manual (v2.3.22).
 
 ---
 

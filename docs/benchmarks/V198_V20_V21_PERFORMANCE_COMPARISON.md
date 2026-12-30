@@ -1,5 +1,9 @@
 # SharpCoreDB Comparative Performance Report — V1.9.8 vs V2.0 vs V2.1
 
+> **Historical snapshot (2026-08-30):** this report compares the v1.9.8/v2.0/v2.1 lines. Current v2.3.22
+> fair-PK results are in [`docs/manual/performance.md`](../manual/performance.md) §7.1/§7.14 and
+> [`ARM64_X2_ELITE_2026-12-30.md`](ARM64_X2_ELITE_2026-12-30.md) §9.
+
 **Date:** 2026-08-30
 **Branch under test:** `release/v2.1.0.0` (v2.1 line; v2.0 = `release/v2.0.0.0`, v1.9.8 = `master` @ tag `V1.9.8`)
 **Method:** The repository's own comparative CRUD benchmark (`tests/benchmarks/SharpCoreDB.Benchmarks.Comparative`, AppendOnly engine, each version's defaults) on one machine, multiple runs per version.

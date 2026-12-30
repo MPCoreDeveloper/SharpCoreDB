@@ -7,8 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (documentation and examples)
+
+- **CQRS + EventSourcing worked-examples guide:** `docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md` parallels
+  `docs/cqrs/EXTERNAL_API_TRANSACTIONS.md` with complete examples for a persistent event-sourced aggregate
+  (optimistic concurrency, snapshots, reopen/replay), CQRS projections with checkpoints, the event-to-outbox
+  bridge inside a local batch transaction, event upcasting and embedded-vs-server placement, plus guarantees,
+  limits and test guidance. Linked from `docs/INDEX.md`, the CQRS/EventSourcing/Projections READMEs and the
+  manual ecosystem chapter.
+- **Functional guide and runnable demo:** `docs/functional/FUNCTIONAL_GUIDE.md` documents the `Option`/`Fin`/
+  `Seq`/`Unit`/`Error` facade with a complete repository/workflow, corrected composition examples, Functional
+  SQL (`OPTIONALLY FROM`, `IS SOME`/`IS NONE`, `UNWRAP`) and limits; `Examples/Functional/OrderManagement.FunctionalDemo`
+  runs end to end on .NET 11 / C# 15. The Functional package READMEs' documentation links and broken chaining
+  example were corrected.
+- **Documentation freshness audit (2026-12-30):** `docs/performance/DOCUMENTATION_AUDIT_2026-12-30.md` records
+  the current v2.3.22 status, the updated documents and the deliberately historical benchmark snapshots.
+  Active performance docs now lead with the current provisional fair-PK numbers (`manual/performance.md`
+  §7.1/§7.14, `BENCHMARK_RESULTS.md`, `scdb/README.md`, `PROJECT_STATUS.md`, `FEATURE_MATRIX.md`, ARM64 report
+  §9); old benchmark tables were marked historical; active version/install labels were aligned to **2.3.22**
+  across manual, package READMEs and examples.
+
 ### Fixed
 
+- **Functional SQL `UNWRAP ... AS alias DEFAULT` lost its default:** the row carried the alias column while
+  defaults were written back to the source-column key, leaving `SafeEmail` empty when `Email` was null. The
+  default now updates the alias key (keeping its casing) or falls back to the source column when the result has
+  no alias key; optimistic SQL `DEFAULT <literal>` placeholders continue to work. Found while running the new
+  Functional demo. Pinned by `FunctionalSqlSyntaxTests.Unwrap_Default_AppliesToAliasColumn_WhenEmailIsMissing`
+  (red before fix: `Expected "none", Actual ""`; green after; Functional suite 99/99).
 - **Record read cache batch invalidation (Spec 019 T025 regression):** batch overwrite/tombstone/flush writers now invalidate the enclosing touched byte span once per batch instead of calling range invalidation for every record; a wide span falls back to the pre-T025 O(1) whole-file invalidation while single or sparse writes keep bounded range invalidation. This removes the per-record invalidation loop that slowed the product-default encrypted fair-PK benchmark after T025 (paired UPDATE median 0.720x -> 1.085x SQLite; DELETE 1.095x -> 1.790x; pre-T025 control 1.098x / 1.769x on the same NOISY box). Pinned by `RecordReadCacheRangeInvalidationTests.BatchOverwriteAndTombstone_InvalidateWarmReadCacheOncePerBatch` (red before: 200 range-invalidation generation bumps; green: 1).
 - **Single-file row aliasing (issue #1155):** `SingleFileTable.Insert` and `InsertBatch` now cache a copy of each caller row dictionary instead of retaining the caller's instance. Mutating or reusing an input dictionary after the insert no longer changes the live cache or desynchronizes the primary-key index (the directory layout already serialized its own copy). Pinned by `SingleFileRowAliasingTests` (cache, index and reopen for both insert paths).
 - **Data loss (issue #1146): the single-file new-block guard no longer rewrites a valid allocation below `FsmBlockEnd` to an unreserved offset after FSM relocation.** Since the dynamic-metadata layout (#345), `GrowFsmBlockAsync` frees the old FSM pages below the relocated block, and `AllocatePages` legitimately returns them for small new blocks. The guard now rejects only an allocated extent that truly overlaps the current FSM block (`[FsmBlockEnd - FsmBlockLength, FsmBlockEnd)`), throws `InvalidDataException` without leaking pages or persisting a block entry, and accepts extents that merely touch the FSM boundary; zero-length blocks keep offset `0` and allocate no pages. Pinned by `FsmRelocationAllocationTests` (`FsmRelocation_NewSmallBlock_UsesFreedOldFsmPages_AndRoundtripsAfterReopen`, `FsmRelocation_AllocationBelowFsmBlockEnd_DoesNotAliasWithFollowingBlock`, `WriteNewBlock_ExtentOverlappingFsmBlock_ThrowsInvalidDataException`, `WriteNewBlock_ExtentAdjacentToFsmBlock_IsAccepted`, `WriteNewBlock_ZeroLength_KeepsOffsetZero`).

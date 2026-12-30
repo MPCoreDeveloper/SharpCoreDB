@@ -1,5 +1,8 @@
 # SharpCoreDB HNSW vs Zvec (Alibaba) — Vector Search Benchmark Report
 
+> **Historical vector comparison (SharpCoreDB 2.2.1 era; Z4 recall re-measured 2026-12-03):** see
+> [`docs/Vectors/`](../Vectors/) for current DiskANN/vector guidance. This is not the current fair-PK CRUD status.
+
 **Date:** 2026-03-06  
 **SharpCoreDB Version:** 2.2.1 (.NET 11, C# 15). The Z1-Z3 figures were recorded on the net11.0 line and the Z4 recall curve was re-measured on 2026-12-03; re-running the harness on a newer build is the way to refresh them.  
 **Zvec Version:** 0.2.0 (C++, Proxima engine)

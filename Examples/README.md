@@ -5,23 +5,25 @@ This directory contains practical examples for using SharpCoreDB in different sc
 ## 📁 Directory Structure
 
 ```
-examples/
-├── CQRS/                          # CQRS examples
-│   └── OrderManagement.CqrsDemo/  # Explicit CQRS Order Management demo
-│       ├── Program.cs
-│       ├── OrderCqrsDemo.cs
-│       └── README.md
-├── EventSourcing/                 # Event Sourcing examples
-│   └── OrderManagement/           # Order Management System demo
-│       ├── Program.cs
-│       ├── OrderAggregate.cs
-│       ├── OrderEvents.cs
-│       └── README.md
-├── sync/                          # Synchronization examples
-│   ├── SyncExample.cs             # Basic Dotmim.Sync integration
-│   └── CrossPlatformSyncExample.cs # Cross-platform sync (SQL Server, PostgreSQL, etc.)
-└── README.md                      # This file
+Examples/
+├── CQRS/OrderManagement.CqrsDemo/                 # Explicit CQRS command/query split demo
+├── EventSourcing/OrderManagement/                 # In-memory event sourcing + snapshots demo
+├── EventSourcing/OrderManagement.PersistentDemo/  # Persistent SharpCoreDbEventStore reopen/replay demo
+├── Functional/OrderManagement.FunctionalDemo/     # Option/Fin/Seq facade + Functional SQL demo
+├── SharpCoreDB.EFCoreCrudDemo/                    # EF Core CRUD demo
+├── FluentMigrator/                                # FluentMigrator + SingleFileDatabase demo
+├── SharpCoreDB.GraphRAG.AIAssistant/              # GraphRAG + vector + hybrid search demo
+├── EFDebugTest/                                   # EF Core debugging sample
+├── Server/ · Desktop/ · Web/                      # Server, desktop and web samples
+├── sync/                                          # Dotmim.Sync provider examples
+└── README.md                                      # This file
 ```
+
+New to the architecture packages? Read
+[`docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md`](../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) (persistent event store,
+optimistic concurrency, snapshots, projections and outbox) and
+[`docs/functional/FUNCTIONAL_GUIDE.md`](../docs/functional/FUNCTIONAL_GUIDE.md) (functional facade) alongside the
+runnable demos below.
 
 ---
 
@@ -86,6 +88,49 @@ dotnet run
 ```
 
 **See:** [Order Management README](EventSourcing/OrderManagement/README.md) for detailed explanation.
+
+### Persistent Order Management System
+**Location:** `EventSourcing/OrderManagement.PersistentDemo/`
+**Status:** ✅ Complete
+**Level:** Intermediate
+
+**Demonstrates:**
+- `SharpCoreDbEventStore` persistence in a SharpCoreDB database
+- Events surviving process/store recreation
+- Reopening the store and replaying stream events
+
+**How to run:**
+```bash
+cd Examples/EventSourcing/OrderManagement.PersistentDemo
+dotnet run
+```
+
+**See:** [Persistent Demo README](EventSourcing/OrderManagement.PersistentDemo/README.md) and the
+[Event sourcing + CQRS worked examples](../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) guide.
+
+---
+
+## 🧩 Functional Facade Examples
+
+### Functional Order Workflow
+**Location:** `Functional/OrderManagement.FunctionalDemo/`
+**Status:** ✅ Complete
+**Level:** Beginner–Intermediate
+
+**Demonstrates:**
+- `Option<T>` lookups (`GetByIdAsync`) and chaining (`Map`, `Bind`, `IfNone`)
+- `Fin<Unit>` write results (`InsertAsync`, `UpdateAsync`, `DeleteAsync`)
+- `Seq<T>` queries and filtering (`QueryAsync`, `Filter`)
+- Functional SQL: `OPTIONALLY FROM`, `IS SOME`, `IS NONE`, `UNWRAP ... DEFAULT`
+
+**How to run:**
+```bash
+cd Examples/Functional/OrderManagement.FunctionalDemo
+dotnet run
+```
+
+**See:** [Functional Demo README](Functional/OrderManagement.FunctionalDemo/README.md) and the
+[SharpCoreDB.Functional practical guide](../docs/functional/FUNCTIONAL_GUIDE.md).
 
 ---
 
@@ -198,10 +243,10 @@ dotnet run
 
 ## 📋 Requirements
 
-- **.NET 11** or higher
-- **SharpCoreDB** v1.4.0+
-- **Dotmim.Sync** v1.3.0+
-- Database-specific providers (SQL Server, PostgreSQL, etc.)
+- **.NET 11** or higher (C# 15)
+- **SharpCoreDB** 2.3.22 (current synchronized package line)
+- **Dotmim.Sync** v1.3.0+ (for the `sync/` examples only)
+- Database-specific providers (SQL Server, PostgreSQL, etc., for the sync examples)
 
 ## 🔧 Configuration
 

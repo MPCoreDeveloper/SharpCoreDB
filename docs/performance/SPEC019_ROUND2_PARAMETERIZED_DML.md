@@ -1,5 +1,11 @@
 # Spec 019 Round 2 — parameterized DML fast path (T031–T033)
 
+> **Later verification note:** the full-core figure below (10,957 / 0 failed / 1 skip) is the round-2 snapshot.
+> Current final status after round 3, `#1155`, the T025 follow-up and the Functional/docs round: full core
+> **10,966 / 0 failed / 1 skip**, coverage **PASS 65.20%** (`97,417` / `63,517` lines; T025-fix snapshot 65.21%),
+> SonarCloud PR #1156 gate OK at `469ee272`; see
+> [`docs/manual/performance.md`](../manual/performance.md) §7.14.
+
 **Issues:** #1149 (T031), #1150 (T032), #1151 (T033); epic #1116 round 2. **Date:** 2026-12-30.
 **Status:** implemented, verified and documented; benchmark numbers are **provisional on the NOISY ARM64 box**.
 

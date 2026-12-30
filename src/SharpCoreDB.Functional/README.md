@@ -36,7 +36,10 @@ dotnet add package SharpCoreDB.Functional --version 2.3.22
 
 ## Documentation
 
-- `docs/INDEX.md`
+- [`docs/INDEX.md`](../../docs/INDEX.md)
+- [SharpCoreDB.Functional — practical guide and worked examples](../../docs/functional/FUNCTIONAL_GUIDE.md)
+- [Functional null safety](../../docs/FUNCTIONAL_NULL_SAFETY.md)
+- `src/SharpCoreDB.Functional/README.md` (this file)
 
 ## MVP API
 
@@ -91,14 +94,36 @@ Source: `tests/SharpCoreDB.Functional.Tests/FunctionalSqlSyntaxTests.cs`
 ## Chaining example
 
 ```csharp
-var dbf = database.Functional();
+static async Task<Fin<OrderRow>> ConfirmOrderAsync(
+    FunctionalDb fdb,
+    int orderId,
+    CancellationToken ct = default)
+{
+    var order = await fdb.GetByIdAsync<OrderRow>("Orders", orderId, cancellationToken: ct);
+    if (order.IsNone)
+    {
+        return Error.New($"Order {orderId} was not found.");
+    }
 
-var result = await dbf
-    .GetByIdAsync<User>(Tables.Users, userId, cancellationToken: ct)
-    .Map(opt => opt.Map(user => user with { LastSeenUtc = DateTime.UtcNow }))
-    .Map(opt => opt.ToFin(Errors.UserNotFound));
+    var updated = order.Map(row => row with { Status = "Confirmed" });
+    return await updated.Match(
+        Some: async row =>
+        {
+            var save = await fdb.UpdateAsync("Orders", row.Id, row, cancellationToken: ct);
+            return save.Map(_ => row);
+        },
+        None: () => Task.FromResult(Fin<OrderRow>.Fail(Error.New($"Order {orderId} was not found."))));
+}
 
+var result = await ConfirmOrderAsync(fdb, 42, ct);
 result.Match(
-    Succ: _ => Console.WriteLine("updated"),
-    Fail: err => Console.WriteLine(err.Message));
+    Succ: order => Console.WriteLine($"{order.Id}: {order.Status}"),
+    Fail: error => Console.WriteLine(error.Message));
+```
+
+The facade returns `Task<Option<T>>` / `Task<Fin<T>>`; `await` it first, then chain `Option`/`Fin` combinators
+such as `Map`, `Bind`, `ToFin` and `Match`. `Option<T>.ToFin(errorFactory)` turns `None` into a failure, and
+`Fin<T>.Map` transforms only successful values. See the
+[functional guide](../../docs/functional/FUNCTIONAL_GUIDE.md) for complete CRUD, Functional SQL, error-handling
+and adapter examples.
 

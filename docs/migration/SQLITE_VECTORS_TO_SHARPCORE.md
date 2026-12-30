@@ -1,6 +1,6 @@
 # Migration Guide: SQLite Vector Search to SharpCoreDB Vector Search
 
-**Version:** 2.0+  
+**Version:** 2.3.22  
 **Date:** January 28, 2025  
 **Status:** ✅ COMPLETE  
 

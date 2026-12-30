@@ -1,5 +1,11 @@
 # Spec 019 — T021 UPDATE/DELETE paired A/B verdict
 
+> **Later-session follow-up:** an afternoon rerun exposed a T025 per-record cache-invalidation regression that
+> made UPDATE/DELETE slower than this morning verdict; it was fixed in `469ee272` and restored to the pre-T025
+> control (UPDATE 1.085x, DELETE 1.790x paired medians). This file remains the dated T021 verdict record; see
+> [`SPEC019_T025_RECORD_READ_CACHE.md`](SPEC019_T025_RECORD_READ_CACHE.md) §5 and
+> [`docs/manual/performance.md`](../manual/performance.md) §7.14 for the final status.
+
 **Task:** T021 (#1134), epic #1116, spec `019-sqlite-performance-parity`.
 **Date:** 2026-12-30. **Commit measured:** `4f0925bb` (T019 encrypted UPDATE scratch/span sealing; T020
 audit only, existing phase-3 delete proof retained). **Quiet gate:** **NOISY (exit 1)** — balanced power

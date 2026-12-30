@@ -1,4 +1,8 @@
-# Vector Search — Performance Notes (2.1.0)
+# Vector Search — Performance Notes (historical 2.1.0 record)
+
+> **Historical measurement record from SharpCoreDB 2.1.0 (2026-09-13).** It is not a current v2.3.22
+> benchmark; for current fair-PK CRUD status see [`docs/manual/performance.md`](../manual/performance.md)
+> §7.1/§7.14. The measurements below remain as the dated vector-search record.
 
 **Branch:** `release/v2.1.0.0-RC.3` · **Measured:** 2026-09-13, single dev machine, Release build
 **Method:** one process, warm-up query excluded, `Stopwatch` around the query loop, recall via

@@ -155,6 +155,8 @@ The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 - [`docs/INDEX.md`](docs/INDEX.md) — canonical index
 - [`docs/manual/README.md`](docs/manual/README.md) — SQL and feature manual
 - [`docs/manual/query.md`](docs/manual/query.md) — query language reference
+- [`docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md`](docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) — event sourcing, CQRS, snapshots, projections and outbox worked examples
+- [`docs/functional/FUNCTIONAL_GUIDE.md`](docs/functional/FUNCTIONAL_GUIDE.md) — `SharpCoreDB.Functional` guide and runnable example
 - [`CONFORMANCE.md`](CONFORMANCE.md) — declared ANSI SQL conformance profile
 - [`docs/SCDMS.md`](docs/SCDMS.md) — viewer/studio relationship
 

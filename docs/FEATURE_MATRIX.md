@@ -2,14 +2,14 @@
 
 > Consolidated feature coverage by package. The **published** release is **2.3.22** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
-> Status measured 2026-12-26 on `master` (Release build, CI filter): core suite **10 081 / 0 failed / 1 skipped**;
-> the package suites as last measured on 2026-12-25: server integration **999 / 0 / 0**, VectorSearch **372 / 0**,
-> EF Core **328 / 0** (re-measured 2026-12-28 for issue #1079: the whole EF suite, 328 passed, 0 failed, 0 skipped),
-> linq2db **99 / 0**, plus nine further test projects (Analytics 393, CQRS 99, EventSourcing 90,
-> Functional 98, Functional.Dapper 3, Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44,
-> Provider.Sync 137, Search 272 — **1 159 / 0**): **13 038 tests, 0 failed** with the EF count as re-measured
-> (**12 890** at the other suites' own measurement); `SharpCoreDB.CI.slnf` **0 errors** ·
-> Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated package in `SharpCoreDB.sln`.
+> Status measured 2026-12-30 on `master` (Release build, CI filter): core suite **10 966 / 0 failed / 1 skipped**
+> (coverage **65.20%**, floor 18%); Functional **99 / 0**; the other package suites as last measured:
+> server integration **999 / 0 / 0**, VectorSearch **372 / 0**, EF Core **328 / 0** (re-measured 2026-12-28 for
+> issue #1079), linq2db **99 / 0**, plus Analytics 393, CQRS 99, EventSourcing 90, Functional.Dapper 3,
+> Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Provider.Sync 137, Search 272 —
+> **13 924 tests across the suites at their own measurement dates, 0 failed**;
+> `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated
+> package in `SharpCoreDB.sln`.
 > **2.3.22** is a security, SQL/JSON, EF Core 11 and parity release: PostgreSQL-wire TLS and password authentication,
 > SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; JSON constructors, accessors, aggregates, path
 > indexes and table-valued functions; EF Core 11 provider parity (JSON columns, SQL/JSON translations, vector support,
@@ -101,21 +101,25 @@
 > enforced). The measured matrix, with the remaining known gap (`JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
-## Performance (v2.0 headline — ops/sec, two-run range)
+## Performance (v2.3.22 provisional fair-PK headline)
 
-| Operation | SharpCoreDB v2.0 | SQLite | LiteDB |
-|-----------|-----------------:|-------:|-------:|
-| READ — Direct / StructRow | **70–126K** | 87–97K | 14–16K |
-| READ — SQL | 51–59K | 87–97K | 14–16K |
-| INSERT (batch) | 91–133K | 145–150K | 66–77K |
-| UPDATE (batch) | 41–59K | 241–296K | 10–11K |
-| DELETE (batch) | 30–142K | 320–367K | 13–14K |
-| Columnar `GROUP BY` SUM (10M rows) | **~2 ms** | ~1,300 ms | n/a |
+Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, warm-up + median of three
+16-rep runs on a **NOISY ARM64 box** (paired medians, provisional — see the caveats and ranges in the
+[Performance Guide](manual/performance.md) §7.1/§7.14):
 
-> ✅ Point reads beat SQLite · every CRUD op beats LiteDB · analytics 100s of x faster than SQLite.
-> Full analysis: [`docs/manual/performance.md`](manual/performance.md)
+| Operation | SharpCoreDB v2.3.22 | Same-run SQLite | Paired ratio |
+|-----------|--------------------:|----------------:|-------------:|
+| INSERT | 836,740 ops/s | 744,521 ops/s | **1.14x** |
+| READ | 624,367 ops/s | 623,029 ops/s | **1.04x** |
+| UPDATE | 1,548,946 ops/s | 1,487,895 ops/s | **1.09x** |
+| DELETE | 3,295,544 ops/s | 1,881,467 ops/s | **1.79x** |
 
-## v2.0 engine fast paths
+> These are provisional same-run paired ratios, not a QUIET-box baseline; the historical v2.0 numbers are
+> kept in [`docs/manual/performance.md`](manual/performance.md) §7.1.1 and the dated benchmark reports.
+> Spec 019 also delivered parameterized UPDATE ~470 → ~37k ops/s, parameterized DELETE ~3.4k → ~43.6k ops/s,
+> deleted-key point reads ~387 ms → ~2.4 ms and mixed 70R/20U/10D 0.0039x → 0.1687x SQLite provisionally.
+
+## Engine fast paths (current v2.3.22 line)
 
 | Capability | Detail |
 |------------|--------|
@@ -238,11 +242,11 @@
 
 ## Quality and compatibility summary
 
-- **5 551 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-18) at 2.3.15
+- **10 966 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-30) at 2.3.22
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.18)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.22)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 
