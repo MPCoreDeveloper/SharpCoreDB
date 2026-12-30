@@ -234,6 +234,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `manual/upgrade-and-downgrade.md` — compatibility matrix & downgrade policy
 - `benchmarks/default-config-pk.md` — default-config fair-PK benchmark + NoEncryptMode root cause
 - `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + v2.1 results
+- `performance/SPEC019_ROUND3_POINT_LOOKUP.md` — Spec 019 round 3: authoritative primary-key miss fast path, tests and mixed-workload archives (provisional NOISY box)
 - `performance/V2_PERFORMANCE_PLAN.md` — v2.x performance roadmap, root-cause analysis, .NET 11 plan
 - `benchmarks/SHARPCOREDB_COMPARATIVE_BENCHMARKS.md` — comparative report vs SQLite/LiteDB/BLite
 - `BENCHMARK_RESULTS.md` — micro-benchmark suite report (v1.x-era, with v2.0 update)

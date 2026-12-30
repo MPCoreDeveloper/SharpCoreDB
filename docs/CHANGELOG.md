@@ -38,6 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameterized UPDATE 470 → 37,274 ops/s and 1,180,609 → 8,794 B/op; parameterized DELETE 3,446 → 43,555 ops/s
   and 166,692 → 3,730 B/op. Mixed 70R/20U/10D 16-rep archive: 12,805 ops/s vs same-run SQLite 393,988 (0.0325x;
   still provisional on the NOISY box and far behind prepared plaintext SQLite).
+- **Primary-key point reads (round 3):** a simple primary-key equality `SELECT` on a missing or deleted key now
+  answers empty from the authoritative PK B-tree instead of falling through to a full table scan; live-row
+  allocation is unchanged, numeric/boolean parameters avoid an extra key string, and SQLite affinity literals,
+  non-binary collations and PageBased keep the legacy predicate path. Same-shape probe (500 rows, 100 pending
+  deletes): deleted-key parameterized read 386.7 ms / 242,644 B/op → 2.4–2.6 ms / 216 B/op (provisional NOISY box);
+  mixed 70R/20U/10D 16-rep archive: SharpCoreDB median 52,630 ops/s vs same-run SQLite 311,969 (paired ratio
+  0.1687x; prior round-2 archive 12,805 / 0.0325x, cross-run provisional). No format/encryption/durability/API
+  change.
 - **Providers:** documentation now promotes linq2db `BulkCopy`/`InsertBatchAsync` (1.87x per-row inserts measured)
   and explains EF Core `SaveChanges`/ADO transaction trade-offs; EF Core's literal SQL formatting was kept after
   parameterisation measured slower (1.50x slower UPDATE, 1.26x slower DELETE).

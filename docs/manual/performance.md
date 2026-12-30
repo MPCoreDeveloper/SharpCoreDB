@@ -528,5 +528,22 @@ attacked the dominant cost left by T022/T025: repeated parameterized SQL DML. Th
 (literal DML plan reuse, broader provider prepared-statement fast paths) are next-round work. No on-disk format,
 encryption, durability, fixed-width default, SQL surface or public API change was made.
 
+## 7.13 Spec 019 round 3 — authoritative primary-key miss fast path (v2.3.22, 2026-12-30)
+
+Round 3 ([#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116), tasks T034–T035, issues #1152–#1153)
+fixed a hot point-read defect exposed by the round-2 mixed workload: a simple primary-key equality `SELECT` on a
+missing or deleted key fell through to a full table scan. Detailed evidence is in
+[`SPEC019_ROUND3_POINT_LOOKUP.md`](../performance/SPEC019_ROUND3_POINT_LOOKUP.md).
+
+| Change | What it does | Deterministic / profile evidence (provisional NOISY box) |
+|---|---|---|
+| T034 authoritative PK miss | `Table.TryResolvePrimaryKeyLookupKey` converts a simple PK equality to the exact B-tree key; `TrySelectIndexedPointLookup` and `SelectInternal` return an empty result on a Columnar PK miss or tombstoned/superseded slot instead of scanning the whole table. Numeric/boolean parameters avoid a second key allocation; SQLite affinity literals (`'1.0'`, `' 1 '`, `'abc'`), non-binary collations and PageBased keep the legacy predicate path. | Same-shape probe (500 rows, 100 pending deletes, 1,000 point reads): deleted-key parameterized `SELECT` **386.7 ms / 242,644 B/op → 2.4–2.6 ms / 216 B/op**; live-key read unchanged (~866–903 B/op). Allocation canary `PrimaryKeyMissingLookupTests` red before (242,644 B/op vs 25,000 ceiling), green after. |
+| T035 verification | 6 new tests (`PrimaryKeyMissingLookupTests`), full core + provider suites, coverage, mixed archive, docs | Full core **10,963 / 0 failed / 1 documented skip**; allocation category sequential **25/25**; EF Core **337/337**; linq2db **99/99**; coverage **PASS 65.20%** (97,382 lines / 63,491 covered; core 72.01%); CI solution build 0 errors. Mixed 70R/20U/10D 16-rep final archive `mixed_workload_20261230_164606.json`: SharpCoreDB median **52,630 ops/s** (32,539–62,379), same-run SQLite median **311,969 ops/s** (99,229–329,728), paired ratio **0.1687x**; same-session check archive `mixed_workload_20261230_163318.json`: 51,868 ops/s / 243,959 / **0.2126x** (shows SQLite reference jitter; SharpCoreDB median stable ~52k). Prior round-2 archive: 12,805 ops/s / 0.0325x — cross-run move provisional. |
+
+**Caveats kept explicit:** the mixed workload is still ~0.17–0.21x of same-run prepared plaintext SQLite; the
+remaining levers are literal DML plan reuse, broader provider prepared-statement promotion and remaining
+per-statement UPDATE/DELETE overhead. No on-disk format, encryption, durability, fixed-width default, SQL surface
+or public API change was made; no version bump, pack or publish was performed by this round.
+
 
 
