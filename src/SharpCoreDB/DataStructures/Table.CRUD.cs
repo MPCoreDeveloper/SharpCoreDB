@@ -3891,7 +3891,7 @@ public partial class Table
         }
 
         var raw = range.Raw;
-        var decryptedRows = range.Rows;
+        var batchPlaintext = range.Plaintext;
 
         // Re-point hash-index entries for every fixed-size indexed SET column with ONE lock
         // acquisition per index (mirrors the generic fastPatch path: old value decoded from the
@@ -3925,34 +3925,41 @@ public partial class Table
         }
 
         // Patch (and, on the encrypted path, seal) each record, then buffer the whole batch under ONE
-        // storage lock (phase 1 cut 3): the per-row appendLock plus the base-length and per-file dictionary
-        // lookups that BufferOrWriteOverwriteInPlace pays per record measured 320–395 ns/call on this box —
-        // a serial tail behind the parallel AEAD seals. A distinct record buffer per row is still required:
-        // the storage layer buffers the array REFERENCE (BufferOrWriteOverwriteInPlace stores `record`, and
-        // for plaintext EncryptRecord hands the same instance back), so a shared scratch would leave every
-        // buffered overwrite holding the last row's bytes. On the encrypted path the per-row buffer IS the
-        // decrypted record: the AEAD frame was opened straight into it (cut 2), so neither the decrypt array
-        // nor the raw→payload copy is paid any more.
+        // storage lock (phase 1 cut 3). Spec 019 T019 (#1132): the encrypted path decrypts all frames into
+        // ONE batch-wide plaintext scratch (`batchPlaintext`), patches each slice in place and seals it
+        // into a fresh OWNED ciphertext array per row — the storage buffered-overwrite path retains only
+        // the sealed array reference, never the scratch. The scratch is zeroed before it leaves this method
+        // (including on every early return or exception). The plaintext path still allocates one owned payload
+        // array per row because its storage retains the payload array itself (EncryptRecord is identity).
         var sealedRecords = new byte[count][];
-        // The plaintext payload per row, for the per-row fallback below. On the plaintext path sealing is the
-        // identity (EncryptRecord hands the payload back), so the sealed array IS the payload array; on the
-        // encrypted path it is the decrypted row buffers cut 2 filled.
-        var rowPayloads = decryptedRows ?? sealedRecords;
+        var rowPayloads = sealedRecords;
 
         bool PrepareRow(int i)
         {
-            byte[] payload;
-            if (decryptedRows is not null)
+            var repoints = repointColumns[i];
+            if (batchPlaintext is not null)
             {
-                payload = decryptedRows[i];
-            }
-            else
-            {
-                payload = new byte[layout.FixedSize];
-                raw!.AsSpan((int)(i * stride) + 4, layout.FixedSize).CopyTo(payload);
+                var payloadSpan = batchPlaintext.AsSpan(i * layout.FixedSize, layout.FixedSize);
+                if (repoints is not null && oldIndexedValues is not null)
+                {
+                    foreach (var colIdx in repoints)
+                    {
+                        var oldSlot = payloadSpan.Slice(layout.Offsets[colIdx], layout.SlotSizes[colIdx]);
+                        oldIndexedValues[colIdx][i] = ReadTypedValueFromSpan(oldSlot, this.ColumnTypes[colIdx], out _);
+                    }
+                }
+
+                if (!TryOverwriteFixedWidthInPlaceSpan(payloadSpan, operations[i].Updates))
+                {
+                    return false;
+                }
+
+                sealedRecords[i] = engine.SealInPlaceUpdatePayload(Name, payloadSpan);
+                return sealedRecords[i] is not null;
             }
 
-            var repoints = repointColumns[i];
+            var payload = new byte[layout.FixedSize];
+            raw!.AsSpan((int)(i * stride) + 4, layout.FixedSize).CopyTo(payload);
             if (repoints is not null && oldIndexedValues is not null)
             {
                 foreach (var colIdx in repoints)
@@ -3972,51 +3979,65 @@ public partial class Table
         }
 
         bool parallelSeal = encrypted && count >= ParallelDecryptRecordThreshold;
-        if (parallelSeal)
+        try
         {
-            // The write-side half of the at-rest tax: each row owns its payload buffer and its storage
-            // offset, the AEAD seal runs before the storage buffer lock, and the buffer's base-length
-            // cache is resolved inside that lock (Storage.Append.cs), so the seals run across cores.
-            int failed = 0;
-            System.Threading.Tasks.Parallel.For(0, count, i =>
+            if (parallelSeal)
             {
+                // The write-side half of the at-rest tax: each row owns its payload buffer and its storage
+                // offset, the AEAD seal runs before the storage buffer lock, and the buffer's base-length
+                // cache is resolved inside that lock (Storage.Append.cs), so the seals run across cores.
+                int failed = 0;
+                System.Threading.Tasks.Parallel.For(0, count, i =>
+                {
+                    if (Volatile.Read(ref failed) != 0)
+                    {
+                        return;
+                    }
+
+                    if (!PrepareRow(i))
+                    {
+                        Volatile.Write(ref failed, 1);
+                    }
+                });
+
                 if (Volatile.Read(ref failed) != 0)
                 {
-                    return;
-                }
-
-                if (!PrepareRow(i))
-                {
-                    Volatile.Write(ref failed, 1);
-                }
-            });
-
-            if (Volatile.Read(ref failed) != 0)
-            {
-                return false;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                if (!PrepareRow(i))
-                {
                     return false;
                 }
             }
-        }
-
-        // One lock acquisition for the whole batch. When the engine cannot buffer a batch (a mock or a
-        // non-append-only engine), fall back to the per-row calls — the plaintext payloads are still intact.
-        if (!engine.TryUpdateInPlaceSameLengthBatch(Name, positions, sealedRecords))
-        {
-            for (int i = 0; i < count; i++)
+            else
             {
-                if (!engine.TryUpdateInPlaceSameLength(Name, positions[i], rowPayloads[i]))
+                for (int i = 0; i < count; i++)
                 {
-                    return false;
+                    if (!PrepareRow(i))
+                    {
+                        return false;
+                    }
                 }
+            }
+
+            // One lock acquisition for the whole batch. When the engine cannot buffer a batch (a mock or a
+            // non-append-only engine), fall back to the per-row calls — the plaintext slices are still intact
+            // in the scratch (or the owned payload arrays on the plaintext path).
+            if (!engine.TryUpdateInPlaceSameLengthBatch(Name, positions, sealedRecords))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var fallbackPayload = batchPlaintext is not null
+                        ? batchPlaintext.AsSpan(i * layout.FixedSize, layout.FixedSize).ToArray()
+                        : rowPayloads[i];
+                    if (!engine.TryUpdateInPlaceSameLength(Name, positions[i], fallbackPayload))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (batchPlaintext is not null)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(batchPlaintext);
             }
         }
 
@@ -5700,17 +5721,15 @@ public partial class Table
 
         if (encrypted && decryptIntoRowBuffers)
         {
-            // Phase 1 cut 2 (CRUD parity plan): the encrypted bulk UPDATE opens each AEAD frame STRAIGHT into
-            // the per-row buffer that is patched and then sealed, instead of decrypting into a temporary
-            // array and copying it into a batch-wide plaintext range. One plaintext array per row (the one
-            // the patch mutates) instead of two, and no repack copy; the PK check reads the slot out of that
-            // same buffer. Distinct instances per row are still required — the storage layer buffers the
-            // sealed array reference (BufferOrWriteOverwriteInPlace stores `record`, and for plaintext
-            // EncryptRecord hands the same instance back), so a shared scratch would leave every buffered
-            // overwrite holding the last row's bytes.
-            var rowBuffers = new byte[count][];
+            // Spec 019 T019 (#1132): the encrypted bulk UPDATE decrypts all frames into ONE batch-wide
+            // plaintext scratch (one allocation instead of one plaintext array per row; phase 1 cut 2 had
+            // already removed the second decrypt/temporary array). The caller patches each slice in that
+            // scratch and seals it into a fresh OWNED ciphertext array per row — the storage buffered-overwrite
+            // path retains the sealed array reference, never the scratch. The scratch is cleared by the caller
+            // after the write (or on any early return).
+            var plaintextRange = new byte[checked(count * layout.FixedSize)];
 
-            bool DecryptRecordIntoRowBuffer(int i)
+            bool DecryptRecordIntoPlaintextSlice(int i)
             {
                 int prefix = BinaryPrimitives.ReadInt32LittleEndian(physical.AsSpan((int)(i * physicalStride), 4));
                 if (prefix != layout.FixedSize + AesGcmEncryption.OverheadSize)
@@ -5718,8 +5737,8 @@ public partial class Table
                     return false; // tombstoned slot or layout mismatch -> generic per-row path
                 }
 
-                var buffer = new byte[layout.FixedSize];
-                if (!this.storage.TryDecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix, buffer))
+                int destOffset = i * layout.FixedSize;
+                if (!this.storage.TryDecryptRecordPayload(physical, (int)(i * physicalStride) + 4, prefix, plaintextRange, destOffset))
                 {
                     // Storage without the destination overload (a mock) or a frame the destination path
                     // rejected: keep the array overload as the fallback so the batch behaves as before.
@@ -5730,16 +5749,16 @@ public partial class Table
                         return false;
                     }
 
-                    plain.CopyTo(buffer, 0);
+                    plain.CopyTo(plaintextRange, destOffset);
                 }
 
-                var pkSlot = buffer.AsSpan(layout.Offsets[pkIdx], layout.SlotSizes[pkIdx]);
+                var buffer = plaintextRange.AsSpan(destOffset, layout.FixedSize);
+                var pkSlot = buffer.Slice(layout.Offsets[pkIdx], layout.SlotSizes[pkIdx]);
                 if (!PrimaryKeySlotMatches(pkSlot, pkType, keyValues[i], keys[i]))
                 {
                     return false; // record PK differs from the requested key -> generic per-row path
                 }
 
-                rowBuffers[i] = buffer;
                 return true;
             }
 
@@ -5753,7 +5772,7 @@ public partial class Table
                         return;
                     }
 
-                    if (!DecryptRecordIntoRowBuffer(i))
+                    if (!DecryptRecordIntoPlaintextSlice(i))
                     {
                         Volatile.Write(ref failed, 1);
                     }
@@ -5761,6 +5780,7 @@ public partial class Table
 
                 if (Volatile.Read(ref failed) != 0)
                 {
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintextRange);
                     return default;
                 }
 
@@ -5770,14 +5790,15 @@ public partial class Table
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (!DecryptRecordIntoRowBuffer(i))
+                    if (!DecryptRecordIntoPlaintextSlice(i))
                     {
+                        System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintextRange);
                         return default;
                     }
                 }
             }
 
-            return new ContiguousRecordRange { Rows = rowBuffers };
+            return new ContiguousRecordRange { Plaintext = plaintextRange };
         }
 
         byte[] raw;
@@ -5901,9 +5922,10 @@ public partial class Table
     {
         public byte[]? Raw { get; init; }
 
-        public byte[][]? Rows { get; init; }
+        /// <summary>Batch-wide plaintext scratch for the encrypted UPDATE path (T019); owned by the caller.</summary>
+        public byte[]? Plaintext { get; init; }
 
-        public bool Success => Raw is not null || Rows is not null;
+        public bool Success => Raw is not null || Plaintext is not null;
     }
 
     /// <summary>

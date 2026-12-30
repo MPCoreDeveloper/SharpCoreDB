@@ -28,6 +28,17 @@ public interface ICryptoService
     byte[] Encrypt(byte[] key, byte[] data);
 
     /// <summary>
+    /// Encrypts data using AES-256-GCM from a span without materialising the plaintext as an array
+    /// (spec 019 T019): the batch wide plaintext scratch of the encrypted contiguous UPDATE is sealed
+    /// straight into a new ciphertext frame. The format is the same <c>[nonce(12)][cipher][tag(16)]</c>
+    /// frame; the default copies the span and delegates so alternate implementations stay correct.
+    /// </summary>
+    /// <param name="key">The encryption key.</param>
+    /// <param name="data">The plaintext data to encrypt.</param>
+    /// <returns>The encrypted data as a byte array.</returns>
+    byte[] Encrypt(byte[] key, ReadOnlySpan<byte> data) => Encrypt(key, data.ToArray());
+
+    /// <summary>
     /// Decrypts data using AES-256-GCM.
     /// </summary>
     /// <param name="key">The decryption key.</param>

@@ -230,6 +230,14 @@ public partial class Storage
         encryptWrites ? crypto.Encrypt(key, data) : data;
 
     /// <summary>
+    /// Span sibling of <see cref="EncryptRecord(byte[], bool)"/>: seals a slice of the batch-wide plaintext
+    /// scratch into a fresh owned ciphertext frame (spec 019 T019). Even when the file is not encrypted the
+    /// returned array is a fresh copy, because the buffered-overwrite path retains the reference.
+    /// </summary>
+    private byte[] EncryptRecord(ReadOnlySpan<byte> data, bool encryptWrites) =>
+        encryptWrites ? crypto.Encrypt(key, data) : data.ToArray();
+
+    /// <summary>
     /// Decrypts a single per-record payload. Passthrough when the configuration does not
     /// enable encryption.
     /// </summary>
@@ -970,6 +978,10 @@ public partial class Storage
         ArgumentNullException.ThrowIfNull(payload);
         return EncryptRecord(payload, ShouldEncryptWrites(path));
     }
+
+    /// <inheritdoc />
+    public byte[] SealInPlaceOverwritePayload(string path, ReadOnlySpan<byte> payload) =>
+        EncryptRecord(payload, ShouldEncryptWrites(path));
 
     /// <summary>
     /// Buffers a batch of sealed same-length in-place overwrites under ONE lock acquisition (CRUD parity plan

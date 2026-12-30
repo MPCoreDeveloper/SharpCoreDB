@@ -77,6 +77,16 @@ public interface IStorageEngine : IDisposable
     byte[] SealInPlaceUpdatePayload(string tableName, byte[] payload) => payload;
 
     /// <summary>
+    /// Span sibling of <see cref="SealInPlaceUpdatePayload(string, byte[])"/> (spec 019 T019): seals a
+    /// plaintext slice of the batch-wide scratch directly into a fresh owned ciphertext array. Always returns
+    /// a fresh array; the default copies the span and delegates to the array overload.
+    /// </summary>
+    /// <param name="tableName">The table whose data file decides the encryption posture.</param>
+    /// <param name="payload">The plaintext record payload.</param>
+    byte[] SealInPlaceUpdatePayload(string tableName, ReadOnlySpan<byte> payload) =>
+        SealInPlaceUpdatePayload(tableName, payload.ToArray());
+
+    /// <summary>
     /// Batch sibling of <see cref="TryUpdateInPlaceSameLength"/>: buffers (or writes, outside a transaction) a
     /// set of same-length in-place updates whose payloads were sealed with
     /// <see cref="SealInPlaceUpdatePayload"/> under ONE storage lock for the whole batch instead of one per

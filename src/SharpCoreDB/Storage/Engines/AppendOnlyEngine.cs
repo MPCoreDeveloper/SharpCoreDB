@@ -167,6 +167,16 @@ public class AppendOnlyEngine : IStorageEngine
 
     /// <inheritdoc />
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public byte[] SealInPlaceUpdatePayload(string tableName, ReadOnlySpan<byte> payload)
+    {
+        // Span sibling (spec 019 T019): no plaintext array per row — the storage seals the slice straight
+        // into its own ciphertext frame (or a fresh owned copy when the file is not encrypted).
+        var filePath = GetTableFilePath(tableName);
+        return storage.SealInPlaceOverwritePayload(filePath, payload);
+    }
+
+    /// <inheritdoc />
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public bool TryUpdateInPlaceSameLengthBatch(string tableName, long[] storageReferences, byte[][] sealedRecords)
     {
         ArgumentNullException.ThrowIfNull(storageReferences);

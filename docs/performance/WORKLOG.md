@@ -8417,3 +8417,25 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   evaluation** with strict PK-slot proof and decrypt fallback (DELETE at-rest tax larger); no work on the
   second flush; no engine change in T018. NEXT: T019 (#1132) reduce encrypted contiguous UPDATE per-row
   buffer allocation; T020 (#1133) evaluated next; T021 (#1134) UPDATE/DELETE paired A/B verdict.
+
+### 2026-12-30 — Spec 019 epic #1116: T019 encrypted UPDATE batch scratch + span sealing; T020 proof audit
+
+- T019 (#1132): `TryReadContiguousFixedWidthRecords` now decrypts the encrypted contiguous fixed-width
+  UPDATE batch into ONE batch-wide plaintext scratch instead of one `byte[layout.FixedSize]` per row;
+  `PrepareRow` patches the slice and seals it via new additive span overloads
+  (`ICryptoService.Encrypt(key, ReadOnlySpan<byte>)`, `IStorage.SealInPlaceOverwritePayload(path, span)`,
+  `IStorageEngine.SealInPlaceUpdatePayload(table, span)`) into a fresh owned ciphertext array per row. The
+  scratch is zeroed in `finally` on every path; storage still retains only distinct sealed arrays
+  (`FixedWidthBulkUpdateBufferIsolationTests` green); batch-unsupported fallback copies the slice on the rare
+  per-row path. R9 canary: encrypted contiguous UPDATE **593.8 → 425.2 B/op** (-28.4%), ceiling tightened
+  610 → 440 B/op; added 128-row parallel-path reopen canary. Fixed-width/reopen/format/single-file suite
+  59/59 green. Provisional NOISY paired `--pk-ab` archive `pk_ab_plain_tuned_20261230_114010.json` (16 reps):
+  UPDATE B/A 1.11x (0.38–2.48, p 0.80), DELETE 0.58x (0.11–4.26, p 0.21), INSERT 0.83x, READ 1.30x — noisy;
+  no claim that the at-rest tax is eliminated; allocation drop is the T019 evidence. Docs:
+  `SPEC019_T019_ENCRYPTED_UPDATE_ALLOC.md`.
+- T020 (#1133): audited the existing CRUD-parity-phase-3 non-decrypt deferred-delete proof
+  (`TryResolveDeferredDeleteTargets`: PK B-tree lookup + physical stride + 4-byte length-prefix witness +
+  decrypt-and-verify fallback) and its R10 canaries `FixedWidthBulkDeleteEncryptedProofTests`; no new code
+  required, current verification retained. Combined proof/delete suite 35/35 green. Docs:
+  `SPEC019_T020_DELETE_PROOF_AUDIT.md`.
+- NEXT: T021 (#1134) UPDATE/DELETE paired A/B verification and published verdict.
