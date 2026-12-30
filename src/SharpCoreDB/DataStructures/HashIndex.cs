@@ -613,6 +613,17 @@ public class HashIndex : IDisposable
         _lock.EnterWriteLock();
         try
         {
+            // Spec 019 T014 (#1127): when this index is still empty (first batch after creation, reopen or
+            // Clear), size the dictionary once for the incoming batch instead of walking the default
+            // growth ladder (0 -> 3 -> 7 -> 17 ... -> ~10 resizes for a 10k batch). This is deliberately
+            // a one-time hint only: the later batches rely on Dictionary's own amortised doubling, which
+            // the session-80 A/B found better than re-hinting Count+keys.Length on every call (that made
+            // each batch rebuild the entry/bucket pair, O(total keys) of copying per batch -> quadratic).
+            if (_index.Count == 0 && _duplicates is null && keys.Length > 0)
+            {
+                _index.EnsureCapacity(keys.Length);
+            }
+
             AddBatchKeysLockedCore(keys, positions);
         }
         finally

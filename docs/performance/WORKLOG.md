@@ -8328,3 +8328,22 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   (T014/T015 expected to add the rest); READ median 1.03x (0.77–1.33), UPDATE 1.30x, DELETE 1.98x.
 - Decision: keep the removal (no invariant weakened; measurable allocation/hash-index-stage cut). NEXT: T014
   (#1127) hash-index batch growth/key-slice reuse; T015 (#1128) precompute batch INSERT validation plan.
+
+### 2026-12-30 — Spec 019 epic #1116: T014 hash-index batch key-slice reuse and first-batch capacity
+
+- `Table.CRUD.cs` `UpdateHashIndexes` now allocates one key-slice array per batch and reuses it across every
+  loaded hash index (previously one array per index per batch); `HashIndex.AddBatchKeys` sizes the dictionary
+  once when the index is still empty (`_index.EnsureCapacity(keys.Length)` on the first batch after creation /
+  reopen / Clear) and relies on Dictionary's amortised growth afterwards — deliberately no repeated
+  Count+batch capacity hint (the session-80 A/B rejected that as quadratic; comment preserved in code).
+- New `HashIndexBatchTests` (4 tests): 12,345-key duplicate batch growth/count/lookup, unique-index duplicate
+  rejection keeping the original mapping, `RemoveBatchKeys`/`Clear` round-trip, and a 2,000-row table batch
+  insert maintaining two secondary hash indexes through the shared key slice. Targeted HashIndex/PK suite:
+  48/48 pass.
+- Profile evidence (ARM64 NOISY, provisional, `--pk-profile-insert` plaintext fixed-width, 100k rows):
+  hash-index **45.8 → 26.5 ms**, **16.1 → 8.1 MB**, engine **453 → 368 B/row** versus the pre-T013 baseline;
+  the T014 incremental on this single-secondary-index arm is neutral within noise (26.6 → 26.5 ms), so the
+  measured gain is attributed to T013 and the T014 change is kept for the deterministic multi-index key-slice
+  reuse and first-batch capacity (low risk, documented). No format/API change.
+- NEXT: T015 (#1128) precompute the batch INSERT validation plan and cut per-row validation overhead; then
+  T016 design note, T017 INSERT paired A/B verification.

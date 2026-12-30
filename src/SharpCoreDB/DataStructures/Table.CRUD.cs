@@ -1197,6 +1197,8 @@ public partial class Table
         // AddBatchKeys, instead of materialising every row as a Dictionary<string, object>. The
         // dictionary-per-row conversion is pure overhead (the caller already has column-ordered rows)
         // and measured ~21% of a 100K-row bulk INSERT when a hash index is loaded.
+        // Spec 019 T014 (#1127): the slice is allocated once per batch and reused for every index
+        // (not once per index per batch); AddBatchKeys consumes it synchronously.
         var keys = new object?[rows.Length];
         foreach (var kvp in this.hashIndexes)
         {
