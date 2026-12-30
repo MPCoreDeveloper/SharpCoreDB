@@ -147,6 +147,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `server/SYSTEM_DATABASES_SECURITY.md`
 - `server/PER_SESSION_TRANSACTION_ISOLATION.md` — why true concurrent per-session transactions need a
   storage-engine change, and the B1/B2 options (tracked from #563)
+- `cqrs/EXTERNAL_API_TRANSACTIONS.md` — external APIs without holding a transaction: the outbox pattern for embedded SharpCoreDB and server mode (sessions, transaction gate, MVCC, dispatcher placement, reconciliation)
 
 ## 5. Storage and Engine Internals
 

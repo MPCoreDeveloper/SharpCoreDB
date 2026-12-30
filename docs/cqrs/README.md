@@ -30,6 +30,7 @@ The `1.9.5` synchronized release keeps the CQRS docs aligned with the shipped pa
 For a fast setup, see:
 
 - `docs/cqrs/QUICKSTART.md`
+- [Calling external APIs without holding a transaction](EXTERNAL_API_TRANSACTIONS.md): outbox pattern for embedded SharpCoreDB and server mode
 
 ## 1. Package Scope
 
