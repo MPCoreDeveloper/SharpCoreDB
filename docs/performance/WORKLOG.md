@@ -8715,3 +8715,38 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   wholesale; batch timing + all MailServer retention/folder-count/purge patches = application-specific hacks with
   hardcoded table names/schemas/AppContext switches and assembly-metadata marker files; debunked as upstream changes.
 - NEXT: continue round 3 PR #1154 verification/gate; no merge/pack/publish.
+
+### 2026-12-30 (afternoon) — Fair-PK benchmark rerun vs morning T021 archive (NOISY box, provisional)
+
+- Commit `c10dcca7` (round 3 + #1155); quiet gate run before the benchmark: **NOISY (exit 1)** — power plan
+  `Gebalanceerd`, Defender buffered exclusion ineffective (median 0.98x control/data), `WSearch`/`SysMain`/`DiagTrack`
+  running, 2 idle MSBuild/VBCSCompiler processes. Command protocol: `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`,
+  `SHARPCOREDB_BENCH_REPS=24`, `SharpCoreDB.Benchmarks.Comparative.exe --pk-default` (same product-default encrypted
+  fair-PK arm as morning `pk_default_20261230_114138.json`); supplementary `--pk` 3-rep archive
+  `pk_comparative_20261230_164322.json`. New archives:
+  `pk_default_20261230_164257.json` and `pk_comparative_20261230_164322.json`.
+- Fair-PK paired medians (24 reps; morning archive recomputed with the same median calculation; range; sign test):
+
+  | Cell | Morning SC ops/s | Morning SQLite | Morning ratio (range, >1) | Now SC ops/s | Now SQLite | Now ratio (range, >1) |
+  |---|---:|---:|---|---:|---:|---|
+  | INSERT | 532,015 | 464,627 | 1.165x (1.020-1.419, 24/24, p=1.19e-7) | 871,353 | 721,414 | 1.186x (1.029-1.541, 24/24, p=1.19e-7) |
+  | READ | 418,175 | 383,936 | 1.070x (0.604-1.943, 14/24, p=0.541) | 627,242 | 660,148 | 1.004x (0.689-1.435, 12/24, p=1.0) |
+  | UPDATE | 1,284,290 | 908,760 | 1.376x (0.459-2.447, 18/24, p=0.0227) | 1,203,586 | 1,513,752 | 0.814x (0.290-1.577, 5/24, p=0.0066) |
+  | DELETE | 2,269,168 | 1,180,289 | 1.952x (0.318-3.368, 23/24, p=2.98e-6) | 2,217,147 | 1,952,248 | 1.154x (0.332-2.018, 18/24, p=0.0227) |
+
+  Absolute medians are not comparable across NOISY runs (both SharpCoreDB and SQLite absolute numbers drifted
+  upward substantially this afternoon; e.g. SQLite INSERT 464k -> 721k, UPDATE 909k -> 1,514k, DELETE 1.18M ->
+  1.95M), so only the same-run paired ratios are quotable. What reproduced: the INSERT paired lead (~1.17x ->
+  1.19x, 24/24 both) and READ as parity/undecided (1.07x -> 1.00x, sign test straddles). What did not reproduce:
+  morning UPDATE lead (1.38x -> 0.81x, now 5/24 positive) and DELETE lead narrowed (1.95x -> 1.15x, 18/24); the
+  afternoon run has a slow rep 24 (UPDATE 453k / DELETE 572k) but the median is not driven by it. Both runs remain
+  provisional; no QUIET baseline is claimed.
+- Supplementary `--pk` 3-rep tuned arms (now vs morning): legacy plaintext INSERT 1,177k/667k, UPDATE 1,143k/569k
+  (ratio vs SQLite 1.20x/0.61x), READ 316k/310k (0.83x/0.85x), DELETE 897k/899k (0.76x/0.72x); fixed-width plaintext
+  INSERT 649k/674k (1.42x/1.48x), READ 287k/308k (0.76x/0.84x), UPDATE 1,154k/1,079k (1.21x/1.16x), DELETE
+  2,284k/5,091k (1.93x/4.09x); fixed-width at-rest INSERT 470k/520k (1.03x/1.14x), READ 366k/412k (0.96x/1.13x),
+  UPDATE 516k/759k (0.54x/0.82x), DELETE 1,187k/1,539k (1.00x/1.24x); same-run SQLite kept ~458k INSERT, ~380k READ,
+  ~953k UPDATE, ~1,185k DELETE. At-rest tax on this run: INSERT 1.38x, READ 0.78x (at-rest faster), UPDATE 2.24x,
+  DELETE 1.92x; wide tails and 3 reps only — provisional.
+- NEXT: keep PR #1154 open for owner review/merge; QUIET-box 24-rep confirmation is still required before any final
+  performance claim; no merge/pack/publish.
