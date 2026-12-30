@@ -511,5 +511,22 @@ WAL/FullSync durability, fixed-width default, on-disk format or public API contr
 pack or publish was performed by the epic. Full task detail: [`docs/performance/WORKLOG.md`](../performance/WORKLOG.md)
 and [`docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md`](../benchmarks/ARM64_X2_ELITE_2026-12-30.md).
 
+## 7.12 Spec 019 round 2 — parameterized DML fast path (v2.3.22, 2026-12-30)
+
+Round 2 ([#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116), tasks T031–T033, issues #1149–#1151)
+attacked the dominant cost left by T022/T025: repeated parameterized SQL DML. The detailed evidence is in
+[`SPEC019_ROUND2_PARAMETERIZED_DML.md`](../performance/SPEC019_ROUND2_PARAMETERIZED_DML.md).
+
+| Change | What it does | Deterministic / profile evidence (provisional NOISY box) |
+|---|---|---|
+| T031 AST cache + PK UPDATE | Bounded cache (128 exact templates) of parsed `InsertNode`/`UpdateNode`/`DeleteNode` trees; simple `pk = @param` UPDATE converts the parameter and uses `Table.UpdateMultipleStructured` (PK B-tree locate + in-place patch) instead of re-parsing a ~302 KB AST and scanning every row | Probe: parameterized UPDATE **470 → 37,274 ops/s** and **1,180,609 → 8,794 B/op** (literal 28,899 ops/s / 8,205 B/op in the same probe); complex/non-PK/alias/computed shapes keep the AST/binder fallback |
+| T032 PK DELETE | Simple `DELETE FROM t WHERE pk = @param` converts the key and uses `Table.DeleteBatchStructured`, with `SqlForeignKeyEnforcement.BeforeDelete` preserving CASCADE/RESTRICT; every other DELETE shape keeps the binder/text path | Probe: parameterized DELETE **3,446 → 43,555 ops/s** and **166,692 → 3,730 B/op**; cascade/restrict/text-PK/NULL tests green |
+| T033 verification | New `ParameterizedDmlFastPathTests` (6, including ≤50,000 B/op allocation canary), full core + provider suites, mixed/provider benchmark archives, docs | Full core **10,957 / 0 failed / 1 documented skip**; EF Core **337/337**; linq2db **99/99**. Mixed 70R/20U/10D archive `mixed_workload_20261230_160224.json` (16 reps): SharpCoreDB median **12,805 ops/s**, SQLite same-run 393,988, ratio **0.0325x** (T026's 3-rep archive: 1,307 ops/s / 0.0039x — cross-run move provisional; same-run ratio is the quotable figure). Provider archive `provider_paths_20261230_160836.json`: ADO batch UPDATE 4,085 vs 2,500, DELETE 23,459 vs 6,565. |
+
+**Caveats kept explicit:** the mixed workload is still ~0.03x of SQLite's prepared plaintext commands
+(per-statement SQL/lock/transaction overhead); literal DML still pays the text path; the remaining levers
+(literal DML plan reuse, broader provider prepared-statement fast paths) are next-round work. No on-disk format,
+encryption, durability, fixed-width default, SQL surface or public API change was made.
+
 
 

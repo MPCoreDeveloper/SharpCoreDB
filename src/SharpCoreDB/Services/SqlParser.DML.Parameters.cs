@@ -5,6 +5,7 @@
 
 namespace SharpCoreDB.Services;
 
+using System.Collections.Concurrent;
 using System.Globalization;
 using SharpCoreDB.DataStructures;
 using SharpCoreDB.Interfaces;
@@ -19,8 +20,49 @@ using SharpCoreDB.Interfaces;
 /// </summary>
 public partial class SqlParser
 {
+    private const int DmlAstCacheCapacity = 128;
+
     /// <summary>
-    /// Executes a parameterised <c>INSERT</c> / <c>UPDATE</c> from its parsed tree and the parameter dictionary.
+    /// Parsed parameterised DML trees keyed by the exact statement template (spec 019 round 2, T031).
+    /// <see cref="EnhancedSqlParser"/> materialises a large regex-driven AST per call (~300 KB for a
+    /// three-column UPDATE); repeated calls of the same template reuse the immutable tree and only
+    /// resolve the parameter values from the caller's dictionary.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, SqlNode> _dmlAstCache = new(StringComparer.Ordinal);
+
+    private SqlNode? ParseDmlAstWithCache(string sql)
+    {
+        if (_dmlAstCache.TryGetValue(sql, out var cached))
+        {
+            return cached;
+        }
+
+        SqlNode ast;
+        try
+        {
+            ast = ParseStrictWithEnhancedParser(sql);
+        }
+        catch (SqlSyntaxException)
+        {
+            return null;
+        }
+
+        if (ast is InsertNode or UpdateNode or DeleteNode)
+        {
+            if (_dmlAstCache.Count >= DmlAstCacheCapacity)
+            {
+                _dmlAstCache.Clear();
+            }
+
+            _dmlAstCache.TryAdd(sql, ast);
+        }
+
+        return ast;
+    }
+
+    /// <summary>
+    /// Executes a parameterised <c>INSERT</c> / <c>UPDATE</c> / <c>DELETE</c> from its parsed tree and the parameter
+    /// dictionary.
     /// </summary>
     /// <param name="sql">The statement with its <c>@name</c> / <c>:name</c> placeholders.</param>
     /// <param name="parameters">The parameter dictionary the caller passed.</param>
@@ -35,12 +77,8 @@ public partial class SqlParser
             return false;
         }
 
-        SqlNode ast;
-        try
-        {
-            ast = ParseStrictWithEnhancedParser(sql);
-        }
-        catch (SqlSyntaxException)
+        var ast = ParseDmlAstWithCache(sql);
+        if (ast is null)
         {
             return false;
         }
@@ -49,6 +87,7 @@ public partial class SqlParser
         {
             InsertNode insert => ExecuteInsertWithParameters(sql, insert, parameters, wal),
             UpdateNode update => ExecuteUpdateWithParameters(sql, update, parameters, wal),
+            DeleteNode delete => ExecuteDeleteWithParameters(sql, delete, parameters, wal),
             _ => false,
         };
     }
@@ -235,6 +274,31 @@ public partial class SqlParser
 
         LastChanges = 0;
 
+        // Spec 019 round 2 (#1149): a simple `pk = @param` equality routes through the typed structured
+        // update core (PK B-tree search + in-place patch) instead of scanning and materialising every row
+        // through AstExecutor. Shapes outside this exact gate keep the AST predicate path below.
+        if (node.Where?.Condition is BinaryExpressionNode { Operator: "=" } &&
+            table is Table concrete &&
+            concrete.PrimaryKeyIndex >= 0 &&
+            concrete.PrimaryKeyIndex < concrete.Columns.Count &&
+            IsBinaryPrimaryKey(concrete) &&
+            TryReadSimpleEquality(node.Where, out var keyColumn, out var keyExpression) &&
+            string.Equals(keyColumn, concrete.Columns[concrete.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase) &&
+            TryResolveDmlValue(keyExpression, parameters, out var rawKey) &&
+            rawKey is not null and not DBNull)
+        {
+            var keyValue = ConvertParameterValue(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex]);
+            if (keyValue is not null and not DBNull)
+            {
+                var affectedByKey = concrete.UpdateMultipleStructured(
+                    [(concrete.Columns[concrete.PrimaryKeyIndex], keyValue, updates)]);
+                LastChanges = affectedByKey;
+                _totalChanges += affectedByKey;
+                wal?.Log(sql);
+                return true;
+            }
+        }
+
         int affected;
         if (node.Where?.Condition is null)
         {
@@ -253,6 +317,98 @@ public partial class SqlParser
         _totalChanges += affected;
         wal?.Log(sql);
         return true;
+    }
+
+    /// <summary>
+    /// Executes a parameterised <c>DELETE FROM table WHERE pk = @param</c> from its parsed tree (spec 019
+    /// round 2, #1150). Only the exact simple primary-key equality shape is taken; every other DELETE
+    /// (RETURNING, aliases, compound predicates, subqueries, non-binary PK collations) returns false and
+    /// keeps the established binder/text path unchanged.
+    /// </summary>
+    /// <param name="sql">The statement (for the WAL entry).</param>
+    /// <param name="node">The parsed DELETE.</param>
+    /// <param name="parameters">The parameter dictionary.</param>
+    /// <param name="wal">The write-ahead log, when the caller keeps one.</param>
+    /// <returns><see langword="true"/> when the delete ran; <see langword="false"/> keeps the binder.</returns>
+    private bool ExecuteDeleteWithParameters(
+        string sql, DeleteNode node, Dictionary<string, object?> parameters, IWAL? wal)
+    {
+        if (this.isReadOnly)
+            throw new ReadOnlyDatabaseException("Cannot delete in readonly mode");
+
+        if (node.ReturningColumns.Count > 0)
+            return false;
+
+        if (!this.tables.TryGetValue(node.TableName, out var table))
+            return false;
+
+        if (table is not Table concrete ||
+            concrete.PrimaryKeyIndex < 0 ||
+            concrete.PrimaryKeyIndex >= concrete.Columns.Count ||
+            !IsBinaryPrimaryKey(concrete) ||
+            node.Where?.Condition is not BinaryExpressionNode { Operator: "=" } ||
+            !TryReadSimpleEquality(node.Where, out var keyColumn, out var keyExpression) ||
+            !string.Equals(keyColumn, concrete.Columns[concrete.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase) ||
+            !TryResolveDmlValue(keyExpression, parameters, out var rawKey) ||
+            rawKey is null or DBNull)
+        {
+            return false;
+        }
+
+        var keyValue = ConvertParameterValue(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex]);
+        if (keyValue is null or DBNull)
+            return false;
+
+        // The text DELETE path enforces foreign-key actions before the delete; keep that contract on this fast path.
+        string whereText = Table.BuildStructuredWhereText(concrete.Columns[concrete.PrimaryKeyIndex], keyValue);
+        SqlForeignKeyEnforcement.BeforeDelete(tables, node.TableName, table, whereText);
+
+        LastChanges = 0;
+        int affected = concrete.DeleteBatchStructured([(concrete.Columns[concrete.PrimaryKeyIndex], keyValue)]);
+        LastChanges = affected;
+        _totalChanges += affected;
+        wal?.Log(sql);
+        return true;
+    }
+
+    private static bool IsBinaryPrimaryKey(Table table)
+    {
+        int pk = table.PrimaryKeyIndex;
+        return pk < 0 || pk >= table.ColumnCollations.Count || table.ColumnCollations[pk] == CollationType.Binary;
+    }
+
+    /// <summary>
+    /// Recognises a single <c>column = parameter|literal</c> equality (either operand order) from an AST
+    /// WHERE node. Returns false for aliases, expressions, compound predicates and every other shape.
+    /// </summary>
+    private static bool TryReadSimpleEquality(
+        WhereNode? where, out string columnName, out ExpressionNode valueExpression)
+    {
+        columnName = string.Empty;
+        valueExpression = null!;
+
+        if (where?.Condition is not BinaryExpressionNode { Operator: "=" } equality)
+        {
+            return false;
+        }
+
+        if (equality.Left is ColumnReferenceNode { TableAlias: null } leftColumn &&
+            equality.Right is ParameterNode or LiteralNode)
+        {
+            columnName = leftColumn.ColumnName;
+            valueExpression = equality.Right!;
+            return true;
+        }
+
+        if (equality.Right is ColumnReferenceNode { TableAlias: null } rightColumn &&
+            equality.Left is ParameterNode or LiteralNode)
+        {
+            columnName = rightColumn.ColumnName;
+            valueExpression = equality.Left!;
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

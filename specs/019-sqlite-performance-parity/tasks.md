@@ -4,14 +4,17 @@
 **Created**: 2026-12-30
 **GitHub issues**: epic **#1116** — children **#1117–#1143** (the map below and each checklist item carry the issue number; every issue body mirrors its guide block).
 
-**Status**: **implemented and acceptance-tested (2026-12-30/31).** Phases 1–9 are complete: T004–T009,
+**Status**: **implemented and acceptance-tested (2026-12-30/31); round 2 delivered.** Phases 1–9 are complete: T004–T009,
 T012–T015, T017–T026 and T029 delivered the allocation cuts, paired verdicts, benchmark harnesses and
 documentation; T010/T011 closed measured-not-needed with evidence; T016/T027/T028 delivered design notes only
 (owner go/no-go required before any implementation); T030 closed the acceptance gate. Measurement caveat: every
 benchmark archive was collected on the NOISY ARM64 box and is provisional until the QUIET 24-rep confirmation.
 Build: 0 errors (144 warnings); regression/task canaries 105/105 plus allocation 23/23 (sequential) and gate tests
 6/6; full core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged (floor 18%); SonarCloud PR
-#1148 gate OK (ratings A/A/A, 0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Guides for reference are in the "Implementer guides" section below (each block is
+#1148 gate OK (ratings A/A/A, 0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Round 2 (T031–T033, #1149–#1151):
+parameterized DML AST cache + structured PK UPDATE/DELETE fast paths; full core suite 10,957/0/1 skip, EF Core
+337/337, linq2db 99/99; probe UPDATE 470 → 37,274 ops/s (1.18 MB → 8.8 KB/op), DELETE 3,446 → 43,555 ops/s
+(166.7 KB → 3.7 KB/op); mixed archive 12,805 ops/s / 0.0325x SQLite (provisional NOISY). Guides for reference are in the "Implementer guides" section below (each block is
 also mirrored into the matching GitHub issue body).
 
 **Goal**: improve SharpCoreDB CRUD performance versus SQLite honestly on ARM64 (Snapdragon X2 Elite Extreme,
@@ -141,6 +144,19 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
       50% new lines) + build clean/ApiCompat + Sonar gate OK for every completed phase; update epic checklist and
       close issues with evidence links; keep design-only items owner-gated (depends on all completed tasks) —
       guide G030.
+
+## Phase 10: Round 2 — parameterized DML execution parity (2026-12-30)
+
+- [x] T031 **#1149** Cache parsed DML ASTs (bounded, exact SQL template) and route a simple primary-key equality
+      parameterized UPDATE through the typed structured UPDATE core instead of re-parsing and scanning every row
+      — probe 470 → 37,274 ops/s and 1,180,609 → 8,794 B/op; `ParameterizedDmlFastPathTests`.
+- [x] T032 **#1150** Parameterized primary-key DELETE fast path (`DeleteNode`, typed key, `DeleteBatchStructured`
+      with `SqlForeignKeyEnforcement.BeforeDelete`) — probe 3,446 → 43,555 ops/s and 166,692 → 3,730 B/op; cascade/
+      restrict/fallback tests green.
+- [x] T033 **#1151** Verify and document round 2: full core 10,957/0/1 skip; EF Core 337/337; linq2db 99/99;
+      mixed archive `mixed_workload_20261230_160224.json` (12,805 ops/s, ratio 0.0325x, provisional NOISY);
+      provider archive `provider_paths_20261230_160836.json`; `SPEC019_ROUND2_PARAMETERIZED_DML.md`, manual §7.12,
+      CHANGELOG, WORKLOG; Sonar PR gate on the final branch commit.
 
 ## Dependencies
 

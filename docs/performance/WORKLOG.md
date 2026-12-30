@@ -8603,3 +8603,39 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   closed with evidence links; epic #1116 summary posted and closed. Benchmark claims remain provisional (NOISY box).
 - NEXT: owner go/no-go decisions on T016/T027/T028; QUIET-box 24-rep confirmation before any final performance
   claim; review/merge PR #1148 is an owner decision.
+
+### 2026-12-30 — Spec 019 epic #1116 round 2: parameterized DML AST cache + structured PK UPDATE/DELETE (T031–T033)
+
+- Trigger: T022/T025 left repeated parameterized SQL DML as the dominant provider/mixed workload cost. Same-shape
+  probe (500-row PK table, directory layout, NoEncryptMode, one storage transaction): `EnhancedSqlParser.Parse` of
+  the UPDATE template cost ~609 µs and **302,591 B/parse**; parameterized UPDATE ran **470 ops/s / 1,180,609 B/op**
+  (AST predicate scanned/materialised every row) and parameterized DELETE **3,446 ops/s / 166,692 B/op** (binder +
+  full text parse). Literal UPDATE context: 23,188 ops/s / 7,924 B/op.
+- T031 (#1149): `src/SharpCoreDB/Services/SqlParser.DML.Parameters.cs` now has a bounded parsed-DML AST cache
+  (128 exact templates, success-only, clear-on-overflow) and routes a simple unqualified binary-collation
+  `pk = @param|literal` UPDATE through `Table.UpdateMultipleStructured` (PK B-tree locate + in-place patch, same
+  validation/index maintenance/WAL/`LastChanges`); computed/non-PK/compound/alias/RETURNING/NULL shapes keep the
+  existing AST predicate fallback. Probe after: **37,274 ops/s / 8,794 B/op** (~79x ops/s, ~99.3% less allocation).
+- T032 (#1150): added `DeleteNode` handling for the exact simple PK equality; converts the parameter to the PK
+  column type, calls `SqlForeignKeyEnforcement.BeforeDelete` with the equivalent predicate (CASCADE/RESTRICT
+  preserved), then `Table.DeleteBatchStructured`; all other DELETE shapes keep the binder/text path. Probe after:
+  **43,555 ops/s / 3,730 B/op** (~12.6x ops/s, ~97.8% less allocation).
+- Tests: new `tests/SharpCoreDB.Tests/ParameterizedDmlFastPathTests.cs` (6 tests incl. ≤50,000 B/op allocation
+  canary; reopen, cascade, restrict, cached-template reuse across values, computed/compound/non-PK/alias fallbacks,
+  text PK apostrophe + NULL). Full core suite **10,957 total / 0 failed / 1 documented skip**; EF Core **337/337**;
+  linq2db **99/99**; new tests 6/6.
+- Mixed 70R/20U/10D benchmark (16 reps, 500 rows, 2,000 ops/rep, one transaction/rep): archive
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/mixed_workload_20261230_160224.json` — SharpCoreDB
+  median **12,805 ops/s** (9,970–24,742), SQLite same-run median 393,988 (105,112–478,091), paired median ratio
+  **0.0325x** (T026 archive 3 reps/prior code: 1,307 ops/s / 0.0039x; cross-run move provisional, NOISY box).
+  Counters: record-cache hits 12,002 / misses 7,701; plan-cache hits 23,783 / misses 17; statement-lock-waits 0.
+- Provider benchmark (500 rows, 5 reps, encrypted single-file): archive
+  `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths/results/provider_paths_20261230_160836.json` — ADO
+  `ExecuteBatchPrepared` UPDATE median 4,085 (T022 2,500), DELETE 23,459 (T022 6,565), parameterized INSERT 2,400
+  (T022 1,968), provisional on the NOISY box.
+- Docs: `docs/performance/SPEC019_ROUND2_PARAMETERIZED_DML.md`, `docs/manual/performance.md` §7.12,
+  `docs/CHANGELOG.md` [Unreleased], `specs/019-sqlite-performance-parity/tasks.md` T031–T033; issues #1149–#1151
+  under reopened epic #1116. No on-disk format/encryption/durability/fixed-width/API change.
+- Honest remaining gap: mixed workload is still ~0.03x of SQLite prepared plaintext SQL; literal DML still pays the
+  text path. Next levers: literal DML plan reuse and broader provider prepared-statement promotion.
+- Sonar gate checked on the round-2 branch commit under PR #1148 (issue #1151); result recorded in the issue/PR.

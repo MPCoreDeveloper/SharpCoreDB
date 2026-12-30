@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plan-cache hits/misses, index-usage-cache hits/misses and statement-lock waits (inert without a listener);
   reproducible `--mixed` 70R/20U/10D benchmark mode added to the comparative harness. The mixed measurement exposed a
   large honest gap: product-default SharpCoreDB 1,307 ops/s vs plaintext prepared SQLite 335,531 ops/s (0.0039x).
+- **Parameterized SQL DML (round 2):** parsed DML ASTs are cached per exact SQL template (bounded) and simple
+  primary-key equality parameterized UPDATE/DELETE statements route through the typed structured update/delete
+  cores instead of re-parsing (~302 KB AST per statement) and scanning every row; DELETE keeps foreign-key
+  CASCADE/RESTRICT enforcement and every non-simple shape keeps the existing fallback. Same-shape probe:
+  parameterized UPDATE 470 → 37,274 ops/s and 1,180,609 → 8,794 B/op; parameterized DELETE 3,446 → 43,555 ops/s
+  and 166,692 → 3,730 B/op. Mixed 70R/20U/10D 16-rep archive: 12,805 ops/s vs same-run SQLite 393,988 (0.0325x;
+  still provisional on the NOISY box and far behind prepared plaintext SQLite).
 - **Providers:** documentation now promotes linq2db `BulkCopy`/`InsertBatchAsync` (1.87x per-row inserts measured)
   and explains EF Core `SaveChanges`/ADO transaction trade-offs; EF Core's literal SQL formatting was kept after
   parameterisation measured slower (1.50x slower UPDATE, 1.26x slower DELETE).
