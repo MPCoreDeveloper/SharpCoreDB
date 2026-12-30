@@ -8750,3 +8750,23 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   DELETE 1.92x; wide tails and 3 reps only — provisional.
 - NEXT: keep PR #1154 open for owner review/merge; QUIET-box 24-rep confirmation is still required before any final
   performance claim; no merge/pack/publish.
+
+### 2026-12-30 (afternoon follow-up) — Fair-PK warm-up + 3 separate runs, median across runs (NOISY box)
+
+- After the quiet gate stayed NOISY, ran one discarded 8-rep warm-up (`--pk-default`, 3 discarded warm-up reps inside
+  the harness, archive `pk_default_20261230_164824.json`), then three separate 16-rep `--pk-default` runs
+  (`pk_default_20261230_164834.json`, `pk_default_20261230_164844.json`, `pk_default_20261230_164855.json`), each
+  with 3 discarded warm-up reps. The median of the three run-medians (same protocol/method as the morning archive):
+
+  | Cell | Morning ratio (24 reps) | Median of 3 runs (16 reps each): SC / SQLite / ratio | Per-run ratios |
+  |---|---|---|---|
+  | INSERT | 1.165x (24/24) | 877,238 / 722,673 / **1.252x** | 1.229, 1.252, 1.155 |
+  | READ | 1.070x (14/24) | 668,583 / 645,815 / **1.050x** | 1.050, 1.046, 0.977 |
+  | UPDATE | 1.376x (18/24) | 1,179,398 / 1,528,818 / **0.747x** | 0.644, 0.747, 0.715 |
+  | DELETE | 1.952x (23/24) | 2,188,040 / 1,986,570 / **1.106x** | 1.106, 1.077, 1.090 |
+
+  The three separate runs agree tightly on each cell's paired ratio (no single slow rep deciding the result).
+  Against morning: INSERT clearly better (ratio 1.17x -> 1.25x, absolute +65%); READ parity/slightly positive
+  (1.07x -> 1.05x, absolute +60%); UPDATE worse (1.38x -> 0.75x, absolute -8% while SQLite +68%); DELETE lead
+  narrowed (1.95x -> 1.11x, absolute -4% while SQLite +68%). Same NOISY cross-run drift caveat: no QUIET baseline
+  or code-regression attribution claimed. NEXT: owner review/merge; QUIET-box confirmation still required.
