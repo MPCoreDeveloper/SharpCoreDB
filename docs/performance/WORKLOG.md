@@ -8366,3 +8366,16 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   table (computed-column tables fall back). No semantics/format/API change.
 - NEXT: T016 (#1129) design-only batch engine insert with span/slice rows (owner-gated); then T017 (#1130)
   INSERT paired A/B verification with T013+T014+T015.
+
+### 2026-12-30 — Spec 019 epic #1116: T016 batch engine insert design note (owner-gated, no code)
+
+- Published `docs/performance/SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md`: traced the per-row encode allocation
+  (`SerializeRowExact`/`SerializeRowFixedWidthHoisted` → `List<byte[]>` → `IStorageEngine.InsertBatch` →
+  `Storage.AppendBytesMultiple`), and documented the critical ownership finding: `EncryptRecord` returns the input
+  array unchanged when encryption is off (`Storage.Append.cs:229`), and the buffered transaction branch retains
+  that array in `bufferedAppends` — so a pooled scratch buffer must be copied/owned by storage or written
+  synchronously before return. Proposal covers an internal packed-buffer + row-lengths API, immediate vs buffered
+  paths, PageBased/OverflowArena copy policy, security buffer clearing, bounded batch memory, compatibility (no
+  format/API change), expected ~137 B/row plaintext encode allocation gain (encrypted path reported separately),
+  canaries, risks and open owner questions. **Owner go/no-go required before any implementation; no src/tests
+  changes.** NEXT: T017 (#1130) INSERT paired A/B verification.
