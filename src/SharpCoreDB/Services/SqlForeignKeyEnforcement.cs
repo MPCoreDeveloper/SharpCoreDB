@@ -337,7 +337,7 @@ internal static class SqlForeignKeyEnforcement
             : value;
     }
 
-    private static bool HasForeignKeyWork(Dictionary<string, ITable> tables, string tableName, ITable table)
+    internal static bool HasForeignKeyWork(Dictionary<string, ITable> tables, string tableName, ITable table)
     {
         if (table.ForeignKeys.Count > 0)
         {

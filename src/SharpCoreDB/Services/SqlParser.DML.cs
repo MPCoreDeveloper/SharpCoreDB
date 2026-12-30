@@ -5303,6 +5303,27 @@ public partial class SqlParser
             }
         }
 
+        // Issue #1162: UPDATE triggers fire BEFORE and AFTER the statement with the OLD and NEW row images. The
+        // trigger-aware path materializes the matching rows first; tables without UPDATE triggers keep the zero-cost
+        // single-pass path below.
+        List<(Dictionary<string, object> OldRow, Dictionary<string, object> NewRow)>? triggerRows = null;
+        if (ShouldFireTriggers(tableName, TriggerEvent.Update))
+        {
+            var oldRows = table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
+            if (updateTarget.RowLimit is { } triggerLimit && oldRows.Count > triggerLimit)
+            {
+                oldRows = oldRows.GetRange(0, Math.Max(0, triggerLimit));
+            }
+
+            triggerRows = new List<(Dictionary<string, object>, Dictionary<string, object>)>(oldRows.Count);
+            foreach (var oldRow in oldRows)
+            {
+                var newRow = BuildTriggerUpdatedRow(oldRow, updates, computed);
+                triggerRows.Add((oldRow, newRow));
+                FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Update, newRow: newRow, oldRow: oldRow);
+            }
+        }
+
         // Issue #8: single-pass — UpdateAffectedCount applies the update AND returns the affected
         // count, so change-tracking no longer needs a separate full Select pass (the old code
         // materialized every matching row just to count them).
@@ -5315,6 +5336,15 @@ public partial class SqlParser
                 : throw new NotSupportedException(
                     "UPDATE TOP (n) with a value computed from the row (SET col = expression) is not supported: " +
                     "only constant SET values can be limited by TOP."));
+
+        if (triggerRows is not null)
+        {
+            foreach (var (oldRow, newRow) in triggerRows)
+            {
+                FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Update, newRow: newRow, oldRow: oldRow);
+            }
+        }
+
         LastChanges = affectedCount;
         _totalChanges += affectedCount;
 
@@ -5432,9 +5462,16 @@ public partial class SqlParser
         // CASCADE deletes the child rows, SET NULL clears their reference.
         SqlForeignKeyEnforcement.BeforeDelete(tables, tableName, table, whereClause);
 
+        // Issue #1162: DELETE triggers fire BEFORE and AFTER the rows are removed with the OLD row image. The
+        // subquery path fires its own triggers around the AST delete; tables without DELETE triggers keep the
+        // zero-cost path.
+        var triggerOldRows = CaptureDeleteTriggerRows(table, tableName, whereClause, deleteTarget.RowLimit);
+
         var affectedRows = ContainsSubquery(whereClause)
             ? DeleteThroughAst(deleteTarget.NormalizedSql, tableName, table, withExecutor, deleteTarget.RowLimit)
             : table.DeleteAffectedRows(whereClause, deleteTarget.RowLimit);
+
+        FireAfterDeleteTriggers(tableName, triggerOldRows);
         var affectedCount = affectedRows.Count;
 
         if (returningColumns is not null)
@@ -5446,6 +5483,46 @@ public partial class SqlParser
         _totalChanges += affectedCount;
 
         wal?.Log(sqlWithoutReturning);
+    }
+
+    /// <summary>
+    /// Captures the rows a DELETE is about to remove and fires their BEFORE DELETE triggers when the table has a
+    /// DELETE trigger and the statement uses the text path (the subquery path fires its own; issue #1162).
+    /// </summary>
+    private List<Dictionary<string, object>>? CaptureDeleteTriggerRows(
+        ITable table, string tableName, string whereClause, int? rowLimit)
+    {
+        if (ContainsSubquery(whereClause) || !ShouldFireTriggers(tableName, TriggerEvent.Delete))
+        {
+            return null;
+        }
+
+        var rows = table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
+        if (rowLimit is { } limit && rows.Count > limit)
+        {
+            rows = rows.GetRange(0, Math.Max(0, limit));
+        }
+
+        foreach (var oldRow in rows)
+        {
+            FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Delete, oldRow: oldRow);
+        }
+
+        return rows;
+    }
+
+    /// <summary>Fires the AFTER DELETE triggers for the rows captured before the delete (issue #1162).</summary>
+    private void FireAfterDeleteTriggers(string tableName, List<Dictionary<string, object>>? oldRows)
+    {
+        if (oldRows is null)
+        {
+            return;
+        }
+
+        foreach (var oldRow in oldRows)
+        {
+            FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Delete, oldRow: oldRow);
+        }
     }
 
     /// <summary>
@@ -6049,11 +6126,54 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     private const string IsUnknownKeyword = "IS UNKNOWN";
     private const string IsNotUnknownKeyword = "IS NOT UNKNOWN";
 
+    /// <summary>
+    /// The declared column collations of the queried table, when the caller names it; otherwise the executor resolves
+    /// an unambiguous column name across <c>_tables</c>. Passed to the shared condition compiler (issue #1163).
+    /// </summary>
+    internal Func<string, CollationType>? ColumnCollation { get; init; }
+
+    private readonly Func<string, CollationType> _defaultColumnCollation;
+
+    private static Func<string, CollationType> BuildDefaultColumnCollation(Dictionary<string, ITable> tables)
+    {
+        var map = new Dictionary<string, CollationType>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Tests and extensions may hand in mocked or custom ITable implementations without schema state (strict
+        // Moq mocks throw on an unexpected Columns call); only the engine's concrete tables carry column collations.
+        foreach (var table in tables.Values.Where(static table => table is Table or SingleFileTable or SharpCoreDB.Storage.Mvcc.MvccTable))
+        {
+            CollectTableCollations(table, map, ambiguous);
+        }
+
+        return name => !ambiguous.Contains(name) && map.TryGetValue(name, out var collation)
+            ? collation
+            : CollationType.Binary;
+    }
+
+    private static void CollectTableCollations(
+        ITable table, Dictionary<string, CollationType> map, HashSet<string> ambiguous)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            var name = table.Columns[i];
+            var collation = i < table.ColumnCollations.Count ? table.ColumnCollations[i] : CollationType.Binary;
+            if (!map.TryGetValue(name, out var existing))
+            {
+                map[name] = collation;
+            }
+            else if (existing != collation)
+            {
+                ambiguous.Add(name);
+            }
+        }
+    }
+
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)
     {
         _tables = tables ?? throw new ArgumentNullException(nameof(tables));
         _noEncrypt = noEncrypt;
         _parameters = parameters ?? new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        _defaultColumnCollation = BuildDefaultColumnCollation(_tables);
 
         // Parameter keys may be written '@name', ':name' or 'name' — ParameterBinder.Bind strips the marker before it
         // resolves a placeholder, so the AST route does the same (issue #674). Without this a node named `p` never found
@@ -10107,7 +10227,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
 
         try
         {
-            return SqlScalarExpression.TryEvaluateAnyCondition(row, sql, out result);
+            return SqlScalarExpression.TryEvaluateAnyCondition(row, sql, out result, ColumnCollation ?? _defaultColumnCollation);
         }
         catch (InvalidOperationException)
         {

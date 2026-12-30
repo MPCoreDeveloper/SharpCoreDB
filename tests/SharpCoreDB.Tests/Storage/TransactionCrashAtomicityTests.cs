@@ -385,6 +385,7 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
 
         long lengthBefore = new FileInfo(SingleFilePath).Length;
 
+        byte[] logBytes;
         using (var connection = Open(SingleFilePath))
         {
             var random = new Random(931);
@@ -396,9 +397,14 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
                 Exec(connection, $"INSERT INTO big (id, payload) VALUES ({i}, '{payload}')");
             }
 
-            // No COMMIT, no ROLLBACK: the process dies with the transaction open.
+            // Issue #995: force the write into the page log (the provider no longer flushes inside a transaction).
+            connection.DbInstance!.Flush();
+            logBytes = ReadShared(SingleFilePath + ".txn.bak");
         }
 
+        // Issue #1160: closing the connection rolls back and discards the image; put the captured image back to model
+        // a process that was killed while the transaction was still open.
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", logBytes);
         Assert.True(File.Exists(SingleFilePath + ".txn.bak"), "the abandoned transaction left no log");
 
         using var reopened = Open(SingleFilePath);
@@ -406,6 +412,14 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
         Assert.Equal(0L, Scalar(reopened, "SELECT COUNT(*) FROM big"));
         Assert.False(File.Exists(SingleFilePath + ".txn.bak"));
         Assert.Equal(lengthBefore, new FileInfo(SingleFilePath).Length);
+    }
+
+    private static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     [Fact]
@@ -439,14 +453,18 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
             Seed(connection);
         }
 
+        byte[] log;
         using (var connection = Open(SingleFilePath))
         {
             Exec(connection, "BEGIN");
             Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
             Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 200)");
+            connection.DbInstance!.Flush();
+            log = ReadShared(SingleFilePath + ".txn.bak");
         }
 
-        byte[] log = File.ReadAllBytes(SingleFilePath + ".txn.bak");
+        // Issue #1160: a closed connection discards the image; restore the captured image to model a killed process.
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", log);
 
         using (var connection = Open(SingleFilePath))
         {
@@ -498,11 +516,17 @@ public sealed class TransactionCrashAtomicityTests : IDisposable
             Seed(connection);
         }
 
+        byte[] log;
         using (var connection = Open(SingleFilePath))
         {
             Exec(connection, "BEGIN");
             Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
+            connection.DbInstance!.Flush();
+            log = ReadShared(SingleFilePath + ".txn.bak");
         }
+
+        // Issue #1160: a closed connection discards the image; restore the captured image to model a killed process.
+        File.WriteAllBytes(SingleFilePath + ".txn.bak", log);
 
         var readOnly = new SharpCoreDBConnection($"Path={SingleFilePath};Password={Password};ReadOnly=true");
         var error = Assert.ThrowsAny<Exception>(readOnly.Open);

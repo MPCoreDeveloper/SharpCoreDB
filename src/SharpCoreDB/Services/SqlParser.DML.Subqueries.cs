@@ -89,7 +89,12 @@ public partial class SqlParser
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected an UPDATE: {sql}", sql);
         }
 
-        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false)
+        {
+            ReadsHiddenColumns = _readsHiddenColumns,
+            ReadOncePerStatement = true,
+            ColumnCollation = ColumnCollationReader(table),
+        };
         var updates = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         var computed = new List<KeyValuePair<string, Func<Dictionary<string, object>, object?>>>();
         foreach (var (assigned, expression) in node.Assignments)
@@ -163,7 +168,28 @@ public partial class SqlParser
             }
         }
 
+        // Issue #1162: fire UPDATE triggers around the AST-path update with OLD/NEW row images.
+        List<(Dictionary<string, object> OldRow, Dictionary<string, object> NewRow)>? triggerRows = null;
+        if (ShouldFireTriggers(tableName, TriggerEvent.Update))
+        {
+            triggerRows = new List<(Dictionary<string, object>, Dictionary<string, object>)>();
+            foreach (var oldRow in table.Select(null, null, true, false).Where(Matches()))
+            {
+                var newRow = BuildTriggerUpdatedRow(oldRow, updates, computed);
+                triggerRows.Add((oldRow, newRow));
+                FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Update, newRow: newRow, oldRow: oldRow);
+            }
+        }
+
         var affected = table.UpdateAffectedCount(Matches(), updates, computed);
+
+        if (triggerRows is not null)
+        {
+            foreach (var (oldRow, newRow) in triggerRows)
+            {
+                FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Update, newRow: newRow, oldRow: oldRow);
+            }
+        }
 
         LastChanges = affected;
         _totalChanges += affected;
@@ -238,7 +264,12 @@ public partial class SqlParser
             throw new SqlSyntaxException($"Cannot parse SQL statement: expected a DELETE: {sql}", sql);
         }
 
-        executor ??= new AstExecutor(this.tables, noEncrypt: false) { ReadsHiddenColumns = _readsHiddenColumns, ReadOncePerStatement = true };
+        executor ??= new AstExecutor(this.tables, noEncrypt: false)
+        {
+            ReadsHiddenColumns = _readsHiddenColumns,
+            ReadOncePerStatement = true,
+            ColumnCollation = ColumnCollationReader(table),
+        };
         var where = node.Where;
         Func<Dictionary<string, object>, bool> predicate = row => executor.MatchesWhere(where, row, tableName);
         if (rowLimit is { } limit)
@@ -248,7 +279,34 @@ public partial class SqlParser
             predicate = LimitPredicate(predicate, limit);
         }
 
-        return table.DeleteAffectedRows(predicate);
+        // Issue #1162: fire DELETE triggers around the AST-path delete with the rows it is about to remove.
+        List<Dictionary<string, object>>? triggerOldRows = null;
+        if (ShouldFireTriggers(tableName, TriggerEvent.Delete))
+        {
+            triggerOldRows = table.Select(null, null, true, false)
+                .Where(row => executor.MatchesWhere(where, row, tableName))
+                .ToList();
+            if (rowLimit is { } triggerLimit && triggerOldRows.Count > triggerLimit)
+            {
+                triggerOldRows = triggerOldRows.GetRange(0, Math.Max(0, triggerLimit));
+            }
+
+            foreach (var oldRow in triggerOldRows)
+            {
+                FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Delete, oldRow: oldRow);
+            }
+        }
+
+        var deleted = table.DeleteAffectedRows(predicate);
+        if (triggerOldRows is not null)
+        {
+            foreach (var oldRow in triggerOldRows)
+            {
+                FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Delete, oldRow: oldRow);
+            }
+        }
+
+        return deleted;
     }
 
     /// <summary>

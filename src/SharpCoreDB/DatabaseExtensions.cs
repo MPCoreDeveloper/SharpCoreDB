@@ -1239,17 +1239,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         }
     }
 
-    public void CancelBatchUpdate() => CancelBatchUpdateCore(keepRecoveryImage: false);
+    public void CancelBatchUpdate() => CancelBatchUpdateCore();
 
-    /// <summary>
-    /// Rolls back the transaction a closed connection (or a disposed handle) left open while keeping the
-    /// transaction's undo image (issue #1097): the next open replays it harmlessly, which is the crash-recovery
-    /// contract of issue #928 that treats a disposed handle as a killed process. A SQL <c>ROLLBACK</c> still
-    /// clears the image through <see cref="CancelBatchUpdate"/>.
-    /// </summary>
-    internal void CancelBatchUpdateKeepingRecoveryImage() => CancelBatchUpdateCore(keepRecoveryImage: true);
-
-    private void CancelBatchUpdateCore(bool keepRecoveryImage)
+    private void CancelBatchUpdateCore()
     {
         lock (_batchUpdateLock)
         {
@@ -1300,12 +1292,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
                     // Issue #928: the file matches the rolled-back state now, so the transaction's crash image is no
                     // longer an undo — drop it, or a later open would restore this pre-transaction state over later
-                    // commits. A close keeps it instead (issue #1097): the next open's replay restores the same
-                    // pre-transaction pages, which is harmless and preserves the #928 crash-recovery contract.
-                    if (!keepRecoveryImage)
-                    {
-                        singleFileProvider.DiscardTransactionUndoImage();
-                    }
+                    // commits. Issue #1160: this holds for a close too — a rollback that succeeded has nothing left to
+                    // recover, while a killed process never reaches this line.
+                    singleFileProvider.DiscardTransactionUndoImage();
                 }
             }
             finally

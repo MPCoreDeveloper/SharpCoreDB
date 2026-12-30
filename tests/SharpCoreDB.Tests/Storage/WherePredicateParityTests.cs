@@ -86,7 +86,8 @@ public sealed class WherePredicateParityTests : IDisposable
         string path = singleFile ? Path.Combine(dir, "db.scdb") : Path.Combine(dir, "db");
         var connection = new SharpCoreDBConnection($"Path={path};Password={Password}");
         connection.Open();
-        Exec(connection, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, n INTEGER)");
+        // Issue #1163: the text column also runs with COLLATE NOCASE so these parity cases exercise declared collations.
+        Exec(connection, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE, n INTEGER)");
         foreach (var insert in InsertRows.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             Exec(connection, insert);

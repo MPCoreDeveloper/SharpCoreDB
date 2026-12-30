@@ -8,6 +8,7 @@ namespace SharpCoreDB.Services;
 using SharpCoreDB.Interfaces;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 /// <summary>
@@ -31,6 +32,7 @@ public partial class SqlParser
     /// </summary>
     private readonly Dictionary<string, TriggerDefinition> _triggers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _triggerLock = new();
+    private readonly HashSet<string> _activeTriggerKeys = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Executes CREATE TRIGGER statement.
@@ -151,9 +153,17 @@ public partial class SqlParser
             return;
         }
 
+        var triggerKey = TriggerKey(tableName, triggerEvent);
         List<TriggerDefinition> matching;
         lock (_triggerLock)
         {
+            // Non-recursive triggers (SQLite's default): a statement in a trigger body does not re-fire the
+            // trigger event of the table it is already running for.
+            if (!_activeTriggerKeys.Add(triggerKey))
+            {
+                return;
+            }
+
             matching = _triggers.Values
                 .Where(t => t.TableName.Equals(tableName, StringComparison.OrdinalIgnoreCase)
                          && t.Timing == timing
@@ -161,38 +171,175 @@ public partial class SqlParser
                 .ToList();
         }
 
-        foreach (var trigger in matching)
+        try
         {
-            var body = trigger.Body;
-
-            // Substitute NEW.col and OLD.col references
-            if (newRow is not null)
+            foreach (var trigger in matching)
             {
-                foreach (var (col, val) in newRow)
+                var body = trigger.Body;
+
+                // Substitute NEW.col and OLD.col references. Column names are matched as whole identifiers (longest
+                // first) so `NEW.id` does not rewrite `NEW.identifier`; text values are quoted so a trigger body
+                // executing SQL reads them as values.
+                if (newRow is not null)
                 {
-                    body = body.Replace($"NEW.{col}", val?.ToString() ?? "NULL", StringComparison.OrdinalIgnoreCase);
+                    foreach (var (col, val) in newRow.OrderByDescending(static pair => pair.Key.Length))
+                    {
+                        body = ReplaceTriggerReference(body, "NEW.", col, FormatTriggerValue(val));
+                    }
                 }
-            }
 
-            if (oldRow is not null)
-            {
-                foreach (var (col, val) in oldRow)
+                if (oldRow is not null)
                 {
-                    body = body.Replace($"OLD.{col}", val?.ToString() ?? "NULL", StringComparison.OrdinalIgnoreCase);
+                    foreach (var (col, val) in oldRow.OrderByDescending(static pair => pair.Key.Length))
+                    {
+                        body = ReplaceTriggerReference(body, "OLD.", col, FormatTriggerValue(val));
+                    }
                 }
-            }
 
-            // Execute each statement in the trigger body
-            var statements = body.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            foreach (var stmt in statements)
-            {
-                if (string.IsNullOrWhiteSpace(stmt))
-                    continue;
+                // Execute each statement in the trigger body
+                var statements = body.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                foreach (var stmt in statements)
+                {
+                    if (string.IsNullOrWhiteSpace(stmt))
+                        continue;
 
-                var stmtParts = stmt.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                ExecuteInternal(stmt.Trim(), stmtParts);
+                    var stmtParts = stmt.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    ExecuteInternal(stmt.Trim(), stmtParts);
+                }
             }
         }
+        finally
+        {
+            lock (_triggerLock)
+            {
+                _activeTriggerKeys.Remove(triggerKey);
+            }
+        }
+    }
+
+    private static string TriggerKey(string tableName, TriggerEvent triggerEvent) =>
+        $"{triggerEvent}:{tableName}";
+
+    /// <summary>
+    /// True when <paramref name="triggerEvent"/> on <paramref name="tableName"/> has at least one registered trigger
+    /// that can fire now (no active firing of the same event on the same table).
+    /// </summary>
+    /// <param name="tableName">The table the statement modifies.</param>
+    /// <param name="triggerEvent">The statement's event.</param>
+    /// <returns><see langword="true"/> when the statement has to run the per-row trigger path.</returns>
+    internal bool ShouldFireTriggers(string tableName, TriggerEvent triggerEvent)
+    {
+        if (_triggers.Count == 0)
+        {
+            return false;
+        }
+
+        var key = TriggerKey(tableName, triggerEvent);
+        lock (_triggerLock)
+        {
+            if (_activeTriggerKeys.Contains(key))
+            {
+                return false;
+            }
+
+            foreach (var trigger in _triggers.Values)
+            {
+                if (trigger.Event == triggerEvent
+                    && trigger.TableName.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The SQL literal a trigger body sees for <c>NEW.col</c> / <c>OLD.col</c>.</summary>
+    private static string FormatTriggerValue(object? value) => value switch
+    {
+        null or DBNull => "NULL",
+        bool flag => flag ? "1" : "0",
+        string text => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'",
+        byte[] bytes => "X'" + Convert.ToHexString(bytes) + "'",
+        Guid guid => "'" + guid.ToString("D") + "'",
+        DateTime dateTime => SqlLiteralFormatter.Literal(dateTime),
+        DateTimeOffset offset => SqlLiteralFormatter.Literal(offset),
+        DateOnly day => SqlLiteralFormatter.Literal(day),
+        TimeOnly time => SqlLiteralFormatter.Literal(time),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL",
+    };
+
+    /// <summary>
+    /// Replaces <c>prefix + column</c> (in <c>NEW.</c> / <c>OLD.</c> references) only where the column name ends at an
+    /// identifier boundary, so <c>NEW.id</c> leaves <c>NEW.identifier</c> alone. Bare and quoted spellings
+    /// (<c>NEW.[id]</c>, <c>NEW."id"</c>, <c>NEW.`id`</c>, as SQL generators such as Provider.Sync write them) are all
+    /// recognised.
+    /// </summary>
+    private static string ReplaceTriggerReference(string body, string prefix, string column, string replacement)
+    {
+        body = ReplaceTriggerToken(body, prefix + column, replacement);
+        body = ReplaceTriggerToken(body, $"{prefix}[{column}]", replacement);
+        body = ReplaceTriggerToken(body, $"{prefix}\"{column}\"", replacement);
+        body = ReplaceTriggerToken(body, $"{prefix}`{column}`", replacement);
+        return body;
+    }
+
+    private static string ReplaceTriggerToken(string body, string needle, string replacement)
+    {
+        int searchFrom = 0;
+        while (searchFrom < body.Length)
+        {
+            int at = body.IndexOf(needle, searchFrom, StringComparison.OrdinalIgnoreCase);
+            if (at < 0)
+            {
+                break;
+            }
+
+            int after = at + needle.Length;
+            bool boundary = after >= body.Length || !(char.IsLetterOrDigit(body[after]) || body[after] is '_' or '$');
+            if (boundary)
+            {
+                body = string.Concat(body.AsSpan(0, at), replacement, body.AsSpan(after));
+                searchFrom = at + replacement.Length;
+            }
+            else
+            {
+                searchFrom = at + 1;
+            }
+        }
+
+        return body;
+    }
+
+    /// <summary>
+    /// Builds the NEW row image an UPDATE trigger observes: the old row with the constant SET values applied and each
+    /// computed SET value evaluated against the old row.
+    /// </summary>
+    /// <param name="oldRow">The row before the update.</param>
+    /// <param name="updates">The constant SET values.</param>
+    /// <param name="computed">The per-row computed SET values, when the statement has any.</param>
+    /// <returns>The new row image.</returns>
+    private static Dictionary<string, object> BuildTriggerUpdatedRow(
+        Dictionary<string, object> oldRow,
+        Dictionary<string, object> updates,
+        IReadOnlyList<KeyValuePair<string, Func<Dictionary<string, object>, object?>>>? computed)
+    {
+        var newRow = new Dictionary<string, object>(oldRow, StringComparer.OrdinalIgnoreCase);
+        foreach (var (column, value) in updates)
+        {
+            newRow[column] = value;
+        }
+
+        if (computed is not null)
+        {
+            foreach (var (column, compute) in computed)
+            {
+                newRow[column] = compute(oldRow)!;
+            }
+        }
+
+        return newRow;
     }
 
     /// <summary>
