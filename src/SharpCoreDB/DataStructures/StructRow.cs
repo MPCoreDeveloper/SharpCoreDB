@@ -391,6 +391,70 @@ public readonly struct StructRow
     }
 
     /// <summary>
+    /// Decodes only the requested column ordinals into <paramref name="target"/> (Spec 019 T024, #1137). The
+    /// variable-length walk still advances past skipped columns using their encoded size, but skipped columns are
+    /// never deserialised or boxed. <paramref name="selectedOrdinals"/> must be sorted ascending and hold valid
+    /// ordinals into the schema.
+    /// </summary>
+    /// <param name="target">The dictionary to fill with the projected columns.</param>
+    /// <param name="columns">The table's column names in schema order.</param>
+    /// <param name="selectedOrdinals">The sorted ordinals of the projected columns.</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    internal void CopySelectedValuesBoxed(
+        Dictionary<string, object> target,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<int> selectedOrdinals)
+    {
+        var data = _data.Span;
+
+        if (_fixedSchema.HasValue)
+        {
+            var schema = _fixedSchema.Value;
+            for (int s = 0; s < selectedOrdinals.Count; s++)
+            {
+                int i = selectedOrdinals[s];
+                target[columns[i]] = DeserializeValueBoxed(
+                    data.Slice(_rowOffset + schema.ColumnOffsets[i]), schema.ColumnTypes[i]);
+            }
+
+            return;
+        }
+
+        if (_variableSchema.HasValue)
+        {
+            var schema = _variableSchema.Value;
+            int offset = 0;
+            int nextSelected = 0;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                bool selected = nextSelected < selectedOrdinals.Count && selectedOrdinals[nextSelected] == i;
+                if (offset < data.Length)
+                {
+                    if (selected)
+                    {
+                        target[columns[i]] = DeserializeValueBoxed(data.Slice(offset), schema.ColumnTypes[i]);
+                    }
+
+                    offset += GetValueSize(data.Slice(offset), schema.ColumnTypes[i]);
+                }
+                else if (selected)
+                {
+                    target[columns[i]] = DBNull.Value;
+                }
+
+                if (selected)
+                {
+                    nextSelected++;
+                }
+            }
+
+            return;
+        }
+
+        throw new InvalidOperationException(NoSchemaDefinedMessage);
+    }
+
+    /// <summary>
     /// Checks if the specified column is null.
     /// </summary>
     /// <param name="columnIndex">The zero-based column index.</param>

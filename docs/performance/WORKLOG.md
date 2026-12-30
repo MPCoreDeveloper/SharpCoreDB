@@ -8495,4 +8495,19 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   allocation canary 2,100 B/scanned row). Mutation check: `>` → `>=` in `CompareCondition` failed the boundary test
   (1/45 failed); reverted green. Targeted 72/72 and broader WHERE/collation/compiled-query 490/490 green.
 - Docs: `SPEC019_T023_COMPILED_WHERE.md`; report addendum updated.
-- NEXT: T024 (#1137) decode only projected columns before full row decode.
+### 2026-12-30 — Spec 019 epic #1116: T024 projection pushdown into StructRow decode
+
+- `StructRow.CopySelectedValuesBoxed` decodes only the requested column ordinals (walks variable-length schema once,
+  skips deserialising/boxing unselected columns; fixed schema direct offsets). `QueryExecutor` resolves the projected
+  ordinals from `ExecutionPlan.SelectColumns` and uses the selected decode for simple column projections, falling
+  back to full decode for wildcard/no-projection/unknown-column plans.
+- Profile (200 rows × 8 columns, 120 measured `QueryExecutor.Execute` ops, directory encrypted): narrow `SELECT id,c1`
+  3,550.6 B/row vs full-row decode 3,760.6 B/row (−5.6% allocation). The remainder is `StructRow` materialisation
+  (~3.3 KB/row), which dominates and caps the gain; no timing claim, provisional NOISY box. The main SQL parser path
+  still materialises full dictionaries and is unchanged (safe fallback preserved).
+- R12 `ProjectionDecodeTests` (10 cases): simple narrow projection decodes only selected columns; general SELECT
+  projections for duplicate (`id`, `id:1`), aliases, `*`, expressions, quoted identifiers, `COUNT(*)`, ORDER BY/
+  LIMIT/OFFSET, DISTINCT preserve output names/order/values; allocation canary asserts narrow < full decode.
+- Mutation check: dropping the second projected ordinal in `ResolveProjectedOrdinals` failed the narrow-projection
+  test (1/1 failed); reverted green. Build clean; targeted tests green.
+- NEXT: T025 (#1138) RecordReadCache page-range invalidation and per-file LRU with mixed-workload test.

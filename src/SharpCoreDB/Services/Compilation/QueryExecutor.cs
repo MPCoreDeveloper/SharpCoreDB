@@ -249,11 +249,23 @@ public sealed class QueryExecutor
     {
         var results = new List<Dictionary<string, object>>(rows.Count);
 
+        // Spec 019 T024 (#1137): for a column projection, decode only the projected ordinals before calling the
+        // projection delegate. A wildcard/no-projection plan or a projection naming an unknown column falls back to
+        // decoding every column (existing behaviour).
+        int[]? selectedOrdinals = ResolveProjectedOrdinals(plan, columns);
+
         foreach (var row in rows)
         {
-            var dict = new Dictionary<string, object>(columns.Count);
+            var dict = new Dictionary<string, object>(selectedOrdinals?.Length ?? columns.Count);
 
-            row.CopyValuesBoxed(dict, columns);
+            if (selectedOrdinals is not null)
+            {
+                row.CopySelectedValuesBoxed(dict, columns, selectedOrdinals);
+            }
+            else
+            {
+                row.CopyValuesBoxed(dict, columns);
+            }
 
             // Apply projection if present
             if (plan.HasProjection && plan.ProjectionFunc != null)
@@ -265,6 +277,37 @@ public sealed class QueryExecutor
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Resolves the sorted ordinals of a simple column projection (<c>plan.SelectColumns</c>) against the table's
+    /// schema. Returns <c>null</c> for wildcard plans, plans without a projection delegate, or unknown/ambiguous
+    /// column names, so the caller keeps the full-row decode.
+    /// </summary>
+    private static int[]? ResolveProjectedOrdinals(ExecutionPlan plan, List<string> columns)
+    {
+        if (!plan.HasProjection || plan.ProjectionFunc is null || plan.IsSelectAll ||
+            plan.SelectColumns is not { Count: > 0 } selectColumns)
+        {
+            return null;
+        }
+
+        var ordinals = new HashSet<int>(selectColumns.Count);
+        foreach (var selected in selectColumns)
+        {
+            int index = columns.FindIndex(column => string.Equals(column, selected, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return null;
+            }
+
+            ordinals.Add(index);
+        }
+
+        var result = new int[ordinals.Count];
+        ordinals.CopyTo(result);
+        Array.Sort(result);
+        return result;
     }
 
     #endregion
