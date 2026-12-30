@@ -12,6 +12,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 /// <summary>
@@ -240,6 +241,87 @@ public partial class Storage
         {
             cache.Invalidate();
         }
+    }
+
+    /// <summary>Gets the range-invalidation generation for <paramref name="path"/> (test diagnostic).</summary>
+    internal long RecordReadCacheGenerationForTests(string path) =>
+        this.recordReadCaches.TryGetValue(path, out var cache) ? cache.Generation : 0;
+
+    // Spec 019 T025 (#1138): batch writers invalidate their enclosing byte span once instead of once per
+    // record. A wide span falls back to the pre-T025 whole-file O(1) invalidation; a sparse batch keeps its
+    // bounded page range.
+    private static void ExtendRecordRange(long startOffset, long endOffsetExclusive, ref long minStart, ref long maxEnd)
+    {
+        if (startOffset < minStart) minStart = startOffset;
+        if (endOffsetExclusive > maxEnd) maxEnd = endOffsetExclusive;
+    }
+
+    private void InvalidateRecordReadCacheSpan(string path, long minStart, long maxEnd)
+    {
+        if (minStart != long.MaxValue)
+        {
+            InvalidateRecordReadCacheRange(path, minStart, maxEnd);
+        }
+    }
+
+    private void InvalidateRecordReadCacheRanges(string path, ReadOnlySpan<long> offsets, int payloadBytes)
+    {
+        long minStart = long.MaxValue;
+        long maxEnd = 0;
+        foreach (long offset in offsets)
+        {
+            if (offset >= 0)
+            {
+                ExtendRecordRange(offset, offset + 4 + payloadBytes, ref minStart, ref maxEnd);
+            }
+        }
+
+        InvalidateRecordReadCacheSpan(path, minStart, maxEnd);
+    }
+
+    private void InvalidateRecordReadCacheRanges(string path, long[] offsets, byte[][] records)
+    {
+        long minStart = long.MaxValue;
+        long maxEnd = 0;
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            if (offsets[i] >= 0 && records[i] is { } record)
+            {
+                ExtendRecordRange(offsets[i], offsets[i] + 4 + record.Length, ref minStart, ref maxEnd);
+            }
+        }
+
+        InvalidateRecordReadCacheSpan(path, minStart, maxEnd);
+    }
+
+    private void InvalidateRecordReadCacheRanges(string path, Dictionary<long, byte[]> records)
+    {
+        long minStart = long.MaxValue;
+        long maxEnd = 0;
+        foreach (var (offset, record) in records)
+        {
+            if (offset >= 0)
+            {
+                ExtendRecordRange(offset, offset + 4 + record.Length, ref minStart, ref maxEnd);
+            }
+        }
+
+        InvalidateRecordReadCacheSpan(path, minStart, maxEnd);
+    }
+
+    private void InvalidateRecordReadCachePages(string path, HashSet<long> pageStarts, long pageBytes)
+    {
+        long minStart = long.MaxValue;
+        long maxEnd = 0;
+        foreach (long pageStart in pageStarts)
+        {
+            if (pageStart >= 0)
+            {
+                ExtendRecordRange(pageStart, pageStart + pageBytes, ref minStart, ref maxEnd);
+            }
+        }
+
+        InvalidateRecordReadCacheSpan(path, minStart, maxEnd);
     }
 
     /// <summary>

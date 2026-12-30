@@ -196,4 +196,66 @@ public sealed class RecordReadCacheRangeInvalidationTests : IDisposable
             Assert.Equal($"User{i:D4}", ReadById(db, i + 1)["name"]);
         }
     }
+
+    [Fact]
+    public void BatchOverwriteAndTombstone_InvalidateWarmReadCacheOncePerBatch()
+    {
+        Directory.CreateDirectory(_dirPath);
+        var services = new ServiceCollection();
+        services.AddSharpCoreDB();
+        var crypto = services.BuildServiceProvider().GetRequiredService<ICryptoService>();
+        var config = new DatabaseConfig
+        {
+            StorageEngineType = StorageEngineType.AppendOnly,
+            NoEncryptMode = true,
+            EnablePageCache = true,
+            PageCacheCapacity = 1000,
+        };
+        var key = SharpCoreDB.Services.AesGcmEncryption.DeriveKeyFromPassword(
+            "pw", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], 1000);
+        var storage = new SharpCoreDB.Services.Storage(crypto, key, config, pageCache: null, enableRecordReadCache: true);
+        var file = Path.Combine(_dirPath, "cache-batch.dat");
+        const int recordCount = 200;
+        const int payloadLength = 64;
+        var offsets = new long[recordCount];
+        for (int i = 0; i < recordCount; i++)
+        {
+            offsets[i] = storage.AppendBytes(file, new byte[payloadLength]);
+        }
+
+        for (int i = 0; i < recordCount; i++)
+        {
+            _ = storage.ReadBytesFrom(file, offsets[i]);
+        }
+
+        var records = new byte[recordCount][];
+        for (int i = 0; i < recordCount; i++)
+        {
+            records[i] = new byte[payloadLength];
+        }
+
+        long beforeOverwrite = storage.RecordReadCacheGenerationForTests(file);
+        storage.BeginTransaction();
+        try
+        {
+            Assert.True(storage.TryBufferInPlaceOverwrites(file, offsets, records));
+            Assert.Equal(beforeOverwrite + 1, storage.RecordReadCacheGenerationForTests(file));
+        }
+        finally
+        {
+            storage.Rollback();
+        }
+
+        long beforeTombstone = storage.RecordReadCacheGenerationForTests(file);
+        storage.BeginTransaction();
+        try
+        {
+            storage.BufferTombstonesForCommit(file, offsets, payloadLength);
+            Assert.Equal(beforeTombstone + 1, storage.RecordReadCacheGenerationForTests(file));
+        }
+        finally
+        {
+            storage.Rollback();
+        }
+    }
 }

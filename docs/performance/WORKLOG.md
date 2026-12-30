@@ -8715,3 +8715,109 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   wholesale; batch timing + all MailServer retention/folder-count/purge patches = application-specific hacks with
   hardcoded table names/schemas/AppContext switches and assembly-metadata marker files; debunked as upstream changes.
 - NEXT: continue round 3 PR #1154 verification/gate; no merge/pack/publish.
+
+### 2026-12-30 (afternoon) — Fair-PK benchmark rerun vs morning T021 archive (NOISY box, provisional)
+
+- Commit `c10dcca7` (round 3 + #1155); quiet gate run before the benchmark: **NOISY (exit 1)** — power plan
+  `Gebalanceerd`, Defender buffered exclusion ineffective (median 0.98x control/data), `WSearch`/`SysMain`/`DiagTrack`
+  running, 2 idle MSBuild/VBCSCompiler processes. Command protocol: `SHARPCOREDB_BENCH_TEMP=D:\scdb-bench-tmp`,
+  `SHARPCOREDB_BENCH_REPS=24`, `SharpCoreDB.Benchmarks.Comparative.exe --pk-default` (same product-default encrypted
+  fair-PK arm as morning `pk_default_20261230_114138.json`); supplementary `--pk` 3-rep archive
+  `pk_comparative_20261230_164322.json`. New archives:
+  `pk_default_20261230_164257.json` and `pk_comparative_20261230_164322.json`.
+- Fair-PK paired medians (24 reps; morning archive recomputed with the same median calculation; range; sign test):
+
+  | Cell | Morning SC ops/s | Morning SQLite | Morning ratio (range, >1) | Now SC ops/s | Now SQLite | Now ratio (range, >1) |
+  |---|---:|---:|---|---:|---:|---|
+  | INSERT | 532,015 | 464,627 | 1.165x (1.020-1.419, 24/24, p=1.19e-7) | 871,353 | 721,414 | 1.186x (1.029-1.541, 24/24, p=1.19e-7) |
+  | READ | 418,175 | 383,936 | 1.070x (0.604-1.943, 14/24, p=0.541) | 627,242 | 660,148 | 1.004x (0.689-1.435, 12/24, p=1.0) |
+  | UPDATE | 1,284,290 | 908,760 | 1.376x (0.459-2.447, 18/24, p=0.0227) | 1,203,586 | 1,513,752 | 0.814x (0.290-1.577, 5/24, p=0.0066) |
+  | DELETE | 2,269,168 | 1,180,289 | 1.952x (0.318-3.368, 23/24, p=2.98e-6) | 2,217,147 | 1,952,248 | 1.154x (0.332-2.018, 18/24, p=0.0227) |
+
+  Absolute medians are not comparable across NOISY runs (both SharpCoreDB and SQLite absolute numbers drifted
+  upward substantially this afternoon; e.g. SQLite INSERT 464k -> 721k, UPDATE 909k -> 1,514k, DELETE 1.18M ->
+  1.95M), so only the same-run paired ratios are quotable. What reproduced: the INSERT paired lead (~1.17x ->
+  1.19x, 24/24 both) and READ as parity/undecided (1.07x -> 1.00x, sign test straddles). What did not reproduce:
+  morning UPDATE lead (1.38x -> 0.81x, now 5/24 positive) and DELETE lead narrowed (1.95x -> 1.15x, 18/24); the
+  afternoon run has a slow rep 24 (UPDATE 453k / DELETE 572k) but the median is not driven by it. Both runs remain
+  provisional; no QUIET baseline is claimed.
+- Supplementary `--pk` 3-rep tuned arms (now vs morning): legacy plaintext INSERT 1,177k/667k, UPDATE 1,143k/569k
+  (ratio vs SQLite 1.20x/0.61x), READ 316k/310k (0.83x/0.85x), DELETE 897k/899k (0.76x/0.72x); fixed-width plaintext
+  INSERT 649k/674k (1.42x/1.48x), READ 287k/308k (0.76x/0.84x), UPDATE 1,154k/1,079k (1.21x/1.16x), DELETE
+  2,284k/5,091k (1.93x/4.09x); fixed-width at-rest INSERT 470k/520k (1.03x/1.14x), READ 366k/412k (0.96x/1.13x),
+  UPDATE 516k/759k (0.54x/0.82x), DELETE 1,187k/1,539k (1.00x/1.24x); same-run SQLite kept ~458k INSERT, ~380k READ,
+  ~953k UPDATE, ~1,185k DELETE. At-rest tax on this run: INSERT 1.38x, READ 0.78x (at-rest faster), UPDATE 2.24x,
+  DELETE 1.92x; wide tails and 3 reps only — provisional.
+- NEXT: keep PR #1154 open for owner review/merge; QUIET-box 24-rep confirmation is still required before any final
+  performance claim; no merge/pack/publish.
+
+### 2026-12-30 (afternoon follow-up) — Fair-PK warm-up + 3 separate runs, median across runs (NOISY box)
+
+- After the quiet gate stayed NOISY, ran one discarded 8-rep warm-up (`--pk-default`, 3 discarded warm-up reps inside
+  the harness, archive `pk_default_20261230_164824.json`), then three separate 16-rep `--pk-default` runs
+  (`pk_default_20261230_164834.json`, `pk_default_20261230_164844.json`, `pk_default_20261230_164855.json`), each
+  with 3 discarded warm-up reps. The median of the three run-medians (same protocol/method as the morning archive):
+
+  | Cell | Morning ratio (24 reps) | Median of 3 runs (16 reps each): SC / SQLite / ratio | Per-run ratios |
+  |---|---|---|---|
+  | INSERT | 1.165x (24/24) | 877,238 / 722,673 / **1.252x** | 1.229, 1.252, 1.155 |
+  | READ | 1.070x (14/24) | 668,583 / 645,815 / **1.050x** | 1.050, 1.046, 0.977 |
+  | UPDATE | 1.376x (18/24) | 1,179,398 / 1,528,818 / **0.747x** | 0.644, 0.747, 0.715 |
+  | DELETE | 1.952x (23/24) | 2,188,040 / 1,986,570 / **1.106x** | 1.106, 1.077, 1.090 |
+
+  The three separate runs agree tightly on each cell's paired ratio (no single slow rep deciding the result).
+  Against morning: INSERT clearly better (ratio 1.17x -> 1.25x, absolute +65%); READ parity/slightly positive
+  (1.07x -> 1.05x, absolute +60%); UPDATE worse (1.38x -> 0.75x, absolute -8% while SQLite +68%); DELETE lead
+  narrowed (1.95x -> 1.11x, absolute -4% while SQLite +68%). Same NOISY cross-run drift caveat: no QUIET baseline
+  or code-regression attribution claimed. NEXT: owner review/merge; QUIET-box confirmation still required.
+
+### 2026-12-30 (late afternoon) — Fair-PK UPDATE/DELETE regression: T025 per-record cache invalidation fixed
+
+- Investigated the afternoon fair-PK regression (paired UPDATE 1.376x morning -> 0.720x; DELETE 1.952x -> 1.095x).
+  Controlled same-machine A/B pinned the engine cause in `f451f5d6` (T025):
+  - `4f0925bb` (morning) 8-rep: UPDATE 1,503k / DELETE 3,160k ops/s (ratios 1.22x / 1.84x).
+  - `e1cb839d` (pre-T025: T023+T024) 8-rep: UPDATE 1,626k / DELETE 3,311k.
+  - T025 HEAD before fix 8-rep: UPDATE 1,362k / DELETE 2,124k (UPDATE -16%, DELETE -36% vs pre-T025).
+  - After fix 8-rep: UPDATE 1,523k / DELETE 2,898k; 3x16 median below: UPDATE 1,549k / DELETE 3,296k.
+  Root cause: T025 replaced the one-call whole-file invalidation in batch writers with a loop calling
+  `InvalidateRecordReadCacheRange` once per record in `TryBufferInPlaceOverwrites`, `BufferTombstonesForCommit`,
+  `TombstoneRecords`, `TombstoneRecordsWithSlotSize`, `WriteTombstoneMarkersBatched`, `FlushTombstonedPages` and
+  `FlushBufferedOverwrites`. The fair-PK READ phase warms the record cache, so the following 10,000-row UPDATE/DELETE
+  batches executed 10,000 path lookups, generation bumps and `ConcurrentDictionary` page-stamp writes each instead of
+  the pre-T025 O(1) invalidation.
+- Fix: `Storage.RecordReadCache.cs` now computes each batch's enclosing touched byte span once (array/list/byte[][]/
+  dictionary/pages helpers) and calls range invalidation once per batch; `Storage.Append.cs` call sites use those
+  helpers. `InvalidateRecordReadCacheRange` still falls back to the pre-T025 whole-file invalidation when the span is
+  wider than `MaxRangeInvalidationPages` (64) or track count exceeds `MaxTrackedInvalidations` (1024), so a dense
+  10k-row batch is O(1) while single/sparse writes keep bounded range invalidation. No format, encryption, durability,
+  default, public API or fixed-width change.
+- Regression test `RecordReadCacheRangeInvalidationTests.BatchOverwriteAndTombstone_InvalidateWarmReadCacheOncePerBatch`
+  (direct Storage, warm 200-record cache, batch overwrite and tombstone buffer): red before fix with
+  `Expected: 1 Actual: 200` range-invalidation generation bumps; green after fix (1 bump each). Added internal
+  `Storage.RecordReadCacheGenerationForTests` diagnostic only. `FullyQualifiedName~RecordReadCache` 15/15 green.
+- NOISY-box warm-up (`pk_default_20261230_165530.json`) + three separate 16-rep `--pk-default` runs after fix
+  (`pk_default_20261230_165542.json`, `..._165552.json`, `..._165603.json`) vs the three pre-fix runs
+  (`..._164834.json`, `..._164844.json`, `..._164855.json`) and a same-session pre-T025 control (`e1cb839d`,
+  `..._165634.json`, `..._165648.json`, `..._165702.json`); median of paired per-run ratios:
+
+  | Cell | Before fix (T025 loop) | After fix | Pre-T025 control |
+  |---|---|---|---|
+  | INSERT | 1.254x | 1.139x | 1.150x |
+  | READ | 1.050x | 1.035x | 1.071x |
+  | UPDATE | **0.720x** (1,127,980 / 1,515,059 ops/s) | **1.085x** (1,548,946 / 1,487,895 ops/s) | **1.098x** |
+  | DELETE | **1.095x** (2,171,081 / 1,980,747 ops/s) | **1.790x** (3,295,544 / 1,881,467 ops/s) | **1.769x** |
+
+  UPDATE/DELETE absolute and paired throughput are restored to the pre-T025 control. Morning archive ratios were
+  1.165x / 1.070x / 1.376x / 1.952x; both afternoon sessions remain NOISY and cross-run absolutes are not comparable,
+  so no QUIET-box claim is made. Archives committed in
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`.
+- Docs updated: `docs/CHANGELOG.md` Fixed + Changed (record cache bullet), `docs/manual/performance.md` T025 row,
+  `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` follow-up section.
+- Verification: full core suite **10,966 total / 0 failed / 1 documented skip** (202.7 s, after final refactor);
+  coverage `tools/measure-coverage.ps1 -Floor 0.18 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
+  **PASS 65.21%** (97,407 lines / 63,516 covered; SharpCoreDB 72.02%; EF Core 337/337; linq2db 99/99; all four
+  instrumented suites passed). The default-filter instrumented run had SharpCoreDB.Tests exit 1 (the 25
+  `Category=Allocation` canaries are excluded from the CI coverage job by design); the non-instrumented full core run
+  including all allocation tests passed cleanly. `SharpCoreDB.CI.slnf` build 0 errors; `dotnet format whitespace
+  --verify-no-changes` on changed C# files exit 0. NEXT: commit/push and SonarCloud gate on PR #1156; no merge/pack/
+  publish.
