@@ -8682,8 +8682,9 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - Docs: `docs/performance/SPEC019_ROUND3_POINT_LOOKUP.md`, `docs/manual/performance.md` §7.13,
   `docs/CHANGELOG.md` [Unreleased], `docs/INDEX.md`, `specs/019-sqlite-performance-parity/tasks.md`
   (T034/T035); issues #1152–#1153 under reopened epic #1116. No format/default/encryption/durability/API change;
-  no merge/pack/publish performed. PR #1148 remains open for owner review/merge.
-- SonarCloud PR #1148 gate: pending final push/analysis; record the gate result on the issue/PR.
+  no merge/pack/publish performed. Round 1-2 were merged into `master` in PR #1148; round 3 opened as PR **#1154**
+  against `master` for owner review/merge.
+- SonarCloud PR #1154 gate: pending final push/analysis; record the gate result on the issue/PR.
 - NEXT: literal DML plan reuse, broader provider prepared-statement fast paths and remaining per-statement
   UPDATE/DELETE overhead; QUIET-box 24-rep confirmation before any final performance claim; owner go/no-go
-  decisions on T016/T027/T028 and review/merge of PR #1148.
+  decisions on T016/T027/T028 and review/merge of PR #1154.

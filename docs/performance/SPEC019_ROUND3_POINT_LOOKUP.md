@@ -78,8 +78,9 @@ Verification on the final code:
   `tools/measure-coverage.ps1 -Floor 0.18 -Filter "Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`
   **PASS 65.20% merged** (97,382 lines / 63,491 covered; core `SharpCoreDB` assembly 72.01%; four suites
   green under instrumentation: 10,938 + 518 + 337 + 99). `SharpCoreDB.CI.slnf -c Release` build 0 errors.
-- SonarCloud PR #1148 quality gate result is recorded on the issue/PR after the final push (the working
-  branch keeps PR #1148 open for owner review; no merge/pack/publish was performed).
+- Round 1-2 were merged to `master` in PR #1148; round 3 is opened as PR #1154 against `master`. SonarCloud
+  PR #1154 quality gate result is recorded on the issue/PR after the final push (no merge/pack/publish was
+  performed).
 
 ## 4. Mixed-workload archives
 
@@ -110,7 +111,7 @@ reps, encrypted product-default SharpCoreDB vs plaintext SQLite reference; provi
   storage; affinity-sensitive literals and non-binary collations keep the full predicate path; PageBased
   keeps its legacy scan fallback.
 - Rails: no format/default/encryption/durability/API change; no `System.Numerics.Vector<T>`; no
-  pack/publish; PR #1148 remains open for owner review/merge.
+  pack/publish; PR #1154 remains open for owner review/merge (rounds 1-2 merged in PR #1148).
 - Remaining honest gap: mixed workload is still ~0.17–0.21x of same-run prepared plaintext SQLite; next
   levers are literal DML plan reuse, broader provider prepared-statement promotion, and the remaining
   per-statement UPDATE/DELETE overhead.

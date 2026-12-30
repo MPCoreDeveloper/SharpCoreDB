@@ -173,8 +173,9 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
 - [x] T035 **#1153** Verify and document round 3: full core 10,963/0/1 skip; allocation 25/25 sequential; EF Core
       337/337; linq2db 99/99; coverage 65.20% PASS (core 72.01%); final mixed archive
       `mixed_workload_20261230_164606.json` 52,630 ops/s / 0.1687x same-run SQLite (check archive 0.2126x;
-      provisional NOISY); `SPEC019_ROUND3_POINT_LOOKUP.md`, manual §7.13, CHANGELOG, WORKLOG, INDEX; SonarCloud
-      PR #1148 gate result recorded on the PR/issues after final push.
+      provisional NOISY); `SPEC019_ROUND3_POINT_LOOKUP.md`, manual §7.13, CHANGELOG, WORKLOG, INDEX; round 3 PR
+      #1154 against `master` (rounds 1-2 merged in PR #1148); SonarCloud PR #1154 gate result recorded on the
+      PR/issues after final push.
 
 ## Dependencies
 
