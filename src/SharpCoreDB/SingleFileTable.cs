@@ -504,9 +504,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
             ValidateCheckConstraints(row);
             EnforceTupleUniqueness(row);
             EnforceUniqueKeySets(row);
-            _rowCache.Add(row);
-            ObserveVirtualRowId(row);
-            IndexRow(row);
+            var storedRow = CloneRow(row);
+            _rowCache.Add(storedRow);
+            ObserveVirtualRowId(storedRow);
+            IndexRow(storedRow);
             _isDirty = true;
         }
 
@@ -561,10 +562,10 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
             for (int i = 0; i < rows.Count; i++)
             {
-                var row = rows[i];
-                _rowCache.Add(row);
-                ObserveVirtualRowId(row);
-                IndexRow(row);
+                var storedRow = CloneRow(rows[i]);
+                _rowCache.Add(storedRow);
+                ObserveVirtualRowId(storedRow);
+                IndexRow(storedRow);
                 positions[i] = _rowCache.Count - 1;
             }
 
@@ -588,6 +589,13 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
 
         return positions;
     }
+
+    /// <summary>
+    /// Issue #1155: the row cache owns its dictionaries. Storing the caller's instance let a later mutation
+    /// change a cached row (and silently desync the primary-key index) while the directory layout had
+    /// already serialized its own copy.
+    /// </summary>
+    private static Dictionary<string, object> CloneRow(Dictionary<string, object> row) => new(row, row.Comparer);
 
     /// <inheritdoc />
     public long[] InsertBatchFromBuffer(ReadOnlySpan<byte> encodedData, int rowCount)
