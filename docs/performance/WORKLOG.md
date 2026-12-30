@@ -8546,4 +8546,13 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   exact-size version), encryption/deferred-delete/crash risks, expected file-growth gain vs neutral delete CPU; and
   (b) PageBased evaluation — no evidenced workload where it beats AppendOnly on the current benchmarks; fixed-width
   default and AppendOnly remain unchanged. Owner questions listed; no `src/`/`tests/` changes.
-- NEXT: T029 (#1142) sync documentation, benchmark report, WORKLOG and CHANGELOG with final outcomes.
+### 2026-12-31 — Spec 019 epic #1116: T029 documentation sync
+
+- `docs/manual/performance.md` §7.11 added: consolidated Spec 019 outcomes per area with archives, provisional/NOISY
+  caveats, withdrawn 4.67x tax claim note, encrypted/plain sides, no format/default/encryption/API weakening; §7.3.4
+  (provider paths) and §7.3.5 (EventCounters + mixed mode) already added in T022/T026.
+- `docs/CHANGELOG.md` [Unreleased] updated with the user-visible performance/observability changes and honest mixed
+  result; version labels left on 2.3.22 (no version bump/pack/publish).
+- `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` addenda now cover T012–T028 (including design-only T027/T028);
+  `docs/performance/WORKLOG.md` has per-task evidence/archives. No engine/test code changed for T029.
+- NEXT: T030 (#1143) epic acceptance/closure gate (full core suite, coverage, canaries, ApiCompat, Sonar, issues).

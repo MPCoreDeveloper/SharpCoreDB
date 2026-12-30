@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (performance — Spec 019 SQLite parity epic, provisional on a NOISY ARM64 box)
+
+- **INSERT / index maintenance:** no longer creates a redundant automatic hash index on primary-key columns (PK
+  lookups route to the B-tree); batch INSERT key-slice reuse/capacity and per-batch validation planning reduce engine
+  work. Paired INSERT measured 1.31x SQLite (24 reps, 1.02–1.49) and at-rest engine allocation 621 → 536 B/row
+  provisionally.
+- **Encrypted UPDATE:** batch-wide plaintext scratch + span sealing in contiguous fixed-width UPDATE lowered the
+  encrypted bulk-update allocation canary 593.8 → 425.2 B/op (T019); paired UPDATE/DELETE measured 1.44x / 1.95x
+  SQLite (24 reps, wide slow-tail ranges) provisionally. No encryption or durability change.
+- **WHERE/scan:** WHERE is compiled once per scan and evaluated directly on `StructRow` without a per-row dictionary
+  (filtered scan allocation −18.2%, 1.33x faster in the T023 profile); unbound `@parameter` placeholders now throw
+  the same `Missing required parameter` error as `ExecuteQuery`; `StructRow` now treats `DBNull` as SQL NULL.
+- **Projection:** `QueryExecutor` decodes only the projected StructRow columns for simple column projections
+  (−5.6% allocation on the narrow-projection profile; `StructRow` materialisation still dominates).
+- **Record read cache:** capacity overflow evicts the least-recently-used page per file instead of clearing the whole
+  file cache; batch overwrite/tombstone/flush paths invalidate only their touched byte ranges.
+- **Observability:** additive opt-in `SharpCoreDB` EventCounters for record-cache hits/misses/evictions,
+  plan-cache hits/misses, index-usage-cache hits/misses and statement-lock waits (inert without a listener);
+  reproducible `--mixed` 70R/20U/10D benchmark mode added to the comparative harness. The mixed measurement exposed a
+  large honest gap: product-default SharpCoreDB 1,307 ops/s vs plaintext prepared SQLite 335,531 ops/s (0.0039x).
+- **Providers:** documentation now promotes linq2db `BulkCopy`/`InsertBatchAsync` (1.87x per-row inserts measured)
+  and explains EF Core `SaveChanges`/ADO transaction trade-offs; EF Core's literal SQL formatting was kept after
+  parameterisation measured slower (1.50x slower UPDATE, 1.26x slower DELETE).
+- Full evidence and caveats: `docs/manual/performance.md` §7.3.4–§7.3.5 and §7.11, `docs/performance/WORKLOG.md`,
+  `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md`; design-only owner-gated notes for integer PK rowid keys
+  (T027) and DELETE slot reuse/PageBased (T028). No on-disk format, fixed-width default or encryption guarantee
+  changed.
+
 ## [2.3.22] - 2026-12-29
 
 ### Fixed

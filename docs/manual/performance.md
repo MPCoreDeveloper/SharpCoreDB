@@ -480,5 +480,36 @@ harness, and the two-run final ranges are recorded in §7.1.
 
 Track progress in [`docs/performance/V2_PERFORMANCE_PLAN.md`](../performance/V2_PERFORMANCE_PLAN.md).
 
+## 7.11 Spec 019 SQLite performance parity — outcomes (v2.3.22, 2026-12-31)
+
+Epic [#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116) (spec
+`specs/019-sqlite-performance-parity/`) delivered the low-risk cuts below on the **v2.3.22 / .NET 11** line.
+**Every benchmark verdict is provisional**: the ARM64 Snapdragon X2 Elite reference box stayed NOISY (`WSearch`
+running, balanced power plan, non-elevated shell) throughout; ratios are same-run paired medians with ranges and
+two-sided sign tests, never cross-session absolutes. The published 2026-12-30 ARM64 report and its addenda keep the
+old numbers as history; the T006 baseline/protocol is in
+[`SPEC019_BASELINE_AND_THRESHOLDS.md`](../performance/SPEC019_BASELINE_AND_THRESHOLDS.md) and
+[`MEASUREMENT_PROTOCOL.md`](../performance/MEASUREMENT_PROTOCOL.md).
+
+| Area / task | What changed | Measured outcome (provisional) | Evidence |
+|---|---|---|---|
+| READ (T005–T009, T012) | PK-name cache, connection-scope cache, simple-SELECT cuts | R1 allocation 1,872.6 → 992.0 B/op (ceiling 1,000); T012 READ 1.04x (0.75–1.31, p=0.45 undecided) — not claimed a win | `SPEC019_T012_READ_VERDICT.md` |
+| INSERT (T013–T017) | Removed automatic PK hash index, batch key-slice reuse/capacity, per-batch INSERT validation plan | INSERT **1.31x** (1.02–1.49, 24/24, p=1.19e-7) vs SQLite; engine at-rest 621 → 536 B/row; T016 batch engine span API is design-only (owner-gated) | `SPEC019_T017_INSERT_VERDICT.md`, `SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md` |
+| At-rest UPDATE/DELETE (T018–T021) | Batch-wide plaintext scratch + span sealing in encrypted contiguous UPDATE; audited existing non-decrypt deferred-delete proof | Flush attribution 0.0 ms (`db-flush`/`wal-flush`); UPDATE allocation 593.8 → 425.2 B/op; T021 UPDATE **1.44x** (0.46–2.45, 18/24) and DELETE **1.95x** (0.32–3.37, 23/24) with wide slow tails | `SPEC019_T018_AT_REST_TAX_VERDICT.md`, `SPEC019_T019_ENCRYPTED_UPDATE_ALLOC.md`, `SPEC019_T021_UPDATE_DELETE_VERDICT.md` |
+| Provider paths (T022) | Documented promoted paths; EF parameterisation experiment measured and reverted | linq2db `BulkCopy` 1.87x per-row Insert (5/5); EF `SaveChanges` 0.71x/0.35x/0.44x of an ADO transaction loop; parameterised ADO insert 0.80x literal and EF parameterisation 1.50x slower UPDATE — literal kept | `SPEC019_T022_PROVIDER_WRITE_PATHS.md` |
+| WHERE/scan (T023) | Compile WHERE once per scan; compiled condition tree evaluates directly on `StructRow` (no per-row dictionary); `StructRow` NULL serialisation fixed; unbound `@param` throws | `ExecuteQueryFast` 15 → 20 ops/s (1.33x), allocation 23.57 → 19.28 MB/scan (2,357 → 1,928 B/scanned row, −18.2%); 45-case R12 parity + 2,100 B/scanned-row canary green | `SPEC019_T023_COMPILED_WHERE.md` |
+| Projection (T024) | `StructRow.CopySelectedValuesBoxed` + `QueryExecutor` projected ordinals | Narrow projection 3,550.6 vs full 3,760.6 B/row (−5.6%); `StructRow` materialisation dominates; 10-case R12 parity + allocation canary green | `SPEC019_T024_PROJECTION_DECODE.md` |
+| Read cache (T025) | Per-file LRU instead of whole-file clear; known-range invalidation on batch append/overwrite/tombstone/flush paths | R13 correctness (mixed 70R/20U/10D with reopen, tight capacity, append/overwrite) + existing 11 cache tests green; mixed mode report below | `SPEC019_T025_RECORD_READ_CACHE.md` |
+| Observability + mixed (T026) | Opt-in `SharpCoreDB` EventCounters (`record-cache-*`, `plan-cache-*`, `index-usage-cache-*`, `statement-lock-waits`); `--mixed` 70R/20U/10D mode | Mixed: SharpCoreDB median **1,307 ops/s** vs plaintext prepared SQLite **335,531 ops/s** (paired ratio **0.0039x**); record cache 62% hit / 0 evictions, plan-cache hits 3,357/misses 3 — bottleneck is per-statement SQL/parameter execution, not caches | `SPEC019_T026_EVENTCOUNTERS_MIXED.md`, archive `mixed_workload_t026.json` |
+| Structural options (T027/T028) | Design notes only — **owner-gated, no implementation**: integer PK rowid-like key; DELETE slot reuse and PageBased evaluation | No code; recommendations: do not start rowid format work without owner go/no-go and a target workload; keep AppendOnly/fixed-width default, PageBased not prioritized without evidence | `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`, `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md` |
+
+**Caveats kept explicit:** the 4.67x encryption-tax figure quoted in earlier discussions was a fast/slow-mode artefact
+(see `SQLITE_PERFORMANCE_IMPROVEMENT_RESEARCH_2026-12-30.md`); at-rest tax is now reported as paired ranges
+(1.2–1.9x on identical fixed-width arms). No benchmark in this epic claims a cross-session win; READ remains
+provisionally undecided and the mixed SQL path is unflatteringly far behind prepared plaintext SQLite. No encryption,
+WAL/FullSync durability, fixed-width default, on-disk format or public API contract was weakened; no version bump,
+pack or publish was performed by the epic. Full task detail: [`docs/performance/WORKLOG.md`](../performance/WORKLOG.md)
+and [`docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md`](../benchmarks/ARM64_X2_ELITE_2026-12-30.md).
+
 
 
