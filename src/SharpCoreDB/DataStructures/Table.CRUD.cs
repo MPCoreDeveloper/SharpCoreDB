@@ -592,6 +592,35 @@ public partial class Table
         string? virtualRowIdColumn = this.Columns.Find(Constants.PersistenceConstants.IsVirtualRowIdColumnName);
         long nextVirtualRowId = virtualRowIdColumn is not null ? NextVirtualRowId() : 0;
 
+        // Spec 019 T015 (#1128): the validation plan is per batch/table shape. Snapshot the column metadata
+        // once (names/types/generated/not-null) instead of walking the mutable schema lists per row per
+        // column, and keep one resolved-values scratch array per batch so the NOT NULL pass and the
+        // generated-value observation read the value the normalization pass already looked up — the old
+        // loop paid a second Dictionary indexer lookup per column per row. Tables with computed columns
+        // keep the original two-pass path verbatim because ApplyGeneratedColumns can rewrite a value
+        // between the type/default pass and the NOT NULL pass.
+        int columnCount = this.Columns.Count;
+        var columnNames = new string[columnCount];
+        var columnTypes = new DataType[columnCount];
+        var generatedFlags = new bool[columnCount];
+        var generatedColumnIndices = new List<int>();
+        var notNullFlags = new bool[columnCount];
+        for (int i = 0; i < columnCount; i++)
+        {
+            columnNames[i] = this.Columns[i];
+            columnTypes[i] = this.ColumnTypes[i];
+            generatedFlags[i] = this.IsGeneratedColumn(i);
+            if (generatedFlags[i])
+            {
+                generatedColumnIndices.Add(i);
+            }
+
+            notNullFlags[i] = i < this.IsNotNull.Count && this.IsNotNull[i];
+        }
+
+        var resolvedValues = new object?[columnCount];
+        bool hasComputedColumns = GeneratedColumnEvaluator.AnyGenerated(this.GeneratedColumnExpressions);
+
         for (int rowIdx = 0; rowIdx < rows.Count; rowIdx++)
         {
             var row = rows[rowIdx];
@@ -601,38 +630,93 @@ public partial class Table
                 row[virtualRowIdColumn] = nextVirtualRowId++;
             }
 
-            for (int i = 0; i < this.Columns.Count; i++)
+            if (!hasComputedColumns)
             {
-                var col = this.Columns[i];
-                if (!row.TryGetValue(col, out var val) || (this.IsGeneratedColumn(i) && (val is null or DBNull)))
+                for (int i = 0; i < columnCount; i++)
                 {
-                    // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
-                    // This handles the BulkInsertOptimized path where StreamingRowEncoder → BinaryRowDecoder
-                    // produces a dict entry with _rowid = null for rows that lacked the column.
-                    row[col] = ResolveAbsentColumnValue(i);
-                }
-                else if (val != DBNull.Value && val is not null && !IsValidType(val, this.ColumnTypes[i]))
-                {
-                    if (TryCoerceValue(val, this.ColumnTypes[i], out var coercedValue))
+                    var col = columnNames[i];
+                    object? val;
+                    if (!row.TryGetValue(col, out val) || (generatedFlags[i] && val is null or DBNull))
                     {
-                        row[col] = coercedValue;
+                        // ✅ AUTO-ROWID: Also auto-generate when the key exists but value is null/DBNull.
+                        // This handles the BulkInsertOptimized path where StreamingRowEncoder → BinaryRowDecoder
+                        // produces a dict entry with _rowid = null for rows that lacked the column.
+                        val = ResolveAbsentColumnValue(i);
+                        row[col] = val;
                     }
-                    else
+                    else if (val != DBNull.Value && val is not null && !IsValidType(val, columnTypes[i]))
                     {
-                        throw new InvalidOperationException($"Type mismatch for column {col} in row {rowIdx}: expected {this.ColumnTypes[i]}, got {val.GetType().Name}");
+                        if (TryCoerceValue(val, columnTypes[i], out var coercedValue))
+                        {
+                            val = coercedValue;
+                            row[col] = val;
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException($"Type mismatch for column {col} in row {rowIdx}: expected {columnTypes[i]}, got {val.GetType().Name}");
+                        }
+                    }
+
+                    resolvedValues[i] = val;
+                }
+
+                // Observe explicit generated keys from the resolved values (no second row lookup).
+                for (int g = 0; g < generatedColumnIndices.Count; g++)
+                {
+                    int i = generatedColumnIndices[g];
+                    switch (resolvedValues[i])
+                    {
+                        case int explicitInt:
+                            ObserveGeneratedValue(i, explicitInt);
+                            break;
+                        case long explicitLong:
+                            ObserveGeneratedValue(i, explicitLong);
+                            break;
+                    }
+                }
+
+                // ✅ NOT NULL validation for batch insert (exact error order/message preserved).
+                for (int colIdx = 0; colIdx < columnCount; colIdx++)
+                {
+                    if (notNullFlags[colIdx] && (resolvedValues[colIdx] is null || resolvedValues[colIdx] == DBNull.Value))
+                    {
+                        throw new InvalidOperationException($"Column '{columnNames[colIdx]}' cannot be NULL in row {rowIdx}");
                     }
                 }
             }
-
-            ApplyGeneratedColumns(row);
-            ObserveExplicitGeneratedValues(row);
-
-            // ✅ NOT NULL validation for batch insert
-            for (int colIdx = 0; colIdx < this.Columns.Count; colIdx++)
+            else
             {
-                if (this.IsNotNull[colIdx] && (row[this.Columns[colIdx]] == null || row[this.Columns[colIdx]] == DBNull.Value))
+                // Computed-column tables: exact original path (ApplyGeneratedColumns may change values
+                // between the type/default pass and the NOT NULL pass).
+                for (int i = 0; i < this.Columns.Count; i++)
                 {
-                    throw new InvalidOperationException($"Column '{this.Columns[colIdx]}' cannot be NULL in row {rowIdx}");
+                    var col = this.Columns[i];
+                    if (!row.TryGetValue(col, out var val) || (this.IsGeneratedColumn(i) && (val is null or DBNull)))
+                    {
+                        row[col] = ResolveAbsentColumnValue(i);
+                    }
+                    else if (val != DBNull.Value && val is not null && !IsValidType(val, this.ColumnTypes[i]))
+                    {
+                        if (TryCoerceValue(val, this.ColumnTypes[i], out var coercedValue))
+                        {
+                            row[col] = coercedValue;
+                        }
+                        else
+                        {
+                            throw new InvalidOperationException($"Type mismatch for column {col} in row {rowIdx}: expected {this.ColumnTypes[i]}, got {val.GetType().Name}");
+                        }
+                    }
+                }
+
+                ApplyGeneratedColumns(row);
+                ObserveExplicitGeneratedValues(row);
+
+                for (int colIdx = 0; colIdx < this.Columns.Count; colIdx++)
+                {
+                    if (this.IsNotNull[colIdx] && (row[this.Columns[colIdx]] == null || row[this.Columns[colIdx]] == DBNull.Value))
+                    {
+                        throw new InvalidOperationException($"Column '{this.Columns[colIdx]}' cannot be NULL in row {rowIdx}");
+                    }
                 }
             }
         }

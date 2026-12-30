@@ -8347,3 +8347,22 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   reuse and first-batch capacity (low risk, documented). No format/API change.
 - NEXT: T015 (#1128) precompute the batch INSERT validation plan and cut per-row validation overhead; then
   T016 design note, T017 INSERT paired A/B verification.
+
+### 2026-12-30 — Spec 019 epic #1116: T015 per-batch INSERT validation plan
+
+- `Table.CRUD.cs` dictionary `InsertBatch` validation now builds a per-batch plan once (column names/types,
+  generated flags + generated-column index list, NOT NULL flags, resolved-values scratch array, computed-column
+  flag) and reuses it for every row. The non-computed fast path looks each column up once per row, fills
+  defaults/coercions, observes generated keys from the resolved array (only generated columns), and checks
+  NOT NULL from the array instead of a second `row[col]` dictionary lookup per column; tables with computed
+  columns keep the original two-pass path verbatim. Exact error types/messages/row indexes preserved.
+- New `InsertBatchValidationParityTests` (6 tests): defaults + coercion, NOT NULL exact message/row index,
+  type-mismatch exact message, duplicate PK exact message, computed generated-column fallback, explicit
+  identity-key observation. Targeted validation/generated/constraint/batch suite: 106 run, 0 failed, 1 skipped
+  (pre-existing single-file UNIQUE skip).
+- Profile evidence (ARM64 NOISY, provisional, `--pk-profile-insert` plaintext fixed-width, 100k rows):
+  `validate` 164.4 → **152.3 ms**, `validate-only` 58.8 → **36.3 ms** (13.0% → 8.2%; vs 93.3 ms pre-T013),
+  `encode` ~109 ms (noise), engine **368 B/row** unchanged. Fast path is used for the non-computed benchmark
+  table (computed-column tables fall back). No semantics/format/API change.
+- NEXT: T016 (#1129) design-only batch engine insert with span/slice rows (owner-gated); then T017 (#1130)
+  INSERT paired A/B verification with T013+T014+T015.
