@@ -8642,3 +8642,76 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   63,462 covered; suites 10,933 + 518 + 337 + 99 green under instrumentation); SonarCloud PR #1148 analysis at
   `7644503f` gate **OK** (0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Issues #1149–#1151 closed; epic #1116
   round-2 update posted. No merge/pack/publish performed; PR #1148 stays open for owner review/merge.
+
+### 2026-12-30 — Spec 019 epic #1116 round 3: authoritative PK miss fast path (T034–T035)
+
+- Trigger: profiling the round-2 mixed 70R/20U/10D workload showed point reads on deleted/missing PKs
+  falling through to a full table scan. Same-shape probe (500-row PK table, directory layout,
+  `NoEncryptMode=true`, one storage transaction with 100 pending deletes, 1,000 reads): live parameterized
+  `SELECT ... WHERE id = @id` ~3.9–4.6 ms / ~866–903 B/op; deleted-key read **386.7 ms / 242,644.3 B/op**.
+  Literal/direct reads showed the same shape. Cause: `Table.TrySelectIndexedPointLookup` returned `false` on
+  a B-tree miss or a `null` read of a deferred-delete stale entry, and `SelectInternal` then ran a full table
+  scan (`EvaluateWhere` over every row) just to return empty.
+- T034 (#1152): `src/SharpCoreDB/DataStructures/Table.CRUD.cs` adds shared
+  `TryResolvePrimaryKeyLookupKey`; both `TrySelectIndexedPointLookup` and `SelectInternal` now return empty on
+  an authoritative Columnar PK miss/tombstone instead of scanning. Direct numeric/boolean parameters reuse
+  `value.ToString()` so the `ReadPathAllocationTests` 1,000 B/op ceiling stays green; string/affinity literals
+  still use `TryConvertSimpleWhereKey` (`id = '1.0'`, `' 1 '`, `'abc'` verified); non-binary collations and
+  PageBased keep the legacy predicate fallback. Probe after: deleted-key parameterized read
+  **2.4–2.6 ms / 216.0 B/op** (allocation 242,644 -> 216 B/op; live unchanged).
+- Tests: new `tests/SharpCoreDB.Tests/PrimaryKeyMissingLookupTests.cs` (6 tests: pending/committed deleted and
+  missing keys across parameterized, literal and direct `Table.Select` paths plus reinsert/reopen; SQLite
+  affinity literals; NOCASE PK collation; `Category=Allocation` canary <=25,000 B/op, proved red on pre-change
+  code at 242,644 B/op and green after at 216 B/op). Also re-ran `ReadPathAllocationTests` after tightening
+  the hot-path key conversion (initially 1,016 B/op, fixed back under the 1,000 ceiling).
+- Verification on final code: `SharpCoreDB.CI.slnf -c Release` 0 errors; full core suite **10,963 total / 0
+  failed / 1 documented skip**; allocation category sequential (`-parallelMode none`) **25/25**; EF Core
+  **337/337**; linq2db **99/99**; coverage `tools/measure-coverage.ps1 -Floor 0.18` **PASS 65.20%** (97,382
+  lines / 63,491 covered; core assembly 72.01%; instrumented suites 10,938 + 518 + 337 + 99 green).
+- Mixed 70R/20U/10D benchmark (16 paired reps, 500 rows, 2,000 ops/rep, one transaction/rep; provisional
+  NOISY box):
+  - final archive `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/mixed_workload_20261230_164606.json`:
+    SharpCoreDB median **52,630 ops/s** (32,539–62,379), same-run SQLite median **311,969 ops/s**
+    (99,229–329,728), paired ratio **0.1687x**; counters: record-cache hits 9,909 / misses 6,354 / evictions 0,
+    plan-cache hits 19,613 / misses 15, index-usage-cache hits 20,733 / misses 15, statement-lock-waits 0.
+  - same-session check archive `mixed_workload_20261230_163318.json`: SharpCoreDB median 51,868 ops/s,
+    SQLite same-run median 243,959 ops/s, paired ratio 0.2126x (SQLite reference jitter on NOISY box; Sharp
+    median stable ~52k).
+  - round-2 archive `mixed_workload_20261230_160224.json` was 12,805 ops/s vs same-run SQLite 393,988
+    (0.0325x); the cross-run median move (~4.1x) and ratio move (~5.2–6.5x) are provisional, not a controlled A/B.
+- Docs: `docs/performance/SPEC019_ROUND3_POINT_LOOKUP.md`, `docs/manual/performance.md` §7.13,
+  `docs/CHANGELOG.md` [Unreleased], `docs/INDEX.md`, `specs/019-sqlite-performance-parity/tasks.md`
+  (T034/T035); issues #1152–#1153 under reopened epic #1116. No format/default/encryption/durability/API change;
+  no merge/pack/publish performed. Round 1-2 were merged into `master` in PR #1148; round 3 opened as PR **#1154**
+  against `master` for owner review/merge.
+- SonarCloud PR #1154 gate: pending final push/analysis; record the gate result on the issue/PR.
+- NEXT: literal DML plan reuse, broader provider prepared-statement fast paths and remaining per-statement
+  UPDATE/DELETE overhead; QUIET-box 24-rep confirmation before any final performance claim; owner go/no-go
+  decisions on T016/T027/T028 and review/merge of PR #1154.
+
+### 2026-12-30 — Attached SharpCoreDB patch review + single-file row aliasing fix (issue #1155)
+
+- Reviewed all 15 attached patches (`net10`/`net11` allocator, lazy snapshot, batch transactions, changed-table
+  reload, batch timing, message/content/document/legacy/slot commit retention, MailServer folder counts,
+  derived-cache purge, provider credentials, read-only close). All 15 fail `git apply --check` against the current
+  branch (several target renamed/removed types such as `SharpCoreDBInstancePool` and old line layouts). The allocator
+  fix is already upstream in #1147 (stricter, with page-free undo); most of the rest are MailServer-specific schema
+  retention/instrumentation/purge hooks that do not belong in core. One real general defect in the patch bundle was
+  confirmed on current code.
+- Issue #1155: `SingleFileTable.Insert`/`InsertBatch` stored the caller's `Dictionary<string, object>` instance in
+  `_rowCache`; mutating the input row after insert changed the live cache and PK index while the directory layout had
+  serialized its own copy. Fixed by caching `new Dictionary<string, object>(row, row.Comparer)` (after defaults/auto-id
+  filling so caller-visible filling is preserved). Added `SingleFileRowAliasingTests` (2 tests, proved red before at
+  `Assert.Single` empty because the mutated id no longer matched the index/condition and green after; cache, index and
+  reopen for single and batch inserts). Final verification on that tree: full core suite **10,965 total / 0 failed /
+  1 documented skip**; coverage `tools/measure-coverage.ps1 -Floor 0.18` **PASS 65.20%** (97,384 lines / 63,490
+  covered; core assembly 72.01%; instrumented suites 10,940 + 518 + 337 + 99 green). No
+  format/API/encryption/durability/default change.
+- Patch verdicts: allocator = already fixed/obsolete; read-only close = defensive idea, no current reproduction
+  (single-file read-only hash stayed unchanged for encrypted, AUTOINCREMENT and plaintext probes; provider already
+  refuses writes at `WriteBlockCoreAsync`); provider credentials = stale implementation for removed pool type, and a
+  security-sensitive feature requiring an explicit design on `SharedDatabasePool`; lazy snapshot/changed-only reload
+  = general optimization concepts worth a separate benchmarked task, not correctness fixes and not safe to apply
+  wholesale; batch timing + all MailServer retention/folder-count/purge patches = application-specific hacks with
+  hardcoded table names/schemas/AppContext switches and assembly-metadata marker files; debunked as upstream changes.
+- NEXT: continue round 3 PR #1154 verification/gate; no merge/pack/publish.

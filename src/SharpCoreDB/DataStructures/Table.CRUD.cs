@@ -1729,10 +1729,10 @@ public partial class Table
         if (results.Count == 0 && where != null && this.PrimaryKeyIndex >= 0 && canUseIndex)
         {
             var pkCol = this.Columns[this.PrimaryKeyIndex];
-            if (hasSimpleWhere && simpleWhereColumn == pkCol && simpleWhereValue != null)
+            if (hasSimpleWhere && simpleWhereColumn == pkCol && simpleWhereValue != null &&
+                TryResolvePrimaryKeyLookupKey(simpleWhereValue, out var pkKey, out var authoritativeMiss))
             {
-                var pkVal = simpleWhereValue.ToString() ?? string.Empty;
-                var searchResult = this.Index.Search(pkVal);
+                var searchResult = this.Index.Search(pkKey);
                 if (searchResult.Found)
                 {
                     this.RecordPrimaryKeySeek(1);
@@ -1743,6 +1743,15 @@ public partial class Table
                         var row = DeserializeRow(data, includeInternalRowId: !canSkipInternalRowId);
                         if (row != null) return [row];
                     }
+                }
+
+                // Spec 019 T034: on Columnar storage the PK B-tree is authoritative for a simple,
+                // directly-convertible equality. A miss (or a stale entry pointing at a tombstone) is
+                // the complete answer; only affinity-sensitive literals or PageBased's legacy fallback
+                // need the full table scan below.
+                if (authoritativeMiss)
+                {
+                    return results;
                 }
             }
         }
@@ -6594,6 +6603,73 @@ public partial class Table
     }
 
     /// <summary>
+    /// Spec 019 T034: converts a simple primary-key equality value into the exact string key the PK B-tree
+    /// stores, and reports whether a B-tree miss is authoritative. SQLite-affinity literals that need the
+    /// full predicate (for example <c>id = '1.0'</c> or <c>id = 'abc'</c> on INTEGER) return false so the
+    /// legacy evaluator keeps its answer. PageBased keeps the legacy scan fallback because its legacy
+    /// relocation paths are historically allowed to leave an index entry stale.
+    /// </summary>
+    /// <param name="value">The value half of <c>pk = value</c> (parameter or unquoted literal).</param>
+    /// <param name="indexKey">The string key stored in the PK B-tree.</param>
+    /// <param name="authoritativeMiss">Whether not finding a live row at this key is conclusive.</param>
+    /// <returns>True when the key can be searched in the PK B-tree.</returns>
+    private bool TryResolvePrimaryKeyLookupKey(object value, out string indexKey, out bool authoritativeMiss)
+    {
+        indexKey = string.Empty;
+        authoritativeMiss = false;
+        if (this.PrimaryKeyIndex < 0 || this.PrimaryKeyIndex >= this.ColumnTypes.Count)
+        {
+            return false;
+        }
+
+        var type = this.ColumnTypes[this.PrimaryKeyIndex];
+        if (type == DataType.String)
+        {
+            var collation = this.PrimaryKeyIndex < this.ColumnCollations.Count
+                ? this.ColumnCollations[this.PrimaryKeyIndex]
+                : CollationType.Binary;
+            if (collation != CollationType.Binary)
+            {
+                return false; // collation-aware lookup keeps the legacy route
+            }
+
+            indexKey = value.ToString() ?? string.Empty;
+            authoritativeMiss = this.StorageMode != StorageMode.PageBased;
+            return true;
+        }
+
+        if (type is DataType.Integer or DataType.Long or DataType.Real or DataType.Boolean)
+        {
+            // A parameter already carrying the value type that populates the PK B-tree prints exactly like
+            // that row value, so no re-parse and no second key string are needed on the hot path
+            // (ReadPathAllocationTests' point-read ceiling counts every byte). Cross-type values (for
+            // example bool against an INTEGER column) still take the affinity conversion below.
+            bool directPrimitive =
+                ((type is DataType.Integer or DataType.Long) && value is int or long) ||
+                (type == DataType.Real && value is double or int or long) ||
+                (type == DataType.Boolean && value is bool);
+            if (directPrimitive)
+            {
+                indexKey = value.ToString() ?? string.Empty;
+                authoritativeMiss = this.StorageMode != StorageMode.PageBased;
+                return true;
+            }
+
+            if (!TryConvertSimpleWhereKey(value.ToString() ?? string.Empty, type, out var converted))
+            {
+                return false; // affinity-sensitive literal: the full predicate decides
+            }
+
+            indexKey = converted.ToString() ?? string.Empty;
+            authoritativeMiss = this.StorageMode != StorageMode.PageBased;
+            return true;
+        }
+
+        indexKey = value.ToString() ?? string.Empty;
+        return indexKey.Length > 0;
+    }
+
+    /// <summary>
     /// B8: direct hash-index point lookup for the simple-SELECT fast path
     /// (<c>SELECT … FROM t WHERE indexed_col = @param|literal</c>). Bypasses the WHERE-string
     /// round trip (build a string → parse it again → re-detect the index route). Mirrors
@@ -6613,32 +6689,25 @@ public partial class Table
         // missing key the result is an empty list either way (the B-tree lookup tolerates stale entries: a
         // null read). This branch mirrors that outcome directly from the B-tree and skips the text,
         // auto-hash-index machinery and the dedup/ordering wrappers the legacy chain pays per read.
+        // Spec 019 T034: for a directly-convertible key on Columnar storage, a B-tree miss or tombstoned
+        // slot is answered as empty here instead of making SelectInternal perform a full table scan.
         if (this.PrimaryKeyIndex >= 0 &&
             string.Equals(column, this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
         {
-            if (this.ColumnTypes[this.PrimaryKeyIndex] == DataType.String)
+            if (!TryResolvePrimaryKeyLookupKey(value, out var pkKey, out var authoritativeMiss))
             {
-                var pkCollation = this.PrimaryKeyIndex < this.ColumnCollations.Count
-                    ? this.ColumnCollations[this.PrimaryKeyIndex]
-                    : CollationType.Binary;
-                if (pkCollation != CollationType.Binary)
-                {
-                    return false; // collation-aware lookup keeps the legacy route
-                }
-            }
-
-            var pkKey = value.ToString();
-            if (string.IsNullOrEmpty(pkKey))
-            {
-                return false;
+                return false; // collation-aware or affinity-sensitive lookup keeps the legacy route
             }
 
             var pkSearch = this.Index.Search(pkKey);
             if (!pkSearch.Found)
             {
-                // The B-tree does not know the key (e.g. a page-based PK move that updated the hash index
-                // only): let the legacy chain answer instead of reporting an empty result.
-                return false;
+                if (authoritativeMiss)
+                {
+                    return true; // results is already the empty list
+                }
+
+                return false; // PageBased/non-direct lookup: let the legacy chain answer
             }
 
             var pkEngine = GetOrCreateStorageEngine();
@@ -6647,13 +6716,23 @@ public partial class Table
             var pkData = pkEngine.Read(Name, pkSearch.Value);
             if (pkData == null)
             {
-                return false; // stale B-tree entry (tombstone / superseded slot): legacy decides
+                if (authoritativeMiss)
+                {
+                    return true; // stale B-tree entry (tombstone / superseded slot) answered as empty
+                }
+
+                return false; // legacy decides
             }
 
             bool skipPkRowId = !includeInternalRowId && HasInternalRowId;
             var pkRow = DeserializeRow(pkData, includeInternalRowId: !skipPkRowId);
             if (pkRow == null)
             {
+                if (authoritativeMiss)
+                {
+                    return true;
+                }
+
                 return false;
             }
 

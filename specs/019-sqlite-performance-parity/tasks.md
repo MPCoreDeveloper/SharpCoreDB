@@ -4,17 +4,21 @@
 **Created**: 2026-12-30
 **GitHub issues**: epic **#1116** — children **#1117–#1143** (the map below and each checklist item carry the issue number; every issue body mirrors its guide block).
 
-**Status**: **implemented and acceptance-tested (2026-12-30/31); round 2 delivered.** Phases 1–9 are complete: T004–T009,
+**Status**: **implemented and acceptance-tested (2026-12-30/31); rounds 2 and 3 delivered.** Phases 1–9 are complete: T004–T009,
 T012–T015, T017–T026 and T029 delivered the allocation cuts, paired verdicts, benchmark harnesses and
 documentation; T010/T011 closed measured-not-needed with evidence; T016/T027/T028 delivered design notes only
 (owner go/no-go required before any implementation); T030 closed the acceptance gate. Measurement caveat: every
 benchmark archive was collected on the NOISY ARM64 box and is provisional until the QUIET 24-rep confirmation.
-Build: 0 errors (144 warnings); regression/task canaries 105/105 plus allocation 23/23 (sequential) and gate tests
-6/6; full core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged (floor 18%); SonarCloud PR
-#1148 gate OK (ratings A/A/A, 0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Round 2 (T031–T033, #1149–#1151):
+Round 1 build 0 errors; regression/task canaries 105/105 plus allocation 23/23 (sequential) and gate tests 6/6;
+full core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged; SonarCloud PR #1148 gate OK at
+`7644503f` (ratings A/A/A, 0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Round 2 (T031–T033, #1149–#1151):
 parameterized DML AST cache + structured PK UPDATE/DELETE fast paths; full core suite 10,957/0/1 skip, EF Core
 337/337, linq2db 99/99; probe UPDATE 470 → 37,274 ops/s (1.18 MB → 8.8 KB/op), DELETE 3,446 → 43,555 ops/s
-(166.7 KB → 3.7 KB/op); mixed archive 12,805 ops/s / 0.0325x SQLite (provisional NOISY). Guides for reference are in the "Implementer guides" section below (each block is
+(166.7 KB → 3.7 KB/op); mixed archive 12,805 ops/s / 0.0325x SQLite (provisional NOISY). Round 3 (T034–T035,
+#1152–#1153): authoritative PK miss fast path for simple equality SELECT (deleted/missing key 242,644 → 216 B/op;
+same-shape probe 386.7 → 2.4–2.6 ms / 1,000 reads provisional); full core suite 10,965/0/1 skip, allocation 25/25
+sequential, EF Core 337/337, linq2db 99/99, coverage 65.20% merged; final mixed archive 52,630 ops/s / 0.1687x
+same-run SQLite (same-session check 0.2126x; provisional NOISY). Guides for reference are in the "Implementer guides" section below (each block is
 also mirrored into the matching GitHub issue body).
 
 **Goal**: improve SharpCoreDB CRUD performance versus SQLite honestly on ARM64 (Snapdragon X2 Elite Extreme,
@@ -158,6 +162,20 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
       0.0325x, provisional NOISY); provider archive `provider_paths_20261230_160836.json`;
       `SPEC019_ROUND2_PARAMETERIZED_DML.md`, manual §7.12, CHANGELOG, WORKLOG; SonarCloud PR #1148 gate OK at
       `7644503f` (0 bugs, 0 vulnerabilities, hotspots reviewed 100%).
+
+## Phase 11: Round 3 — authoritative primary-key miss fast path (2026-12-30)
+
+- [x] T034 **#1152** Make a simple PK equality `SELECT` on a missing or deleted key answer empty from the
+      authoritative PK B-tree instead of falling through to a full table scan (`Table.TryResolvePrimaryKeyLookupKey`,
+      `TrySelectIndexedPointLookup`, `SelectInternal`), preserving SQLite affinity literals, non-binary collations
+      and PageBased fallback; deleted-key probe 386.7 ms / 242,644 B/op → 2.4–2.6 ms / 216 B/op; new
+      `PrimaryKeyMissingLookupTests` (6 tests incl. red-before/green-after allocation canary).
+- [x] T035 **#1153** Verify and document round 3: full core 10,965/0/1 skip (includes #1155's 2 tests);
+      allocation 25/25 sequential; EF Core 337/337; linq2db 99/99; coverage 65.20% PASS (core 72.01%); final mixed archive
+      `mixed_workload_20261230_164606.json` 52,630 ops/s / 0.1687x same-run SQLite (check archive 0.2126x;
+      provisional NOISY); `SPEC019_ROUND3_POINT_LOOKUP.md`, manual §7.13, CHANGELOG, WORKLOG, INDEX; round 3 PR
+      #1154 against `master` (rounds 1-2 merged in PR #1148); SonarCloud PR #1154 gate result recorded on the
+      PR/issues after final push.
 
 ## Dependencies
 

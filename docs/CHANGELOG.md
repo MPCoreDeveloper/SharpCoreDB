@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file row aliasing (issue #1155):** `SingleFileTable.Insert` and `InsertBatch` now cache a copy of each caller row dictionary instead of retaining the caller's instance. Mutating or reusing an input dictionary after the insert no longer changes the live cache or desynchronizes the primary-key index (the directory layout already serialized its own copy). Pinned by `SingleFileRowAliasingTests` (cache, index and reopen for both insert paths).
 - **Data loss (issue #1146): the single-file new-block guard no longer rewrites a valid allocation below `FsmBlockEnd` to an unreserved offset after FSM relocation.** Since the dynamic-metadata layout (#345), `GrowFsmBlockAsync` frees the old FSM pages below the relocated block, and `AllocatePages` legitimately returns them for small new blocks. The guard now rejects only an allocated extent that truly overlaps the current FSM block (`[FsmBlockEnd - FsmBlockLength, FsmBlockEnd)`), throws `InvalidDataException` without leaking pages or persisting a block entry, and accepts extents that merely touch the FSM boundary; zero-length blocks keep offset `0` and allocate no pages. Pinned by `FsmRelocationAllocationTests` (`FsmRelocation_NewSmallBlock_UsesFreedOldFsmPages_AndRoundtripsAfterReopen`, `FsmRelocation_AllocationBelowFsmBlockEnd_DoesNotAliasWithFollowingBlock`, `WriteNewBlock_ExtentOverlappingFsmBlock_ThrowsInvalidDataException`, `WriteNewBlock_ExtentAdjacentToFsmBlock_IsAccepted`, `WriteNewBlock_ZeroLength_KeepsOffsetZero`).
 
 ### Changed (performance — Spec 019 SQLite parity epic, provisional on a NOISY ARM64 box)
@@ -38,6 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameterized UPDATE 470 → 37,274 ops/s and 1,180,609 → 8,794 B/op; parameterized DELETE 3,446 → 43,555 ops/s
   and 166,692 → 3,730 B/op. Mixed 70R/20U/10D 16-rep archive: 12,805 ops/s vs same-run SQLite 393,988 (0.0325x;
   still provisional on the NOISY box and far behind prepared plaintext SQLite).
+- **Primary-key point reads (round 3):** a simple primary-key equality `SELECT` on a missing or deleted key now
+  answers empty from the authoritative PK B-tree instead of falling through to a full table scan; live-row
+  allocation is unchanged, numeric/boolean parameters avoid an extra key string, and SQLite affinity literals,
+  non-binary collations and PageBased keep the legacy predicate path. Same-shape probe (500 rows, 100 pending
+  deletes): deleted-key parameterized read 386.7 ms / 242,644 B/op → 2.4–2.6 ms / 216 B/op (provisional NOISY box);
+  mixed 70R/20U/10D 16-rep archive: SharpCoreDB median 52,630 ops/s vs same-run SQLite 311,969 (paired ratio
+  0.1687x; prior round-2 archive 12,805 / 0.0325x, cross-run provisional). No format/encryption/durability/API
+  change.
 - **Providers:** documentation now promotes linq2db `BulkCopy`/`InsertBatchAsync` (1.87x per-row inserts measured)
   and explains EF Core `SaveChanges`/ADO transaction trade-offs; EF Core's literal SQL formatting was kept after
   parameterisation measured slower (1.50x slower UPDATE, 1.26x slower DELETE).
