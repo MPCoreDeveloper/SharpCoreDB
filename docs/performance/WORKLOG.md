@@ -8201,3 +8201,40 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   layout marker and the store's log, lines 56 and 64, from `df7c8cf1`). Fixed at the sink: `DatabaseFileLock.LockFileExists`
   (the reviewed open probe, now `internal` and parameterised on the path) is called from the layout check instead, so
   there is one probe in the repository and no `File.Exists` on a path derived from the caller's database path.
+
+### 2026-12-30 — ARM64 SQLite-improvement research: measured per-read SQL overhead, INSERT/UPDATE allocation map, prioritised plan
+
+- Session: research on the Snapdragon X2 Elite ARM64 box (ASUS Zenbook A16, X2E94100, 18 cores up to 4.8 GHz,
+  47.6 GB, Windows 11 ARM64 build 28000, .NET 11.0.1) against 2.3.22 (`c8b8bcf0`). Report:
+  `docs/performance/SQLITE_PERFORMANCE_IMPROVEMENT_RESEARCH_2026-12-30.md`. No engine change committed.
+- Evidence gathered: comparative harness ladder / `--pk` / `--pk-default` 8-rep / `--pk-default-batch` /
+  `--readtest` (SQL 374,263 vs Direct 794,963 ops/s, 2.12x) / `--pk-prepared` (raw 221,310 vs prepared 1,628,479
+  ops/s, 7.36x cold) / `--update-parse-cost` (dictionary 240 B, profiler stamp 73.7 ns enabled vs 5.3 ns
+  disabled) / stage profiles `--pk-profile-insert|--pk-profile|--pk-profile-delete|--pk-profile-enc|
+  --pk-profile-delete-enc` plus a temporary internals probe (AssemblyName SharpCoreDB.Tests, not committed).
+- Hard finding (deterministic allocation, prototype reverted): `Table.IndexUsage.cs:RecordPrimaryKeySeek` rebuilds
+  the PK catalogue index-name list via `IndexCatalog.DescribeWithKey` on EVERY indexed PK point read — 504 B and
+  ~0.60 µs/read. Caching the name list (invalidated with the index-usage map) dropped `RecordPrimaryKeySeek` to
+  0 B/op, `Table.TrySelectIndexedPointLookup` 1,446 -> 942 B/op, SQL `db.ExecuteQuery` 1,872 -> 1,368 B/op.
+  Adding plan-cached `UseConnection` scope + removing `Columns.Any` closures and `Values.Any` in
+  `NormalizeTemporalRows` took SQL point read to 1,240 B/op (-34% vs baseline; Direct API floor 854 B/op).
+- INSERT profile (plaintext fixed-width ARM): validate 33.6% (validate-only 12.4% + encode 20.2%), index-maint
+  15.7% (hash-index 8.3%, 16.1 MB/100k), engine-write 6.0% at 453 B/row plaintext / 621 B/row at-rest. Probe
+  confirms the PK table maintains two hash indexes (`id`, `name`) plus the PK B-tree — the PK hash index is a
+  candidate redundancy to remove or repurpose.
+- Box-noise evidence: identical v2.3.22 ladder binary gave SQL INSERT 166,693 then 291,586; SQLite itself jumped
+  517K -> 820K INSERT in another 3-rep run of the same binary; at-rest UPDATE per-reps 873,911 / 374,750 / 346,572
+  — the 4.67x at-rest "tax" is a fast/slow mode, not a uniform tax. Quiet gate NOISY (Balanced plan, WSearch/
+  SysMain/DiagTrack, no effective Defender exclusion, build servers, non-elevated). Every future cell needs the
+  quiet box + interleaved pooled reps + sign test (plan/Crud parity rule).
+- Plan in report: P0 measurement hygiene; P1 READ SQL path cuts (PK-name cache, plan-cached scope, closure/LINQ
+  removal, validated-simple-plan cache, optional numeric PK span search); P2 INSERT (drop redundant PK hash index,
+  hash-index growth/pooled key slices, validation plan, batch encode buffer); P3 UPDATE/DELETE tails (storage
+  buffered-overwrite copy policy for one batch scratch, DELETE without payload decrypt with canary, second-flush
+  attribution, interleaved at-rest tax A/B); P4 SQL/ORM/mixed (prepared/batch promotion, compiled WHERE,
+  projection-before-decode, range-invalidation read cache, EventCounters, mixed workload); P5 structural
+  (integer PK B-tree, span insert API, DELETE slot reuse). Rails unchanged: no encryption/dedurability/default
+  weakening, no fixed-width flip, no format change, no Vector<T>.
+- NEXT: (1) implement P1 on a quiet box with allocation canaries + paired `--pk-default` READ verification;
+  (2) run `SHARPCOREDB_PK_AB_ARM_A=plain` / `B=tuned` interleaved A/B on the quiet box to settle the at-rest
+  UPDATE tax; (3) measure P2 candidates one at a time (PK hash-index removal first).

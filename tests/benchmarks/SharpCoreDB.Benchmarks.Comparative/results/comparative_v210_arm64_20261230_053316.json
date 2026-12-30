@@ -1,0 +1,72 @@
+{
+  "SharpCoreDB (SQL)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.4097133,
+    "InsertOpsPerSec": 244073,
+    "ReadTime": 0.0582843,
+    "ReadOpsPerSec": 171572,
+    "UpdateTime": 0.043114,
+    "UpdateOpsPerSec": 231943,
+    "DeleteTime": 0.0282079,
+    "DeleteOpsPerSec": 354510,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SharpCoreDB (Direct)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.2454838,
+    "InsertOpsPerSec": 407358,
+    "ReadTime": 0.0369495,
+    "ReadOpsPerSec": 270639,
+    "UpdateTime": 0.0317948,
+    "UpdateOpsPerSec": 314516,
+    "DeleteTime": 0.021277,
+    "DeleteOpsPerSec": 469991,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "SharpCoreDB (StructRow)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.2331746,
+    "InsertOpsPerSec": 428863,
+    "ReadTime": 0.0367752,
+    "ReadOpsPerSec": 271922,
+    "UpdateTime": 0,
+    "UpdateOpsPerSec": 0,
+    "DeleteTime": 0,
+    "DeleteOpsPerSec": 0,
+    "UpdateMeasured": false,
+    "DeleteMeasured": false
+  },
+  "SQLite": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.2147308,
+    "InsertOpsPerSec": 465699,
+    "ReadTime": 0.0276826,
+    "ReadOpsPerSec": 361237,
+    "UpdateTime": 0.0066004,
+    "UpdateOpsPerSec": 1515059,
+    "DeleteTime": 0.004494,
+    "DeleteOpsPerSec": 2225189,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  },
+  "LiteDB": {
+    "Reps": 1,
+    "SqlitePragmas": null,
+    "InsertTime": 0.9379802,
+    "InsertOpsPerSec": 106612,
+    "ReadTime": 0.2129122,
+    "ReadOpsPerSec": 46967,
+    "UpdateTime": 0.4335167,
+    "UpdateOpsPerSec": 23067,
+    "DeleteTime": 0.3527142,
+    "DeleteOpsPerSec": 28351,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true
+  }
+}
