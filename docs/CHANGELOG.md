@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   §9); old benchmark tables were marked historical; active version/install labels were aligned to **2.3.22**
   across manual, package READMEs and examples.
 
+### Changed (coverage tooling)
+
+- **Functional package measured by its own suite in the CI coverage job:** `tools/measure-coverage.ps1` now
+  includes `SharpCoreDB.Functional.Tests` in its default five projects, and `codecov.yml`'s header matches the
+  five suites. The Functional.Tests suite (99 tests) lifts `SharpCoreDB.Functional` line coverage from 9.68% to
+  **67.53%** and the merged rate from 65.20% to **65.48%** (`97,416` lines / `63,785` covered), and closes the
+  `codecov/patch` gap where new `FunctionalDb` UNWRAP lines were not exercised by the four older CI coverage
+  suites. `tools/measure-coverage.ps1 -SelfTest` remains green (10/10).
+
 ### Fixed
 
 - **Functional SQL `UNWRAP ... AS alias DEFAULT` lost its default:** the row carried the alias column while

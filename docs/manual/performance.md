@@ -580,15 +580,15 @@ DELETE ~3,400 -> ~43,000 ops/s, mixed workload 0.0039x -> 0.1687x SQLite, delete
 (§7.11–§7.13) — while INSERT/READ fair-PK stayed at the morning level. No cross-session absolute number is a
 verdict; a 24-rep QUIET-box confirmation remains required before any final performance claim.
 
-Verification after the fix (latest after the Functional UNWRAP fix and docs audit): full core suite **10,966 total
-/ 0 failed / 1 documented skip**; coverage
+Verification after the fix (latest after the Functional UNWRAP fix, docs audit and five-suite coverage update):
+full core suite **10,966 total / 0 failed / 1 documented skip**; coverage
 `tools/measure-coverage.ps1 -Floor 0.18 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
-**PASS 65.20%** (97,417 lines / 63,517 covered; core 72.02%; EF Core 337/337; linq2db 99/99); Functional
-**99/99**, Functional.Dapper 3/3, Functional.EntityFrameworkCore 3/3; `SharpCoreDB.CI.slnf` build 0 errors;
-`dotnet format whitespace --verify-no-changes` on changed C# files clean; SonarCloud PR #1156 gate **OK** at
-`469ee272` (A/A/A, 0 open vulnerabilities, 0.0% new duplication, 100% hotspots reviewed; the new head is pending
-analysis). The T025-fix run itself measured 65.21% (97,407 / 63,516) before the new Functional test was added.
-Full evidence: `docs/performance/WORKLOG.md`, `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` §5,
+**PASS 65.48%** (97,416 lines / 63,785 covered over five suites; core 72.02%; Functional 67.53%; EF Core
+337/337; linq2db 99/99); Functional **99/99**, Functional.Dapper 3/3, Functional.EntityFrameworkCore 3/3;
+`SharpCoreDB.CI.slnf` build 0 errors; `dotnet format whitespace --verify-no-changes` on changed C# files clean;
+SonarCloud PR #1158 gate **OK** at `650a5621` (A/A/A, 0 open vulnerabilities, 0.0% new duplication, 100% hotspots
+reviewed). The T025-fix run itself measured 65.21% (97,407 / 63,516) before the new Functional test and suite
+were added. Full evidence: `docs/performance/WORKLOG.md`, `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` §5,
 `docs/performance/DOCUMENTATION_AUDIT_2026-12-30.md`, `docs/CHANGELOG.md` `[Unreleased]`.
 
 

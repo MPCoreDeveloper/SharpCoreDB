@@ -17,11 +17,13 @@ updated, what is deliberately historical, and where the current numbers live.
   pre-T025 control 1.098x/1.769x).
 - **Final verification after the fix and the Functional/docs round:** core suite **10,966 / 0 failed / 1 documented
   skip**; Functional **99/99**, Functional.Dapper 3/3, Functional.EntityFrameworkCore 3/3, Functional.Linq2DB 99/99;
-  coverage **PASS 65.20%** (`97,417` lines / `63,517` covered; SharpCoreDB 72.02%; EF Core 337/337; linq2db 99/99;
-  the T025-fix run itself measured 65.21% / `97,407` / `63,516` before the new Functional test); CI solution filter
-  build 0 errors; `dotnet format whitespace --verify-no-changes` clean; SonarCloud PR #1156 gate **OK** at
-  `469ee272` (A/A/A, 0 vulnerabilities, 0.0% new duplication, 100% hotspots reviewed; the new head is pending
-  analysis).
+  coverage **PASS 65.48%** over five suites (`97,416` lines / `63,785` covered; SharpCoreDB 72.02%; Functional
+  67.53%; EF Core 337/337; linq2db 99/99). `tools/measure-coverage.ps1` now includes `SharpCoreDB.Functional.Tests`
+  in its default CI projects so Functional package changes are measured by their own suite (the prior four-suite
+  run measured 65.21% at the T025 fix, 65.20% before the Functional suite was added, and left new `FunctionalDb`
+  lines uncovered in `codecov/patch`); CI solution filter build 0 errors; `dotnet format whitespace
+  --verify-no-changes` clean; SonarCloud PR #1158 gate **OK** at `650a5621` (A/A/A, 0 vulnerabilities, 0.0% new
+  duplication, 100% hotspots reviewed).
 
 ## Updated active documents
 

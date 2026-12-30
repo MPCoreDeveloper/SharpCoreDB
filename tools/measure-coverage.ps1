@@ -47,10 +47,12 @@
     (Category!=Debug&Category!=Manual&Category!=Performance).
 
 .PARAMETER Projects
-    Test projects to measure, relative to the repository root. Default the four suites CI runs
+    Test projects to measure, relative to the repository root. Default the five suites CI runs
     (SharpCoreDB.Tests, SharpCoreDB.VectorSearch.Tests, SharpCoreDB.EntityFrameworkCore.Tests,
-    SharpCoreDB.Functional.Linq2DB.Tests). The linq2db suite was left out until 2026-11-17, so the adapter
-    assembly it covers counted as 0% covered — or, since it was never loaded by the other suites, not at all.
+    SharpCoreDB.Functional.Tests, SharpCoreDB.Functional.Linq2DB.Tests). The linq2db suite was left out until
+    2026-11-17, so the adapter assembly it covers counted as 0% covered — or, since it was never loaded by the
+    other suites, not at all; SharpCoreDB.Functional.Tests was added on 2026-12-30 so Functional package changes
+    are measured by their own suite (the adapter suite alone left the new UNWRAP helper lines uncovered).
 
 .PARAMETER OutputDirectory
     Where the Cobertura reports are written, relative to the repository root. Default artifacts/coverage.
@@ -83,6 +85,7 @@ param(
         'tests/SharpCoreDB.Tests/SharpCoreDB.Tests.csproj',
         'tests/SharpCoreDB.VectorSearch.Tests/SharpCoreDB.VectorSearch.Tests.csproj',
         'tests/SharpCoreDB.EntityFrameworkCore.Tests/SharpCoreDB.EntityFrameworkCore.Tests.csproj',
+        'tests/SharpCoreDB.Functional.Tests/SharpCoreDB.Functional.Tests.csproj',
         'tests/SharpCoreDB.Functional.Linq2DB.Tests/SharpCoreDB.Functional.Linq2DB.Tests.csproj'
     ),
     [string]$OutputDirectory = 'artifacts/coverage',
