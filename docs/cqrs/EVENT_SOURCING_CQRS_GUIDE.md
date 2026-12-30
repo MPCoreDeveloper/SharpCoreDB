@@ -53,14 +53,18 @@ var provider = services.BuildServiceProvider();
 var factory = provider.GetRequiredService<DatabaseFactory>();
 
 var db = factory.Create("orders.scdb", "change-me");
-var eventStore = new SharpCoreDbEventStore(db);              // tables are created on first use
-var snapshotStore = new SharpCoreDbSnapshotStore(db);        // optional snapshot table
+var eventStore = new SharpCoreDbEventStore(db);              // creates event + snapshot tables on first use
 ```
 
-`SharpCoreDbEventStore` creates `scdb_event_store_events` (or the table name you pass) on first use; the
-default snapshot table is `scdb_snapshots`. The persistent store calls `Flush()`/`ForceSave()` per append, so
-an acknowledged event survives a restart. `InMemoryEventStore` and `InMemorySnapshotStore` implement the same
-contracts for tests and lightweight scenarios.
+`SharpCoreDbEventStore` creates `scdb_event_store_events` (or the table name you pass) and its own snapshot
+table `scdb_event_store_events_snapshots` (or `<tableName>_snapshots`) on first use. Its
+`SaveSnapshotAsync`/`LoadSnapshotAsync` methods — and therefore `LoadWithSnapshotAsync`,
+`ApplySnapshotPolicyAsync` and the examples below — read and write that event-store snapshot table, so no
+separate snapshot-store instance is needed for this flow. `SharpCoreDbSnapshotStore` is the standalone
+`ISnapshotStore` implementation backed by the separate `scdb_snapshots` table for applications that inject an
+`ISnapshotStore` into their own snapshot pipeline. The persistent event store calls `Flush()`/`ForceSave()` per
+append, so an acknowledged event survives a restart. `InMemoryEventStore` and `InMemorySnapshotStore` implement
+the same contracts for tests and lightweight scenarios.
 
 ### 3.2 Define events and an aggregate
 
@@ -542,7 +546,7 @@ is that the stream's `expectedVersion` check and the event append must share one
 | Per-stream order | `AppendEventsAsync` assigns `stream_sequence` 1..N under the store lock; `ReadStreamAsync` returns ascending sequence |
 | Global order | `global_sequence` is assigned across streams; `ReadAllAsync` is the projection feed |
 | Optimistic concurrency | `TryAppendEvent(s)Async` compares `expectedVersion` with stream length under the write lock and writes atomically or not at all |
-| Persistence | `SharpCoreDbEventStore` and `SharpCoreDbSnapshotStore` write through SharpCoreDB tables; events survive reopen and store recreation |
+| Persistence | `SharpCoreDbEventStore` writes events to `scdb_event_store_events` and its snapshots to `scdb_event_store_events_snapshots` (the standalone `SharpCoreDbSnapshotStore` uses `scdb_snapshots`); events survive reopen and store recreation |
 | Snapshots | Optional, derived and non-transactional with the append; a stale/missing snapshot is corrected by replaying later events |
 | Projection delivery | At-least-once per batch; projections must be idempotent because a crash after projection write but before checkpoint save replays the batch |
 | Outbox delivery | At-least-once with exponential backoff and a dead-letter table; the publisher must be idempotent on `MessageId` |
