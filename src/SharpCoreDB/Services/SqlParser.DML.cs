@@ -6138,14 +6138,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     {
         var map = new Dictionary<string, CollationType>(StringComparer.OrdinalIgnoreCase);
         var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var table in tables.Values)
+        // Tests and extensions may hand in mocked or custom ITable implementations without schema state (strict
+        // Moq mocks throw on an unexpected Columns call); only the engine's concrete tables carry column collations.
+        foreach (var table in tables.Values.Where(static table => table is Table or SingleFileTable or SharpCoreDB.Storage.Mvcc.MvccTable))
         {
-            // Tests and extensions may hand in mocked or custom ITable implementations without schema state (strict
-            // Moq mocks throw on an unexpected Columns call); only the engine's concrete tables carry column collations.
-            if (table is Table or SingleFileTable or SharpCoreDB.Storage.Mvcc.MvccTable)
-            {
-                CollectTableCollations(table, map, ambiguous);
-            }
+            CollectTableCollations(table, map, ambiguous);
         }
 
         return name => !ambiguous.Contains(name) && map.TryGetValue(name, out var collation)
