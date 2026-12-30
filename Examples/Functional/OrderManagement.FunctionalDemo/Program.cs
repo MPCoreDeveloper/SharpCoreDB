@@ -4,10 +4,13 @@
 // </copyright>
 
 using Microsoft.Extensions.DependencyInjection;
+using OrderManagement.FunctionalDemo;
 using SharpCoreDB;
 using SharpCoreDB.Functional;
 using SharpCoreDB.Interfaces;
 using static SharpCoreDB.Functional.Prelude;
+
+const string OrdersTable = "Orders";
 
 Console.WriteLine("SharpCoreDB.Functional order workflow demo");
 Console.WriteLine();
@@ -41,7 +44,7 @@ try
         new OrderRow { Id = 3, CustomerName = "Linus Torvalds", Email = "linus@example.com", Total = 75.50m, Status = "Confirmed" },
     })
     {
-        var inserted = await fdb.InsertAsync("Orders", order);
+        var inserted = await fdb.InsertAsync(OrdersTable, order);
         inserted.Match(
             Succ: _ => Console.WriteLine($"   inserted order {order.Id}"),
             Fail: error => Console.WriteLine($"   insert failed for order {order.Id}: {error.Message}"));
@@ -49,14 +52,14 @@ try
 
     Console.WriteLine();
     Console.WriteLine("2. Optional lookup and Option chaining");
-    var found = await fdb.GetByIdAsync<OrderRow>("Orders", 1);
+    var found = await fdb.GetByIdAsync<OrderRow>(OrdersTable, 1);
     var foundName = found
         .Map(order => order.CustomerName)
         .Bind(name => string.IsNullOrWhiteSpace(name) ? Option<string>.None : Option<string>.Some(name))
         .IfNone("unknown customer");
     Console.WriteLine($"   order 1 customer: {foundName}");
 
-    var missing = await fdb.GetByIdAsync<OrderRow>("Orders", 999);
+    var missing = await fdb.GetByIdAsync<OrderRow>(OrdersTable, 999);
     Console.WriteLine($"   order 999 exists: {missing.IsSome}");
     Console.WriteLine($"   order 999 label: {missing.Map(order => order.Status).IfNone("not found")}");
 
@@ -64,7 +67,7 @@ try
     Console.WriteLine("3. Confirm an order through Option -> Fin -> UpdateAsync");
     var confirm = found.Map(order => order with { Status = "Confirmed" });
     var saved = await confirm.Match(
-        Some: order => fdb.UpdateAsync("Orders", order.Id, order),
+        Some: order => fdb.UpdateAsync(OrdersTable, order.Id, order),
         None: () => Task.FromResult(Fin<Unit>.Fail(Error.New("Order 1 was not found."))));
     saved.Match(
         Succ: _ => Console.WriteLine("   order 1 confirmed"),
@@ -102,16 +105,16 @@ try
     Console.WriteLine();
     Console.WriteLine("6. Count and delete");
     var confirmedCount = await fdb.CountAsync(
-        "Orders",
+        OrdersTable,
         "Status = @status",
         new Dictionary<string, object?> { ["status"] = "Confirmed" });
     Console.WriteLine($"   confirmed orders: {confirmedCount}");
 
-    var deleted = await fdb.DeleteAsync("Orders", 2);
+    var deleted = await fdb.DeleteAsync(OrdersTable, 2);
     deleted.Match(
         Succ: _ => Console.WriteLine("   order 2 deleted"),
         Fail: error => Console.WriteLine($"   delete failed: {error.Message}"));
-    Console.WriteLine($"   remaining orders: {await fdb.CountAsync("Orders")}");
+    Console.WriteLine($"   remaining orders: {await fdb.CountAsync(OrdersTable)}");
     Console.WriteLine();
     Console.WriteLine("Functional demo complete.");
 }
@@ -133,20 +136,4 @@ finally
     {
         // Best-effort cleanup of the temporary demo database.
     }
-}
-
-public sealed record OrderRow
-{
-    public int Id { get; set; }
-    public string CustomerName { get; set; } = string.Empty;
-    public string? Email { get; set; }
-    public decimal Total { get; set; }
-    public string Status { get; set; } = "Draft";
-}
-
-public sealed record ContactRow
-{
-    public int Id { get; set; }
-    public string Name { get; set; } = string.Empty;
-    public string SafeEmail { get; set; } = string.Empty;
 }

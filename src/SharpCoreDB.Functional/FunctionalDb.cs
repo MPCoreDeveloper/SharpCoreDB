@@ -232,39 +232,36 @@ public sealed class FunctionalDb(IDatabase inner)
     {
         foreach (var unwrap in result.UnwrapMappings)
         {
-            if (unwrap.DefaultValue is null)
+            if (unwrap.DefaultValue is not null)
             {
-                continue;
+                ApplyUnwrapDefault(row, unwrap);
+            }
+        }
+    }
+
+    private static void ApplyUnwrapDefault(
+        Dictionary<string, object> row,
+        FunctionalSqlTranslator.UnwrapMapping unwrap)
+    {
+        // The translator rewrites `UNWRAP Email AS SafeEmail` to `Email AS SafeEmail`, so the row
+        // carries the alias, not the source column name. Mutate the existing alias key (keeping
+        // its casing) rather than writing back to unwrap.Column, which would leave the alias blank.
+        var aliasKey = row.Keys.FirstOrDefault(
+            key => string.Equals(key, unwrap.Alias, StringComparison.OrdinalIgnoreCase));
+        if (aliasKey is not null)
+        {
+            if (IsSemanticNone(row[aliasKey]))
+            {
+                row[aliasKey] = unwrap.DefaultValue!;
             }
 
-            // The translator rewrites `UNWRAP Email AS SafeEmail` to `Email AS SafeEmail`, so the row
-            // carries the alias, not the source column name. Mutate the existing alias key (keeping
-            // its casing) rather than writing back to unwrap.Column, which would leave the alias blank.
-            string? aliasKey = null;
-            foreach (var key in row.Keys)
-            {
-                if (string.Equals(key, unwrap.Alias, StringComparison.OrdinalIgnoreCase))
-                {
-                    aliasKey = key;
-                    break;
-                }
-            }
+            return;
+        }
 
-            if (aliasKey is not null)
-            {
-                if (IsSemanticNone(row[aliasKey]))
-                {
-                    row[aliasKey] = unwrap.DefaultValue;
-                }
-
-                continue;
-            }
-
-            // Fallback for engines that return the source column name instead of the alias.
-            if (TryGetValueIgnoreCase(row, unwrap.Column, out var value) && IsSemanticNone(value))
-            {
-                row[unwrap.Alias] = unwrap.DefaultValue;
-            }
+        // Fallback for engines that return the source column name instead of the alias.
+        if (TryGetValueIgnoreCase(row, unwrap.Column, out var value) && IsSemanticNone(value))
+        {
+            row[unwrap.Alias] = unwrap.DefaultValue!;
         }
     }
 
