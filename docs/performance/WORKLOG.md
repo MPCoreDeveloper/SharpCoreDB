@@ -8398,3 +8398,22 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   suite / coverage / ApiCompat / QUIET confirmation / Sonar gate remain for T030. T016 stays owner-gated.
 - NEXT: US4 T018 (#1131) measure the interleaved at-rest tax and attribute the second `db.Flush()`; then
   T019/T020/T021.
+
+### 2026-12-30 — Spec 019 epic #1116: T018 at-rest tax measured and second flush attributed
+
+- Interleaved `--pk-ab` A=plain (fixed-width plaintext) vs B=tuned (fixed-width at-rest encrypted), **16 paired
+  reps**, archive `pk_ab_plain_tuned_20261230_113401.json` plus per-rep raw log; NOISY box provisional.
+  Medians A→B and paired B/A (range, sign test): INSERT 639,502→518,304 = 0.86x (0.73–1.10, p 0.0042, tax
+  ~1.16x); READ 261,172→363,318 = 1.26x (0.65–2.04, p 0.0042, no at-rest tax observed — reported honestly);
+  UPDATE 1,249,592→742,578 = **0.76x (0.21–2.71, p 0.0042**, tax ~1.32x median, bimodal);
+  DELETE 4,816,878→1,681,321 = **0.51x (0.11–3.47, p 0.0213**, tax ~1.95x median, wide tails). Per-rep values
+  recorded in `docs/performance/SPEC019_T018_AT_REST_TAX_VERDICT.md`; a single 4.67x tax is not supported.
+- Flush attribution: `--pk-profile-enc`, `--pk-profile-delete-enc`, `--pk-profile`, `--pk-profile-delete`
+  all show **`db-flush` 0.0 ms and `wal-flush` 0.0 ms** — `ExecuteBatchSQL` already committed
+  (`storage.CommitSync` + `FlushTransactionBuffer`), so the second `db.Flush()` inside the timed window is
+  not a real fsync cost. `commit` 9.3→11.9 ms (UPDATE) and 12.9→16.7 ms (DELETE), `row-locate` 25.4→28.0 ms
+  / 0.6→7.4 ms, `engine-write` 3.8→5.8 ms; `parse` dominates the SQL-statement shape (71.8%/52.8% at-rest).
+- Recommendation: **T019 GO** (encrypted UPDATE per-row buffer allocation justified); **T020 GO for gated
+  evaluation** with strict PK-slot proof and decrypt fallback (DELETE at-rest tax larger); no work on the
+  second flush; no engine change in T018. NEXT: T019 (#1132) reduce encrypted contiguous UPDATE per-row
+  buffer allocation; T020 (#1133) evaluated next; T021 (#1134) UPDATE/DELETE paired A/B verdict.
