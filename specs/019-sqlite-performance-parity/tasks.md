@@ -16,7 +16,7 @@ parameterized DML AST cache + structured PK UPDATE/DELETE fast paths; full core 
 337/337, linq2db 99/99; probe UPDATE 470 → 37,274 ops/s (1.18 MB → 8.8 KB/op), DELETE 3,446 → 43,555 ops/s
 (166.7 KB → 3.7 KB/op); mixed archive 12,805 ops/s / 0.0325x SQLite (provisional NOISY). Round 3 (T034–T035,
 #1152–#1153): authoritative PK miss fast path for simple equality SELECT (deleted/missing key 242,644 → 216 B/op;
-same-shape probe 386.7 → 2.4–2.6 ms / 1,000 reads provisional); full core suite 10,963/0/1 skip, allocation 25/25
+same-shape probe 386.7 → 2.4–2.6 ms / 1,000 reads provisional); full core suite 10,965/0/1 skip, allocation 25/25
 sequential, EF Core 337/337, linq2db 99/99, coverage 65.20% merged; final mixed archive 52,630 ops/s / 0.1687x
 same-run SQLite (same-session check 0.2126x; provisional NOISY). Guides for reference are in the "Implementer guides" section below (each block is
 also mirrored into the matching GitHub issue body).
@@ -170,8 +170,8 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
       `TrySelectIndexedPointLookup`, `SelectInternal`), preserving SQLite affinity literals, non-binary collations
       and PageBased fallback; deleted-key probe 386.7 ms / 242,644 B/op → 2.4–2.6 ms / 216 B/op; new
       `PrimaryKeyMissingLookupTests` (6 tests incl. red-before/green-after allocation canary).
-- [x] T035 **#1153** Verify and document round 3: full core 10,963/0/1 skip; allocation 25/25 sequential; EF Core
-      337/337; linq2db 99/99; coverage 65.20% PASS (core 72.01%); final mixed archive
+- [x] T035 **#1153** Verify and document round 3: full core 10,965/0/1 skip (includes #1155's 2 tests);
+      allocation 25/25 sequential; EF Core 337/337; linq2db 99/99; coverage 65.20% PASS (core 72.01%); final mixed archive
       `mixed_workload_20261230_164606.json` 52,630 ops/s / 0.1687x same-run SQLite (check archive 0.2126x;
       provisional NOISY); `SPEC019_ROUND3_POINT_LOOKUP.md`, manual §7.13, CHANGELOG, WORKLOG, INDEX; round 3 PR
       #1154 against `master` (rounds 1-2 merged in PR #1148); SonarCloud PR #1154 gate result recorded on the

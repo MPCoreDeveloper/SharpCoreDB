@@ -72,12 +72,13 @@ No on-disk format, encryption, durability, fixed-width default, SQL surface or p
 
 Verification on the final code:
 
-- Full core suite (`Category!=Debug&Category!=Manual&Category!=Performance`): **10,963 total / 0 failed /
-  1 documented skip**; allocation category sequential (`-parallelMode none`): **25/25**.
+- Full core suite (`Category!=Debug&Category!=Manual&Category!=Performance`): **10,965 total / 0 failed /
+  1 documented skip** (the extra 2 tests are `SingleFileRowAliasingTests` for issue #1155, see WORKLOG);
+  allocation category sequential (`-parallelMode none`): **25/25**.
 - EF Core **337/337**; linq2db **99/99**; coverage
   `tools/measure-coverage.ps1 -Floor 0.18 -Filter "Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`
-  **PASS 65.20% merged** (97,382 lines / 63,491 covered; core `SharpCoreDB` assembly 72.01%; four suites
-  green under instrumentation: 10,938 + 518 + 337 + 99). `SharpCoreDB.CI.slnf -c Release` build 0 errors.
+  **PASS 65.20% merged** (97,384 lines / 63,490 covered; core `SharpCoreDB` assembly 72.01%; four suites
+  green under instrumentation: 10,940 + 518 + 337 + 99). `SharpCoreDB.CI.slnf -c Release` build 0 errors.
 - Round 1-2 were merged to `master` in PR #1148; round 3 is opened as PR #1154 against `master`. SonarCloud
   PR #1154 quality gate result is recorded on the issue/PR after the final push (no merge/pack/publish was
   performed).

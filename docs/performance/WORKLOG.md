@@ -8688,3 +8688,30 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - NEXT: literal DML plan reuse, broader provider prepared-statement fast paths and remaining per-statement
   UPDATE/DELETE overhead; QUIET-box 24-rep confirmation before any final performance claim; owner go/no-go
   decisions on T016/T027/T028 and review/merge of PR #1154.
+
+### 2026-12-30 — Attached SharpCoreDB patch review + single-file row aliasing fix (issue #1155)
+
+- Reviewed all 15 attached patches (`net10`/`net11` allocator, lazy snapshot, batch transactions, changed-table
+  reload, batch timing, message/content/document/legacy/slot commit retention, MailServer folder counts,
+  derived-cache purge, provider credentials, read-only close). All 15 fail `git apply --check` against the current
+  branch (several target renamed/removed types such as `SharpCoreDBInstancePool` and old line layouts). The allocator
+  fix is already upstream in #1147 (stricter, with page-free undo); most of the rest are MailServer-specific schema
+  retention/instrumentation/purge hooks that do not belong in core. One real general defect in the patch bundle was
+  confirmed on current code.
+- Issue #1155: `SingleFileTable.Insert`/`InsertBatch` stored the caller's `Dictionary<string, object>` instance in
+  `_rowCache`; mutating the input row after insert changed the live cache and PK index while the directory layout had
+  serialized its own copy. Fixed by caching `new Dictionary<string, object>(row, row.Comparer)` (after defaults/auto-id
+  filling so caller-visible filling is preserved). Added `SingleFileRowAliasingTests` (2 tests, proved red before at
+  `Assert.Single` empty because the mutated id no longer matched the index/condition and green after; cache, index and
+  reopen for single and batch inserts). Final verification on that tree: full core suite **10,965 total / 0 failed /
+  1 documented skip**; coverage `tools/measure-coverage.ps1 -Floor 0.18` **PASS 65.20%** (97,384 lines / 63,490
+  covered; core assembly 72.01%; instrumented suites 10,940 + 518 + 337 + 99 green). No
+  format/API/encryption/durability/default change.
+- Patch verdicts: allocator = already fixed/obsolete; read-only close = defensive idea, no current reproduction
+  (single-file read-only hash stayed unchanged for encrypted, AUTOINCREMENT and plaintext probes; provider already
+  refuses writes at `WriteBlockCoreAsync`); provider credentials = stale implementation for removed pool type, and a
+  security-sensitive feature requiring an explicit design on `SharedDatabasePool`; lazy snapshot/changed-only reload
+  = general optimization concepts worth a separate benchmarked task, not correctness fixes and not safe to apply
+  wholesale; batch timing + all MailServer retention/folder-count/purge patches = application-specific hacks with
+  hardcoded table names/schemas/AppContext switches and assembly-metadata marker files; debunked as upstream changes.
+- NEXT: continue round 3 PR #1154 verification/gate; no merge/pack/publish.
