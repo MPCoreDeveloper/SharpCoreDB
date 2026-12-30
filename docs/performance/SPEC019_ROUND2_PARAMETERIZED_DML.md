@@ -68,7 +68,9 @@ No on-disk format, encryption, durability, fixed-width default, SQL surface or p
   before the change 1.18 MB / 166 KB). The test is red on the pre-change tree.
 
 Verification: full core suite **10,957 total / 0 failed / 1 documented skip**; EF Core **337/337**;
-linq2db **99/99**; new tests **6/6**.
+linq2db **99/99**; new tests **6/6**; coverage measurement `tools/measure-coverage.ps1 -Floor 0.18` **PASS
+65.19%** (97,351 lines / 63,462 covered; all four suites green under instrumentation: 10,933 + 518 + 337 + 99);
+SonarCloud PR #1148 gate **OK** at commit `7644503f` (0 bugs, 0 vulnerabilities, hotspots reviewed 100%).
 
 ## 4. Mixed-workload and provider archives
 
@@ -93,7 +95,8 @@ linq2db **99/99**; new tests **6/6**.
   PK-B-tree/hash-index, uniqueness, constraint, index-maintenance, rollback and reopen behavior; FK enforcement
   explicitly called on the DELETE path; PK collation is restricted to binary and all other shapes fall back.
 - Rails: no format/default/encryption/durability/API change; no `System.Numerics.Vector<T>`; no pack/publish;
-  PR #1148 remains open for owner merge decision. Round-2 changes are committed to the same feature branch.
+  PR #1148 remains open for owner merge decision. Round-2 changes are committed to the same feature branch
+  (`7644503f`; SonarCloud PR #1148 gate OK: 0 bugs, 0 vulnerabilities, hotspots reviewed 100%).
 - Remaining honest gap: mixed workload is still ~0.03x of SQLite's prepared plaintext commands (per-statement
   SQL/lock/transaction overhead on the product-default path); next levers would be literal DML plan reuse and a
   broader provider prepared-statement fast path, outside this round.

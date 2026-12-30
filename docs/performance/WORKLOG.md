@@ -8638,4 +8638,7 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   under reopened epic #1116. No on-disk format/encryption/durability/fixed-width/API change.
 - Honest remaining gap: mixed workload is still ~0.03x of SQLite prepared plaintext SQL; literal DML still pays the
   text path. Next levers: literal DML plan reuse and broader provider prepared-statement promotion.
-- Sonar gate checked on the round-2 branch commit under PR #1148 (issue #1151); result recorded in the issue/PR.
+- Final verification on `7644503f`: coverage `tools/measure-coverage.ps1 -Floor 0.18` **PASS 65.19%** (97,351 lines /
+  63,462 covered; suites 10,933 + 518 + 337 + 99 green under instrumentation); SonarCloud PR #1148 analysis at
+  `7644503f` gate **OK** (0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Issues #1149–#1151 closed; epic #1116
+  round-2 update posted. No merge/pack/publish performed; PR #1148 stays open for owner review/merge.

@@ -154,9 +154,10 @@ tasks in its phase (different files, no dependency); US labels apply to user-sto
       with `SqlForeignKeyEnforcement.BeforeDelete`) — probe 3,446 → 43,555 ops/s and 166,692 → 3,730 B/op; cascade/
       restrict/fallback tests green.
 - [x] T033 **#1151** Verify and document round 2: full core 10,957/0/1 skip; EF Core 337/337; linq2db 99/99;
-      mixed archive `mixed_workload_20261230_160224.json` (12,805 ops/s, ratio 0.0325x, provisional NOISY);
-      provider archive `provider_paths_20261230_160836.json`; `SPEC019_ROUND2_PARAMETERIZED_DML.md`, manual §7.12,
-      CHANGELOG, WORKLOG; Sonar PR gate on the final branch commit.
+      coverage 65.19% (floor 18%); mixed archive `mixed_workload_20261230_160224.json` (12,805 ops/s, ratio
+      0.0325x, provisional NOISY); provider archive `provider_paths_20261230_160836.json`;
+      `SPEC019_ROUND2_PARAMETERIZED_DML.md`, manual §7.12, CHANGELOG, WORKLOG; SonarCloud PR #1148 gate OK at
+      `7644503f` (0 bugs, 0 vulnerabilities, hotspots reviewed 100%).
 
 ## Dependencies
 
