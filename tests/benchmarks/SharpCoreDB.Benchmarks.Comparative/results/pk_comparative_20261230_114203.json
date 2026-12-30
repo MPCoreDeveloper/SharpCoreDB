@@ -1,0 +1,150 @@
+{
+  "SharpCoreDB (SQL, PK, legacy, plaintext)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.1498548,
+    "InsertOpsPerSec": 667312,
+    "ReadTime": 0.0323048,
+    "ReadOpsPerSec": 309551,
+    "UpdateTime": 0.0175773,
+    "UpdateOpsPerSec": 568915,
+    "DeleteTime": 0.0111211,
+    "DeleteOpsPerSec": 899191,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 655695,
+        "ReadOpsPerSec": 309551,
+        "UpdateOpsPerSec": 662580,
+        "DeleteOpsPerSec": 899191
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 690498,
+        "ReadOpsPerSec": 234108,
+        "UpdateOpsPerSec": 487063,
+        "DeleteOpsPerSec": 1137190
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 667312,
+        "ReadOpsPerSec": 410470,
+        "UpdateOpsPerSec": 568915,
+        "DeleteOpsPerSec": 561012
+      }
+    ]
+  },
+  "SharpCoreDB (SQL, PK, fixed-width, plaintext)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.1483584,
+    "InsertOpsPerSec": 674043,
+    "ReadTime": 0.0324902,
+    "ReadOpsPerSec": 307785,
+    "UpdateTime": 0.0092683,
+    "UpdateOpsPerSec": 1078946,
+    "DeleteTime": 0.0019644,
+    "DeleteOpsPerSec": 5090612,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 713622,
+        "ReadOpsPerSec": 307785,
+        "UpdateOpsPerSec": 1078946,
+        "DeleteOpsPerSec": 3956478
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 662476,
+        "ReadOpsPerSec": 336825,
+        "UpdateOpsPerSec": 1077121,
+        "DeleteOpsPerSec": 5090612
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 674043,
+        "ReadOpsPerSec": 208521,
+        "UpdateOpsPerSec": 1266207,
+        "DeleteOpsPerSec": 5167691
+      }
+    ]
+  },
+  "SharpCoreDB (SQL, PK, fixed-width, at-rest default)": {
+    "Reps": 3,
+    "SqlitePragmas": null,
+    "InsertTime": 0.1921868,
+    "InsertOpsPerSec": 520327,
+    "ReadTime": 0.0242687,
+    "ReadOpsPerSec": 412053,
+    "UpdateTime": 0.0131821,
+    "UpdateOpsPerSec": 758604,
+    "DeleteTime": 0.0064991,
+    "DeleteOpsPerSec": 1538674,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 488013,
+        "ReadOpsPerSec": 229281,
+        "UpdateOpsPerSec": 1382838,
+        "DeleteOpsPerSec": 1702243
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 520327,
+        "ReadOpsPerSec": 499872,
+        "UpdateOpsPerSec": 758604,
+        "DeleteOpsPerSec": 929255
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 547610,
+        "ReadOpsPerSec": 412053,
+        "UpdateOpsPerSec": 585737,
+        "DeleteOpsPerSec": 1538674
+      }
+    ]
+  },
+  "SQLite": {
+    "Reps": 3,
+    "SqlitePragmas": "journal_mode=wal, synchronous=1",
+    "InsertTime": 0.2189233,
+    "InsertOpsPerSec": 456780,
+    "ReadTime": 0.0274053,
+    "ReadOpsPerSec": 364892,
+    "UpdateTime": 0.0107808,
+    "UpdateOpsPerSec": 927574,
+    "DeleteTime": 0.008041,
+    "DeleteOpsPerSec": 1243626,
+    "UpdateMeasured": true,
+    "DeleteMeasured": true,
+    "PerRep": [
+      {
+        "Rep": 1,
+        "InsertOpsPerSec": 452945,
+        "ReadOpsPerSec": 364892,
+        "UpdateOpsPerSec": 960504,
+        "DeleteOpsPerSec": 1311664
+      },
+      {
+        "Rep": 2,
+        "InsertOpsPerSec": 456780,
+        "ReadOpsPerSec": 326937,
+        "UpdateOpsPerSec": 927574,
+        "DeleteOpsPerSec": 1218798
+      },
+      {
+        "Rep": 3,
+        "InsertOpsPerSec": 459280,
+        "ReadOpsPerSec": 408847,
+        "UpdateOpsPerSec": 686558,
+        "DeleteOpsPerSec": 1243626
+      }
+    ]
+  }
+}

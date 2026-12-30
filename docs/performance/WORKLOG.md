@@ -8439,3 +8439,21 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   required, current verification retained. Combined proof/delete suite 35/35 green. Docs:
   `SPEC019_T020_DELETE_PROOF_AUDIT.md`.
 - NEXT: T021 (#1134) UPDATE/DELETE paired A/B verification and published verdict.
+
+### 2026-12-30 — Spec 019 epic #1116: T021 UPDATE/DELETE paired A/B verdict published
+
+- Commit `4f0925bb`; quiet gate NOISY (provisional). New archives:
+  `pk_default_20261230_114138.json` (24 paired reps), `pk_comparative_20261230_114203.json` (3 reps);
+  `pk_ab_plain_tuned_20261230_114010.json` (16 reps) reused from T019.
+- Fair-PK 24-rep paired medians (range, sign test): INSERT 1.17x (1.02–1.42, 24/24), READ 1.08x (0.60–1.94,
+  p 0.54, undecided), **UPDATE 1.44x (0.46–2.45, 18/6, p 0.0227)**, **DELETE 1.95x (0.32–3.37, 23/1, p≈0)** —
+  both UPDATE/DELETE medians ≥1.00x provisionally, wide slow-tail ranges kept (UPDATE 5/24 Sharp reps below
+  700k vs 3/24 SQLite; DELETE 1/24 vs 0). Provisional on the NOISY box.
+- `--pk-ab` 16 reps after T019: INSERT 0.83x, READ 1.30x, UPDATE 1.11x (0.38–2.48, p 0.80), DELETE 0.58x
+  (0.11–4.26, p 0.21); T018's adjacent run had UPDATE 0.76x/DELETE 0.51x — the drift is the honest noise
+  evidence; encrypted/plain side by side, no single-run at-rest claim. `--pk` 3-rep context: FW at-rest
+  UPDATE 0.82x/SQLite, DELETE 1.24x; FW plaintext UPDATE 1.16x/DELETE 4.09x; at-rest tax 1.42x/3.31x.
+- T019 implemented (593.8→425.2 B/op canary) and T020 audited/no-code (existing phase-3 proof + R10 tests
+  green); flush attribution from T018 cited (db-flush 0.0 ms, commit/row-locate/engine-write carry the cost).
+  Fixed-width/reopen/format/patch/profiler canaries green. Docs: `SPEC019_T021_UPDATE_DELETE_VERDICT.md`.
+- NEXT: US5 T022 (#1135) profile and promote prepared/batch APIs in ADO.NET/EF Core/linq2db paths.
