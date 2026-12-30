@@ -8770,3 +8770,54 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   (1.07x -> 1.05x, absolute +60%); UPDATE worse (1.38x -> 0.75x, absolute -8% while SQLite +68%); DELETE lead
   narrowed (1.95x -> 1.11x, absolute -4% while SQLite +68%). Same NOISY cross-run drift caveat: no QUIET baseline
   or code-regression attribution claimed. NEXT: owner review/merge; QUIET-box confirmation still required.
+
+### 2026-12-30 (late afternoon) — Fair-PK UPDATE/DELETE regression: T025 per-record cache invalidation fixed
+
+- Investigated the afternoon fair-PK regression (paired UPDATE 1.376x morning -> 0.720x; DELETE 1.952x -> 1.095x).
+  Controlled same-machine A/B pinned the engine cause in `f451f5d6` (T025):
+  - `4f0925bb` (morning) 8-rep: UPDATE 1,503k / DELETE 3,160k ops/s (ratios 1.22x / 1.84x).
+  - `e1cb839d` (pre-T025: T023+T024) 8-rep: UPDATE 1,626k / DELETE 3,311k.
+  - T025 HEAD before fix 8-rep: UPDATE 1,362k / DELETE 2,124k (UPDATE -16%, DELETE -36% vs pre-T025).
+  - After fix 8-rep: UPDATE 1,523k / DELETE 2,898k; 3x16 median below: UPDATE 1,549k / DELETE 3,296k.
+  Root cause: T025 replaced the one-call whole-file invalidation in batch writers with a loop calling
+  `InvalidateRecordReadCacheRange` once per record in `TryBufferInPlaceOverwrites`, `BufferTombstonesForCommit`,
+  `TombstoneRecords`, `TombstoneRecordsWithSlotSize`, `WriteTombstoneMarkersBatched`, `FlushTombstonedPages` and
+  `FlushBufferedOverwrites`. The fair-PK READ phase warms the record cache, so the following 10,000-row UPDATE/DELETE
+  batches executed 10,000 path lookups, generation bumps and `ConcurrentDictionary` page-stamp writes each instead of
+  the pre-T025 O(1) invalidation.
+- Fix: `Storage.RecordReadCache.cs` now computes each batch's enclosing touched byte span once (array/list/byte[][]/
+  dictionary/pages helpers) and calls range invalidation once per batch; `Storage.Append.cs` call sites use those
+  helpers. `InvalidateRecordReadCacheRange` still falls back to the pre-T025 whole-file invalidation when the span is
+  wider than `MaxRangeInvalidationPages` (64) or track count exceeds `MaxTrackedInvalidations` (1024), so a dense
+  10k-row batch is O(1) while single/sparse writes keep bounded range invalidation. No format, encryption, durability,
+  default, public API or fixed-width change.
+- Regression test `RecordReadCacheRangeInvalidationTests.BatchOverwriteAndTombstone_InvalidateWarmReadCacheOncePerBatch`
+  (direct Storage, warm 200-record cache, batch overwrite and tombstone buffer): red before fix with
+  `Expected: 1 Actual: 200` range-invalidation generation bumps; green after fix (1 bump each). Added internal
+  `Storage.RecordReadCacheGenerationForTests` diagnostic only. `FullyQualifiedName~RecordReadCache` 15/15 green.
+- NOISY-box warm-up (`pk_default_20261230_165530.json`) + three separate 16-rep `--pk-default` runs after fix
+  (`pk_default_20261230_165542.json`, `..._165552.json`, `..._165603.json`) vs the three pre-fix runs
+  (`..._164834.json`, `..._164844.json`, `..._164855.json`) and a same-session pre-T025 control (`e1cb839d`,
+  `..._165634.json`, `..._165648.json`, `..._165702.json`); median of paired per-run ratios:
+
+  | Cell | Before fix (T025 loop) | After fix | Pre-T025 control |
+  |---|---|---|---|
+  | INSERT | 1.254x | 1.139x | 1.150x |
+  | READ | 1.050x | 1.035x | 1.071x |
+  | UPDATE | **0.720x** (1,127,980 / 1,515,059 ops/s) | **1.085x** (1,548,946 / 1,487,895 ops/s) | **1.098x** |
+  | DELETE | **1.095x** (2,171,081 / 1,980,747 ops/s) | **1.790x** (3,295,544 / 1,881,467 ops/s) | **1.769x** |
+
+  UPDATE/DELETE absolute and paired throughput are restored to the pre-T025 control. Morning archive ratios were
+  1.165x / 1.070x / 1.376x / 1.952x; both afternoon sessions remain NOISY and cross-run absolutes are not comparable,
+  so no QUIET-box claim is made. Archives committed in
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`.
+- Docs updated: `docs/CHANGELOG.md` Fixed + Changed (record cache bullet), `docs/manual/performance.md` T025 row,
+  `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` follow-up section.
+- Verification: full core suite **10,966 total / 0 failed / 1 documented skip** (202.7 s, after final refactor);
+  coverage `tools/measure-coverage.ps1 -Floor 0.18 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
+  **PASS 65.21%** (97,407 lines / 63,516 covered; SharpCoreDB 72.02%; EF Core 337/337; linq2db 99/99; all four
+  instrumented suites passed). The default-filter instrumented run had SharpCoreDB.Tests exit 1 (the 25
+  `Category=Allocation` canaries are excluded from the CI coverage job by design); the non-instrumented full core run
+  including all allocation tests passed cleanly. `SharpCoreDB.CI.slnf` build 0 errors; `dotnet format whitespace
+  --verify-no-changes` on changed C# files exit 0. NEXT: commit/push and SonarCloud gate on PR #1156; no merge/pack/
+  publish.

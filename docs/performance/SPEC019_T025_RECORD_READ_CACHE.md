@@ -52,3 +52,32 @@ Status: **implemented and verified (R13 tests + mixed benchmark evidence); provi
 
 No on-disk format change, no encryption/durability change, no global cache clear on capacity pressure, no public API
 change.
+
+## 5. Follow-up (2026-12-30): per-record invalidation regression fixed
+
+The first T025 implementation called `InvalidateRecordReadCacheRange` inside a loop over every record in the batch
+writers. On the product-default encrypted fair-PK workload the READ phase warms the record cache, so UPDATE/DELETE
+batches then paid 10,000 path lookups and range-invalidation stamps per batch instead of the pre-T025 single
+whole-file invalidation. Bisection pinned `f451f5d6` (T025) as the cause: pre-T025 `e1cb839d` and morning `4f0925bb`
+matched each other, while the T025 tree dropped SharpCoreDB UPDATE/DELETE absolute throughput and paired ratios.
+
+The batch writers now compute their enclosing touched byte span once and call range invalidation once per batch
+(`Storage.RecordReadCache.cs` helpers; `Storage.Append.cs` call sites). A wide span exceeds the range-tracking bound
+and falls back to the pre-T025 O(1) whole-file invalidation; a single record or sparse batch keeps bounded range
+invalidation. `RecordReadCacheRangeInvalidationTests.BatchOverwriteAndTombstone_InvalidateWarmReadCacheOncePerBatch`
+is the regression test: before the fix it failed with `Expected: 1, Actual: 200` generation bumps for a 200-record
+batch; after it passes with 1.
+
+NOISY-box warm-up + three 16-rep `--pk-default` runs, median of per-run paired ratios:
+
+| Cell | Before fix (T025 loop) | After fix | Pre-T025 control (`e1cb839d`) |
+|---|---|---|---|
+| INSERT | 1.254x | 1.139x | 1.150x |
+| READ | 1.050x | 1.035x | 1.071x |
+| UPDATE | **0.720x** | **1.085x** | **1.098x** |
+| DELETE | **1.095x** | **1.790x** | **1.769x** |
+
+After-fix median run-medians: UPDATE 1,548,946 vs SQLite 1,487,895 ops/s; DELETE 3,295,544 vs 1,881,467 ops/s.
+Archives: `pk_default_20261230_165542.json`, `..._165552.json`, `..._165603.json` (after fix, warm-up
+`..._165530.json`); `..._165634.json`, `..._165648.json`, `..._165702.json` (pre-T025 control). Provisional on the
+NOISY ARM64 box; same-run paired ratios only, no QUIET baseline claimed.

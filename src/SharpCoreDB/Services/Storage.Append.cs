@@ -13,6 +13,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
@@ -1006,15 +1007,7 @@ public partial class Storage
             return true;
         }
 
-        // Spec 019 T025 (#1138): invalidate only the page ranges of the records being overwritten, not the
-        // whole file's warm read cache.
-        for (int i = 0; i < offsets.Length; i++)
-        {
-            if (sealedRecords[i] is { } record)
-            {
-                InvalidateRecordReadCacheRange(path, offsets[i], offsets[i] + 4 + record.Length);
-            }
-        }
+        InvalidateRecordReadCacheRanges(path, offsets, sealedRecords);
 
         if (!IsInTransaction)
         {
@@ -1202,13 +1195,7 @@ public partial class Storage
             return;
         }
 
-        for (int i = 0; i < offsets.Length; i++)
-        {
-            if (offsets[i] >= 0)
-            {
-                InvalidateRecordReadCacheRange(path, offsets[i], offsets[i] + 4 + slotSize);
-            }
-        }
+        InvalidateRecordReadCacheRanges(path, offsets, slotSize);
 
         lock (appendLock)
         {
@@ -1324,13 +1311,7 @@ public partial class Storage
             return;
         }
 
-        foreach (var offset in offsets)
-        {
-            if (offset >= 0)
-            {
-                InvalidateRecordReadCacheRange(path, offset, offset + 4);
-            }
-        }
+        InvalidateRecordReadCacheRanges(path, offsets, 0);
 
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
 
@@ -1418,13 +1399,7 @@ public partial class Storage
     /// </summary>
     private void TombstoneRecordsWithSlotSize(string path, List<long> offsets, int slotSize)
     {
-        foreach (long offset in offsets)
-        {
-            if (offset >= 0)
-            {
-                InvalidateRecordReadCacheRange(path, offset, offset + 4 + slotSize);
-            }
-        }
+        InvalidateRecordReadCacheRanges(path, CollectionsMarshal.AsSpan(offsets), slotSize);
 
         if (path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
         {
@@ -1668,13 +1643,7 @@ public partial class Storage
     /// </remarks>
     private void WriteTombstoneMarkersBatched(string path, long[] offsets, byte[] wholeFile, HashSet<int>? pagesToEvict)
     {
-        foreach (long offset in offsets)
-        {
-            if (offset >= 0)
-            {
-                InvalidateRecordReadCacheRange(path, offset, offset + 4);
-            }
-        }
+        InvalidateRecordReadCacheRanges(path, offsets, 0);
 
         int pageSizeInt = this.pageSize > 0 ? this.pageSize : 4096;
         long pageBytes = pageSizeInt;
@@ -1717,10 +1686,7 @@ public partial class Storage
     /// </summary>
     private void FlushTombstonedPages(string path, HashSet<int>? pagesToEvict, byte[] wholeFile, HashSet<long> pages, long pageBytes)
     {
-        foreach (long pageStart in pages)
-        {
-            InvalidateRecordReadCacheRange(path, pageStart, pageStart + pageBytes);
-        }
+        InvalidateRecordReadCachePages(path, pages, pageBytes);
 
         bool isOvf = path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase);
         SafeFileHandle? writeHandle = isOvf ? null : GetOrOpenWriteHandle(path);
@@ -2163,10 +2129,7 @@ public partial class Storage
                 continue;
             }
 
-            foreach (var (overwriteOffset, overwriteRecord) in overwrites)
-            {
-                InvalidateRecordReadCacheRange(path, overwriteOffset, overwriteOffset + 4 + overwriteRecord.Length);
-            }
+            InvalidateRecordReadCacheRanges(path, overwrites);
 
             try
             {
