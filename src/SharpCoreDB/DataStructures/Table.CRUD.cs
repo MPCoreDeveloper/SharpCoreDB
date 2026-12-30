@@ -6425,7 +6425,25 @@ public partial class Table
         var results = new List<Dictionary<string, object>>();
 
         if (!this.registeredIndexes.ContainsKey(column))
+        {
+            // Spec 019 T013 (#1126): the automatic PK hash index is gone; FindByIndex on the primary-key
+            // column keeps its result contract by reading the authoritative PK B-tree instead. An explicit
+            // CREATE INDEX on the PK column is registered and takes the normal hash-index path below.
+            if (this.PrimaryKeyIndex >= 0 &&
+                this.PrimaryKeyIndex < this.Columns.Count &&
+                string.Equals(column, this.Columns[this.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
+            {
+                var pkRow = this.FindByPrimaryKey(value);
+                if (pkRow is not null)
+                {
+                    this.RecordPrimaryKeySeek(1);
+                    this.RecordIndexRowRead();
+                    results.Add(pkRow);
+                }
+            }
+
             return results;
+        }
 
         EnsureIndexLoaded(column);
 

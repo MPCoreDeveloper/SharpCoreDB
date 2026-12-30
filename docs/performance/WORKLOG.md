@@ -8304,3 +8304,27 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   T011 (#1124) closed design-only/measured-not-needed with
   `docs/performance/SPEC019_T011_PK_SPAN_DESIGN_NOTE.md` (byte-identical key format, fallback semantics, owner gate).
 - NEXT: US3 T013 (#1126) audit/remove redundant PK auto hash index; then T014/T015/T016/T017.
+
+### 2026-12-30 — Spec 019 epic #1116: T013 removed the redundant automatic PK hash index
+
+- Audit: `SqlParser.DDL.cs` registered an auto hash index on the single user-declared PRIMARY KEY at
+  `CREATE TABLE`, and `EnsureAutoHashIndexRegistered` re-registered it on demand for any lookup/update/delete
+  gate. The PK B-tree is authoritative (`TrySelectIndexedPointLookup`, `FindByPrimaryKey`, `SelectInternal`
+  step 2, UPDATE/DELETE PK fast paths), so the hash index was a second copy maintained on every write. Composite
+  PKs already had no auto PK hash index (their `sqlite_autoindex_*` leading-column candidate index is still
+  required by the composite uniqueness check and was kept).
+- Change: no auto hash index is registered at CREATE TABLE (T013 block replaced by the authoritative-B-tree
+  comment) and `EnsureAutoHashIndexRegistered` returns false for the PK column unless it is already registered
+  explicitly; `FindByIndex` on the PK column now routes to the PK B-tree so its public result contract is kept;
+  an explicit `CREATE INDEX` on the PK column is still honoured and droppable. New
+  `PkAutoHashIndexRemovalTests` covers PK lookup/update/delete/uniqueness/reopen/`FindByIndex`, explicit
+  CREATE/DROP INDEX, composite PK uniqueness and `_rowid` having no hash index; `HashIndexAutoCreationGateTests`
+  expectations updated to the new contract. Targeted suite: 61/61 pass.
+- A/B evidence (ARM64 NOISY box, provisional): plaintext fixed-width `--pk-profile-insert` before → after:
+  INSERT 237,534 → 331,217 ops/s (single rep), engine alloc **453 → 368 B/row**, hash-index stage
+  **45.8 → 26.6 ms** (7.3% → 5.9%), hash-index alloc **16.1 → 8.1 MB** (10k rows), index-maint 87.6 → 58.2 ms.
+  16 paired reps `--pk-default` after T013: archive `pk_default_20261230_111902.json`, INSERT paired median
+  **1.11x (1.00–1.25)** vs 1.09x (0.78–1.30) before — direction consistent, target ≥1.15x not reached yet
+  (T014/T015 expected to add the rest); READ median 1.03x (0.77–1.33), UPDATE 1.30x, DELETE 1.98x.
+- Decision: keep the removal (no invariant weakened; measurable allocation/hash-index-stage cut). NEXT: T014
+  (#1127) hash-index batch growth/key-slice reuse; T015 (#1128) precompute batch INSERT validation plan.

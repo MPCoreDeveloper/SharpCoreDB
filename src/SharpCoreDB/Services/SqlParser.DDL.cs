@@ -607,37 +607,16 @@ public partial class SqlParser
 
         wal?.Log(sql);
         
-        // ✅ NEW: Only create indexes for columnar mode (page-based uses B-trees)
-        // ⚠️ GATED (2026-09-24, session 42). This block ran UNCONDITIONALLY, which made
-        // DatabaseConfig.EnableHashIndexes a **dead property**: declared at DatabaseConfig.cs:337, set to
-        // `true` in six presets, in four test files, and by the benchmark harness's own
-        // `SHARPCOREDB_HASH_INDEXES` override (Program.cs:1267) — and **read by nobody**. Setting it to
-        // `false` changed nothing, so a session had already built the dial and the dial was inert.
-        //
-        // Why it matters beyond tidiness: auto-creating a hash index on EVERY column is what makes a
-        // `SET <any column> = …` pay a hash-index remove + add per row (Table.CRUD.cs:2546-2574) and what
-        // makes a row DELETE maintain an index per column — on a Columnar table where SQLite has no such
-        // indexes at all. That is the one lever the measurements point at for the UPDATE and DELETE
-        // deficits, and until this gate existed there was no way to measure it. `null`/`true` is the
-        // product default, so no existing caller changes behaviour.
-        if (storageMode == StorageMode.Columnar && (this.config?.EnableHashIndexes ?? true) &&
-            primaryKeyIndex >= 0 && !hasInternalRowId)
-        {
-            // ✅ §9 row 5 (owner-decided 2026-09-26, implemented 2026-09-26/session 71): registration is
-            // ON DEMAND. Only a user-declared PRIMARY KEY is registered up front — it is the canonical
-            // point-lookup key. Every other column registers itself the first time an operation actually
-            // filters on it (Table.EnsureAutoHashIndexRegistered, called by every lookup gate), and that is
-            // what stops a write from maintaining an index per column the workload never filters on:
-            // EnsureAllRegisteredIndexesLoaded (Table.Indexing.cs) loads every REGISTERED index before a
-            // write on the append/Columnar engines, so the previous eager set was the measured 20.000
-            // index-maint calls per 10.000 updates on the five-column `docs` shape.
-            //
-            // The hidden `_rowid` fallback is deliberately NOT registered here: only PK-less tables get it,
-            // the PK B-tree already serves its point lookups (TrySelectIndexedPointLookup routes PK columns
-            // there), and no user query filters on it — so registering it would be per-write cost with no
-            // lookup benefit.
-            table.EnsureAutoHashIndexRegistered(table.Columns[primaryKeyIndex]);
-        }
+        // Spec 019 T013 (#1126): no automatic hash index is registered at CREATE TABLE — not even for a
+        // user-declared PRIMARY KEY. The PK B-tree is authoritative for PK point lookups (and
+        // TrySelectIndexedPointLookup / SelectInternal's PK step / FindByPrimaryKey all route there); the
+        // old PK hash index maintained a second copy of every key on every INSERT/UPDATE/DELETE for no
+        // lookup benefit (profiled hash-index share ~7.3% of the plaintext fixed-width INSERT arm).
+        // Every non-PK column still registers its automatic hash index on demand the first time an
+        // operation filters on it (Table.EnsureAutoHashIndexRegistered), gated by DatabaseConfig.EnableHashIndexes.
+        // The hidden `_rowid` fallback was already deliberately not registered; the PK column now follows
+        // the same rule, while an explicit CREATE INDEX on a PK column is still honoured (registered by
+        // CreateHashIndex and recognised by the already-registered fast path in EnsureAutoHashIndexRegistered).
 
         // Issue #974 (D1): a CREATE TABLE inside an open transaction joins it — ROLLBACK removes the table again, as
         // SQLite undoes it. Outside a transaction there is nothing to undo; the schema reaches the metadata at the
