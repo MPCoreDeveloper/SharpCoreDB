@@ -79,16 +79,20 @@ public sealed class UncommittedTransactionKillTests : IDisposable
         {
             Seed(connection);
 
-            // The transaction is started and never ended: the connection (and the engine behind it) goes away the way
-            // a killed process leaves it. No commit, no rollback, no Dispose on the transaction.
+            // The transaction is started and never ended: closing the connection rolls it back (issue #1097) and, as
+            // of issue #1160, discards its recovery artifacts instead of leaving them for the next open to replay.
             _ = connection.BeginTransaction();
             Exec(connection, "UPDATE acc SET n = 0 WHERE id = 1");
             Exec(connection, "INSERT INTO acc (id, n) VALUES (2, 100)");
         }
 
+        // Issue #1160: closing the connection rolled the transaction back and discarded its recovery artifacts, so
+        // nothing stale is replayed over later commits. The process-kill probe test below keeps the crash path pinned.
         var journal = Path.Combine(path, "batch.undo");
         var image = path + ".txn.bak";
-        Assert.True(File.Exists(journal) || File.Exists(image), "the abandoned transaction left neither journal nor image");
+        Assert.False(File.Exists(journal), "the closed transaction left its row journal behind");
+        Assert.False(File.Exists(image), "the closed transaction left its single-file undo image behind");
+        Assert.False(File.Exists(Path.Combine(path, "ddl.undo")), "the closed transaction left its DDL undo image behind");
 
         using var reopened = Open(path);
         Assert.Equal(1L, Convert.ToInt64(Scalar(reopened, "SELECT COUNT(*) FROM acc")));

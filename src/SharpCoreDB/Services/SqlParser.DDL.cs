@@ -107,7 +107,7 @@ public partial class SqlParser
             replacedDropFilePath = replacedDroppedTable.DataFile;
             if (!string.IsNullOrEmpty(replacedDropFilePath) && File.Exists(replacedDropFilePath))
             {
-                replacedDropFileBytes = File.ReadAllBytes(replacedDropFilePath);
+                replacedDropFileBytes = SharedFileRead.ReadAllBytes(replacedDropFilePath);
                 createTransaction!.SnapshotDdlUndoFile(replacedDropFilePath);   // issue #1097: crash-safe DDL undo
                 createTransaction!.DiscardTransactionBuffersAfterRewrite(tableName, replacedDropFilePath);
                 File.Delete(replacedDropFilePath);
@@ -1659,7 +1659,7 @@ public partial class SqlParser
             byte[]? bytesBeforeAlter = this.Database is { IsBatchUpdateActive: true } &&
                 rowsBeforeSchemaChange is not null &&
                 !string.IsNullOrEmpty(table.DataFile) && File.Exists(table.DataFile)
-                    ? File.ReadAllBytes(table.DataFile)
+                    ? SharedFileRead.ReadAllBytes(table.DataFile)
                     : null;
 
             // Add column to table (issue #1097: capture the pre-DDL data file in the durable DDL undo image first)
@@ -1763,7 +1763,7 @@ public partial class SqlParser
             byte[]? bytesBeforeDrop = dropInTransaction &&
                 rowsBeforeDrop is not null &&
                 !string.IsNullOrEmpty(table.DataFile) && File.Exists(table.DataFile)
-                    ? File.ReadAllBytes(table.DataFile)
+                    ? SharedFileRead.ReadAllBytes(table.DataFile)
                     : null;
 
             // Issue #1097: capture the pre-DDL data file in the durable DDL undo image before the rewrite.

@@ -259,6 +259,15 @@ public partial class SqlParser
         if (GeneratedColumnWrites.HasWriteRestrictedColumns(table))
             return false;
 
+        // Issue #1161: a table that takes part in a foreign key (as child or as referenced parent) keeps the text
+        // path, which runs SqlForeignKeyEnforcement.BeforeUpdate for validation and ON UPDATE actions. This fast path
+        // used to skip that check entirely. Issue #1162: UPDATE triggers likewise fire on the trigger-aware text path.
+        if (SqlForeignKeyEnforcement.HasForeignKeyWork(tables, node.TableName, table) ||
+            HasTriggersFor(node.TableName, TriggerEvent.Update))
+        {
+            return false;
+        }
+
         var updates = new Dictionary<string, object>(node.Assignments.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (column, expression) in node.Assignments)
         {
@@ -285,18 +294,14 @@ public partial class SqlParser
             TryReadSimpleEquality(node.Where, out var keyColumn, out var keyExpression) &&
             string.Equals(keyColumn, concrete.Columns[concrete.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase) &&
             TryResolveDmlValue(keyExpression, parameters, out var rawKey) &&
-            rawKey is not null and not DBNull)
+            TryConvertKeyParameter(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex], out var keyValue))
         {
-            var keyValue = ConvertParameterValue(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex]);
-            if (keyValue is not null and not DBNull)
-            {
-                var affectedByKey = concrete.UpdateMultipleStructured(
-                    [(concrete.Columns[concrete.PrimaryKeyIndex], keyValue, updates)]);
-                LastChanges = affectedByKey;
-                _totalChanges += affectedByKey;
-                wal?.Log(sql);
-                return true;
-            }
+            var affectedByKey = concrete.UpdateMultipleStructured(
+                [(concrete.Columns[concrete.PrimaryKeyIndex], keyValue, updates)]);
+            LastChanges = affectedByKey;
+            _totalChanges += affectedByKey;
+            wal?.Log(sql);
+            return true;
         }
 
         int affected;
@@ -308,7 +313,11 @@ public partial class SqlParser
         {
             // The predicate form: the table runs its usual two-phase update (position-aware, in-place when the record
             // fits, the same constraint checks) and only the row match comes from the AST with the parameter dictionary.
-            var executor = new AstExecutor(this.tables, noEncrypt: false, parameters) { ReadsHiddenColumns = _readsHiddenColumns };
+            var executor = new AstExecutor(this.tables, noEncrypt: false, parameters)
+            {
+                ReadsHiddenColumns = _readsHiddenColumns,
+                ColumnCollation = ColumnCollationReader(table),
+            };
             affected = table.UpdateAffectedCount(
                 row => executor.MatchesWhere(node.Where, row, node.TableName), updates);
         }
@@ -342,6 +351,10 @@ public partial class SqlParser
         if (!this.tables.TryGetValue(node.TableName, out var table))
             return false;
 
+        // Issue #1162: DELETE triggers fire on the trigger-aware text path.
+        if (HasTriggersFor(node.TableName, TriggerEvent.Delete))
+            return false;
+
         if (table is not Table concrete ||
             concrete.PrimaryKeyIndex < 0 ||
             concrete.PrimaryKeyIndex >= concrete.Columns.Count ||
@@ -350,14 +363,10 @@ public partial class SqlParser
             !TryReadSimpleEquality(node.Where, out var keyColumn, out var keyExpression) ||
             !string.Equals(keyColumn, concrete.Columns[concrete.PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase) ||
             !TryResolveDmlValue(keyExpression, parameters, out var rawKey) ||
-            rawKey is null or DBNull)
+            !TryConvertKeyParameter(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex], out var keyValue))
         {
             return false;
         }
-
-        var keyValue = ConvertParameterValue(rawKey, concrete.ColumnTypes[concrete.PrimaryKeyIndex]);
-        if (keyValue is null or DBNull)
-            return false;
 
         // The text DELETE path enforces foreign-key actions before the delete; keep that contract on this fast path.
         string whereText = Table.BuildStructuredWhereText(concrete.Columns[concrete.PrimaryKeyIndex], keyValue);
@@ -409,6 +418,139 @@ public partial class SqlParser
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Converts a primary-key parameter for the structured PK fast path only when the value converts exactly to the
+    /// key's storage type (issue #1161). A fractional, non-numeric, non-convertible or overflowing value returns
+    /// <see langword="false"/> so the caller keeps the general predicate path, where SQLite's comparison rules make it
+    /// match no row instead of throwing a storage conversion error.
+    /// </summary>
+    /// <param name="rawKey">The parameter value.</param>
+    /// <param name="type">The key column's declared storage type.</param>
+    /// <param name="value">The exact key value when the conversion succeeded.</param>
+    /// <returns><see langword="true"/> when the fast path may use the value as the key.</returns>
+    private static bool TryConvertKeyParameter(object? rawKey, DataType type, out object value)
+    {
+        value = DBNull.Value;
+        if (rawKey is null or DBNull)
+        {
+            return false;
+        }
+
+        switch (type)
+        {
+            case DataType.Integer:
+                if (!TryToIntegral64(rawKey, out long integer) || integer < int.MinValue || integer > int.MaxValue)
+                {
+                    return false;
+                }
+
+                value = (int)integer;
+                return true;
+            case DataType.Long:
+            case DataType.RowRef:
+                if (!TryToIntegral64(rawKey, out long wide))
+                {
+                    return false;
+                }
+
+                value = wide;
+                return true;
+            case DataType.Real:
+                if (!TryToFiniteDouble(rawKey, out double real))
+                {
+                    return false;
+                }
+
+                value = real;
+                return true;
+            case DataType.Decimal:
+                if (!TryToExactDecimal(rawKey, out decimal exact))
+                {
+                    return false;
+                }
+
+                value = exact;
+                return true;
+            default:
+                // TEXT, BLOB, GUID, temporal and other storage types: accept their own CLR value and the text form
+                // the binder renders; never let a storage-conversion error escape from a comparison.
+                try
+                {
+                    value = ConvertParameterValue(rawKey, type);
+                    return value is not null and not DBNull;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
+                {
+                    return false;
+                }
+        }
+    }
+
+    private static bool TryToIntegral64(object rawKey, out long value)
+    {
+        value = 0;
+        switch (rawKey)
+        {
+            case sbyte or byte or short or ushort or int or long:
+                value = Convert.ToInt64(rawKey, System.Globalization.CultureInfo.InvariantCulture);
+                return true;
+            case uint unsigned when unsigned <= long.MaxValue:
+                value = unsigned;
+                return true;
+            case ulong unsignedLong when unsignedLong <= long.MaxValue:
+                value = (long)unsignedLong;
+                return true;
+            case bool flag:
+                value = flag ? 1L : 0L;
+                return true;
+            case double real when double.IsFinite(real) && real == Math.Truncate(real) &&
+                                 real >= long.MinValue && real < 9223372036854775808.0:
+                value = (long)real;
+                return true;
+            case float single when float.IsFinite(single) && single == MathF.Truncate(single) &&
+                                  single >= long.MinValue && single < 9223372036854775808f:
+                value = (long)single;
+                return true;
+            case decimal money when money == decimal.Truncate(money) && money >= long.MinValue && money <= long.MaxValue:
+                value = (long)money;
+                return true;
+            default:
+                return false;   // text, blobs and fractions keep the general comparison path
+        }
+    }
+
+    private static bool TryToFiniteDouble(object rawKey, out double value)
+    {
+        value = 0;
+        switch (rawKey)
+        {
+            case sbyte or byte or short or ushort or int or long or uint or ulong or float or double or decimal:
+                value = Convert.ToDouble(rawKey, System.Globalization.CultureInfo.InvariantCulture);
+                return double.IsFinite(value);
+            case bool flag:
+                value = flag ? 1d : 0d;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryToExactDecimal(object rawKey, out decimal value)
+    {
+        value = 0;
+        switch (rawKey)
+        {
+            case decimal exact:
+                value = exact;
+                return true;
+            case sbyte or byte or short or ushort or int or long or uint or ulong:
+                value = Convert.ToDecimal(rawKey, System.Globalization.CultureInfo.InvariantCulture);
+                return true;
+            default:
+                return false;
+        }
     }
 
     /// <summary>

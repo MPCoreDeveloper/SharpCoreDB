@@ -83,8 +83,36 @@ public partial class Table
             colSpan = colSpan[(dotIdx + 1)..].Trim("\"[]`".AsSpan());
         }
 
+        // A bare identifier on the right is not a key literal: it can name another column (`b = a`) or a keyword
+        // (`NULL`, `TRUE`). Let the predicate evaluator decide the comparison instead of a key lookup for the text
+        // of the identifier (issue #1163).
+        if (IsBareIdentifierValue(valSpan))
+        {
+            return false;
+        }
+
         column = colSpan.ToString();
         value = SqlLiteralScanner.Unquote(valSpan.ToString());
+        return true;
+    }
+
+    /// <summary>Whether a WHERE value span is an unquoted bare identifier (letters, digits, <c>_</c>, <c>$</c>).</summary>
+    private static bool IsBareIdentifierValue(ReadOnlySpan<char> valSpan)
+    {
+        valSpan = valSpan.Trim();
+        if (valSpan.IsEmpty || !(char.IsLetter(valSpan[0]) || valSpan[0] == '_'))
+        {
+            return false;
+        }
+
+        foreach (char c in valSpan)
+        {
+            if (!(char.IsLetterOrDigit(c) || c is '_' or '$'))
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 

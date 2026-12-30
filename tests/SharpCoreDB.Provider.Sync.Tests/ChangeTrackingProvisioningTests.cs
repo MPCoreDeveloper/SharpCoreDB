@@ -138,6 +138,35 @@ public sealed class ChangeTrackingProvisioningTests : IDisposable
     }
 
     [Fact]
+    public async Task ProvisionTracking_InsertUpdateDelete_TriggersTrackTheRowWithoutRecordChangeAsync()
+    {
+        // Issue #1162: the triggers ProvisionTrackingAsync creates must actually fire. Before the fix INSERT worked
+        // through the trigger path while UPDATE and DELETE never fired, and the existing tests masked that by calling
+        // RecordChangeAsync themselves.
+        _db.ExecuteSQL("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+        await _trackingManager.ProvisionTrackingAsync(_db, "users");
+
+        _db.ExecuteSQL("INSERT INTO users (id, name) VALUES (1, 'Alice')");
+        var inserted = _db.ExecuteQuery("SELECT id, timestamp, sync_row_is_tombstone FROM users_tracking WHERE id = 1");
+        var insertRow = Assert.Single(inserted);
+        var insertTimestamp = Convert.ToInt64(insertRow["timestamp"]);
+        Assert.Equal(0, Convert.ToInt32(insertRow["sync_row_is_tombstone"]));
+
+        // A fresh timestamp from SYNC_TIMESTAMP() must differ from the insert; wait a tick so the millisecond clock moves.
+        await Task.Delay(5);
+        _db.ExecuteSQL("UPDATE users SET name = 'Bob' WHERE id = 1");
+        var updated = _db.ExecuteQuery("SELECT timestamp, sync_row_is_tombstone FROM users_tracking WHERE id = 1");
+        var updateRow = Assert.Single(updated);
+        Assert.True(Convert.ToInt64(updateRow["timestamp"]) >= insertTimestamp);
+        Assert.Equal(0, Convert.ToInt32(updateRow["sync_row_is_tombstone"]));
+
+        _db.ExecuteSQL("DELETE FROM users WHERE id = 1");
+        var deleted = _db.ExecuteQuery("SELECT sync_row_is_tombstone FROM users_tracking WHERE id = 1");
+        var deleteRow = Assert.Single(deleted);
+        Assert.Equal(1, Convert.ToInt32(deleteRow["sync_row_is_tombstone"]));
+    }
+
+    [Fact]
     public async Task DeprovisionTrackingAsync_RemovesTrackingTableAndTriggers()
     {
         // Arrange

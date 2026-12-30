@@ -445,18 +445,9 @@ public sealed class SharpCoreDBConnection : DbConnection
             {
                 try
                 {
-                    switch (_database)
-                    {
-                        case SharpCoreDB.Database directoryDatabase:
-                            directoryDatabase.CancelBatchUpdateKeepingRecoveryImage();
-                            break;
-                        case SharpCoreDB.SingleFileDatabase singleFileDatabase:
-                            singleFileDatabase.CancelBatchUpdateKeepingRecoveryImage();
-                            break;
-                        default:
-                            _database.CancelBatchUpdate();
-                            break;
-                    }
+                    // Issue #1160: a successful rollback at close discards the recovery image too, as SQL ROLLBACK
+                    // does. Keeping it let a later commit be overwritten by the stale image on the next open.
+                    _database.CancelBatchUpdate();
                 }
                 catch (Exception)
                 {

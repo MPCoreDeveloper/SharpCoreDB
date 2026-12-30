@@ -97,13 +97,13 @@ internal sealed class SqlWhereEvaluator(
             return true;
         }
 
-        if (TouchesNonBinaryCollation(where))
+        if (TouchesLegacyOnlyCollation(where))
         {
             predicate = static _ => false;
             return false;
         }
 
-        var compiled = SqlScalarExpression.CompileStructPredicate(where);
+        var compiled = SqlScalarExpression.CompileStructPredicate(where, ColumnCollationOf);
         if (compiled is null)
         {
             predicate = static _ => false;
@@ -132,13 +132,13 @@ internal sealed class SqlWhereEvaluator(
             return true;
         }
 
-        if (TouchesNonBinaryCollation(where))
+        if (TouchesLegacyOnlyCollation(where))
         {
             predicate = static _ => false;
             return false;
         }
 
-        var compiled = SqlScalarExpression.CompileDictionaryPredicate(where);
+        var compiled = SqlScalarExpression.CompileDictionaryPredicate(where, ColumnCollationOf);
         if (compiled is null)
         {
             predicate = static _ => false;
@@ -162,8 +162,8 @@ internal sealed class SqlWhereEvaluator(
         // reads a column declaring a non-binary collation or a locale stays on the legacy path below, which applies
         // that collation to the comparison; a shape the compiled evaluator does not cover (REGEXP, MATCH, a
         // subquery, a tuple IN) returns "not mine" and falls through to the legacy path as before.
-        if (!TouchesNonBinaryCollation(where) &&
-            SqlScalarExpression.TryEvaluateAnyCondition(row, where, out var compiledMatch))
+        if (!TouchesLegacyOnlyCollation(where) &&
+            SqlScalarExpression.TryEvaluateAnyCondition(row, where, out var compiledMatch, ColumnCollationOf))
         {
             return compiledMatch;
         }
@@ -637,13 +637,34 @@ internal sealed class SqlWhereEvaluator(
     }
 
     /// <summary>
-    /// Whether <paramref name="where"/> names a column that declares a non-binary collation or a locale. Such a
-    /// condition keeps the collation-aware legacy path: the compiled evaluator compares ordinal text unless the
-    /// statement says <c>COLLATE NOCASE</c> itself, and does not know the schema's declared collation.
+    /// The declared collation of <paramref name="columnName"/> in this evaluator's schema, or BINARY when the schema
+    /// has no such column. The compiled condition evaluator asks this once per comparison operand (issue #1163).
+    /// </summary>
+    /// <param name="columnName">The bare column name.</param>
+    /// <returns>The column's declared collation.</returns>
+    private CollationType ColumnCollationOf(string columnName)
+    {
+        var names = columns();
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (string.Equals(names[i], columnName, StringComparison.OrdinalIgnoreCase))
+            {
+                var collationList = collations();
+                return i < collationList.Count ? collationList[i] : CollationType.Binary;
+            }
+        }
+
+        return CollationType.Binary;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="where"/> names a column whose collation the compiled evaluator cannot answer yet
+    /// (locale-aware collations). NOCASE and RTRIM are handled by the compiled evaluator through the column-collation
+    /// resolver (issue #1163); the other collations keep the legacy collation-aware path.
     /// </summary>
     /// <param name="where">The WHERE condition text.</param>
-    /// <returns><c>true</c> when the condition may read a collated column.</returns>
-    private bool TouchesNonBinaryCollation(string where)
+    /// <returns><c>true</c> when the condition must use the legacy evaluator.</returns>
+    private bool TouchesLegacyOnlyCollation(string where)
     {
         var collationList = collations();
         var localeList = localeNames();
@@ -656,9 +677,10 @@ internal sealed class SqlWhereEvaluator(
         var names = columns();
         for (int i = 0; i < count; i++)
         {
-            bool nonBinary = (i < collationList.Count && collationList[i] != CollationType.Binary)
+            bool legacyOnly = (i < collationList.Count &&
+                               collationList[i] is not (CollationType.Binary or CollationType.NoCase or CollationType.RTrim))
                 || (i < localeList.Count && !string.IsNullOrWhiteSpace(localeList[i]));
-            if (nonBinary && i < names.Count && MentionsColumn(where, names[i]))
+            if (legacyOnly && i < names.Count && MentionsColumn(where, names[i]))
             {
                 return true;
             }

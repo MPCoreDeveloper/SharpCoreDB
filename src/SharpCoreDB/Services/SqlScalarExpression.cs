@@ -734,7 +734,8 @@ internal static class SqlScalarExpression
     /// <param name="row">The row.</param>
     /// <param name="condition">The condition text.</param>
     /// <param name="result">Whether the row matches (SQL NULL counts as no match).</param>
-    internal static bool TryEvaluateAnyCondition(Dictionary<string, object> row, string condition, out bool result)
+    internal static bool TryEvaluateAnyCondition(
+        Dictionary<string, object> row, string condition, out bool result, Func<string, CollationType>? collationOf = null)
     {
         result = false;
         if (string.IsNullOrWhiteSpace(condition))
@@ -756,7 +757,7 @@ internal static class SqlScalarExpression
                 : false;
         }
 
-        result = compiled.EvaluateRow(row) == true;
+        result = compiled.EvaluateRow(row, collationOf) == true;
         return true;
     }
 
@@ -768,7 +769,8 @@ internal static class SqlScalarExpression
     /// </summary>
     /// <param name="condition">The WHERE condition text.</param>
     /// <returns>The compiled predicate, or <see langword="null"/> when the condition is not covered.</returns>
-    internal static Func<StructRow, Dictionary<string, int>, bool>? CompileStructPredicate(string condition)
+    internal static Func<StructRow, Dictionary<string, int>, bool>? CompileStructPredicate(
+        string condition, Func<string, CollationType>? collationOf = null)
     {
         if (string.IsNullOrWhiteSpace(condition))
         {
@@ -783,7 +785,7 @@ internal static class SqlScalarExpression
             static c => ConditionCompiler.CompileAny(c));
         return compiled is null
             ? null
-            : (row, columns) => compiled.EvaluateStructRow(row, columns) == true;
+            : (row, columns) => compiled.EvaluateStructRow(row, columns, collationOf) == true;
     }
 
     /// <summary>
@@ -792,7 +794,8 @@ internal static class SqlScalarExpression
     /// </summary>
     /// <param name="condition">The WHERE condition text.</param>
     /// <returns>The compiled predicate, or <see langword="null"/> when the condition is not covered.</returns>
-    internal static Func<Dictionary<string, object>, bool>? CompileDictionaryPredicate(string condition)
+    internal static Func<Dictionary<string, object>, bool>? CompileDictionaryPredicate(
+        string condition, Func<string, CollationType>? collationOf = null)
     {
         if (string.IsNullOrWhiteSpace(condition))
         {
@@ -805,7 +808,7 @@ internal static class SqlScalarExpression
             CacheCapacity,
             condition,
             static c => ConditionCompiler.CompileAny(c));
-        return compiled is null ? null : row => compiled.EvaluateRow(row) == true;
+        return compiled is null ? null : row => compiled.EvaluateRow(row, collationOf) == true;
     }
 
     /// <summary>
@@ -2542,14 +2545,16 @@ internal static class SqlScalarExpression
         var right = Eval(rightNode, row);
         if (binary.Op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=")
         {
-            // RTRIM compares text as BINARY does once trailing spaces are dropped: 'a ' = 'a' COLLATE RTRIM is true.
-            if (rTrim && left is string leftText && right is string rightText)
+            var (effectiveNoCase, effectiveRTrim) = EffectiveComparisonCollation(leftNode, rightNode, row, noCase, rTrim);
+
+            // RTRIM compares text as BINARY does once trailing whitespace is dropped: 'a ' = 'a' COLLATE RTRIM is true.
+            if (effectiveRTrim && left is string leftText && right is string rightText)
             {
-                left = leftText.TrimEnd(' ');
-                right = rightText.TrimEnd(' ');
+                left = leftText.TrimEnd();
+                right = rightText.TrimEnd();
             }
 
-            return CompareNodeValues(binary.Op, leftNode, left, rightNode, right, noCase);
+            return CompareNodeValues(binary.Op, leftNode, left, rightNode, right, effectiveNoCase);
         }
 
         return EvalBinary(binary.Op, left, right);
@@ -2615,15 +2620,30 @@ internal static class SqlScalarExpression
         foreach (var (when, then) in caseExpression.Arms)
         {
             var test = Eval(when, row);
-            bool matched = hasOperand
-                ? operand is not null && TryCompareWithAffinity(
-                    operand,
-                    AffinityForNode(caseExpression.Operand, operand),
-                    test,
-                    AffinityForNode(when, test),
-                    false,
-                    out var comparison) && comparison == 0
-                : SqlBooleanValue.IsTrue(test);
+            bool matched;
+            if (hasOperand)
+            {
+                var (noCase, rTrim) = EffectiveComparisonCollation(caseExpression.Operand, when, row);
+                var leftOperand = operand;
+                var rightTest = test;
+                if (rTrim && leftOperand is string leftText && rightTest is string rightText)
+                {
+                    leftOperand = leftText.TrimEnd();
+                    rightTest = rightText.TrimEnd();
+                }
+
+                matched = leftOperand is not null && TryCompareWithAffinity(
+                    leftOperand,
+                    AffinityForNode(caseExpression.Operand, leftOperand),
+                    rightTest,
+                    AffinityForNode(when, rightTest),
+                    noCase,
+                    out var comparison) && comparison == 0;
+            }
+            else
+            {
+                matched = SqlBooleanValue.IsTrue(test);
+            }
             if (matched)
             {
                 return Eval(then, row);
@@ -2645,24 +2665,34 @@ internal static class SqlScalarExpression
         private readonly Dictionary<string, object>? _dictionary;
         private readonly StructRow _structRow;
         private readonly Dictionary<string, int>? _columns;
+        private readonly Func<string, CollationType>? _collationOf;
 
-        private RowView(Dictionary<string, object> row)
+        private RowView(Dictionary<string, object> row, Func<string, CollationType>? collationOf)
         {
             _dictionary = row;
             _structRow = default;
             _columns = null;
+            _collationOf = collationOf;
         }
 
-        private RowView(StructRow row, Dictionary<string, int> columns)
+        private RowView(StructRow row, Dictionary<string, int> columns, Func<string, CollationType>? collationOf)
         {
             _dictionary = null;
             _structRow = row;
             _columns = columns;
+            _collationOf = collationOf;
         }
 
-        public static RowView FromDictionary(Dictionary<string, object> row) => new(row);
+        public static RowView FromDictionary(Dictionary<string, object> row, Func<string, CollationType>? collationOf = null) =>
+            new(row, collationOf);
 
-        public static RowView FromStructRow(StructRow row, Dictionary<string, int> columns) => new(row, columns);
+        public static RowView FromStructRow(
+            StructRow row, Dictionary<string, int> columns, Func<string, CollationType>? collationOf = null) =>
+            new(row, columns, collationOf);
+
+        /// <summary>The collation declared by the column this row's schema names, or BINARY when unknown.</summary>
+        public CollationType CollationOf(string columnName) =>
+            _collationOf?.Invoke(columnName) ?? CollationType.Binary;
 
         public object? Resolve(Column column)
         {
@@ -4405,14 +4435,105 @@ internal static class SqlScalarExpression
 
     // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Conditions ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
 
+    /// <summary>
+    /// The first explicit <c>COLLATE</c> on <paramref name="node"/> (SQLite: the textually leftmost one), or
+    /// <see langword="null"/> when the operand has none.
+    /// </summary>
+    private static string? FirstExplicitCollation(Node? node)
+    {
+        while (node is Collate collate)
+        {
+            var inner = FirstExplicitCollation(collate.Operand);
+            return inner ?? collate.Name;
+        }
+
+        return null;
+    }
+
+    private static Node? SkipCollateWrapper(Node? node)
+    {
+        while (node is Collate collate)
+        {
+            node = collate.Operand;
+        }
+
+        return node;
+    }
+
+    private static (bool NoCase, bool RTrim) CollationFlags(string? name) => name?.ToUpperInvariant() switch
+    {
+        "NOCASE" => (true, false),
+        "RTRIM" => (false, true),
+        _ => (false, false),
+    };
+
+    private static (bool NoCase, bool RTrim) CollationFlags(CollationType collation) => collation switch
+    {
+        CollationType.NoCase => (true, false),
+        CollationType.RTrim => (false, true),
+        _ => (false, false),
+    };
+
+    /// <summary>
+    /// The comparison collation flags for two operands with SQLite's precedence: an explicit <c>COLLATE</c> on either
+    /// operand, then the declared collation of the left column, then of the right column, else BINARY (issue #1163).
+    /// </summary>
+    private static (bool NoCase, bool RTrim) EffectiveComparisonCollation(
+        Node? left, Node? right, RowView row, bool fallbackNoCase = false, bool fallbackRTrim = false)
+    {
+        if (FirstExplicitCollation(left) is { } leftName)
+        {
+            return CollationFlags(leftName);
+        }
+
+        if (FirstExplicitCollation(right) is { } rightName)
+        {
+            return CollationFlags(rightName);
+        }
+
+        if (fallbackNoCase || fallbackRTrim)
+        {
+            return (fallbackNoCase, fallbackRTrim);
+        }
+
+        if (SkipCollateWrapper(left) is Column leftColumn)
+        {
+            return CollationFlags(row.CollationOf(leftColumn.Name));
+        }
+
+        if (SkipCollateWrapper(right) is Column rightColumn)
+        {
+            return CollationFlags(row.CollationOf(rightColumn.Name));
+        }
+
+        return (false, false);
+    }
+
+    /// <summary>The collation of a single operand for <c>IN</c>, <c>BETWEEN</c> and CASE (SQLite uses the left operand).</summary>
+    private static (bool NoCase, bool RTrim) EffectiveOperandCollation(Node? operand, RowView row)
+    {
+        if (FirstExplicitCollation(operand) is { } name)
+        {
+            return CollationFlags(name);
+        }
+
+        if (SkipCollateWrapper(operand) is Column column)
+        {
+            return CollationFlags(row.CollationOf(column.Name));
+        }
+
+        return (false, false);
+    }
+
     private abstract class Condition
     {
         /// <summary>SQL three-valued result: <c>null</c> is unknown.</summary>
-        public bool? EvaluateRow(Dictionary<string, object> row) => EvaluateRow(RowView.FromDictionary(row));
+        public bool? EvaluateRow(Dictionary<string, object> row, Func<string, CollationType>? collationOf = null) =>
+            EvaluateRow(RowView.FromDictionary(row, collationOf));
 
         /// <summary>SQL three-valued result over a StructRow without a per-row dictionary.</summary>
-        internal bool? EvaluateStructRow(StructRow row, Dictionary<string, int> columns) =>
-            EvaluateRow(RowView.FromStructRow(row, columns));
+        internal bool? EvaluateStructRow(StructRow row, Dictionary<string, int> columns, Func<string, CollationType>? collationOf = null) =>
+            EvaluateRow(RowView.FromStructRow(row, columns, collationOf));
 
         /// <summary>SQL three-valued result: <c>null</c> is unknown.</summary>
         public abstract bool? EvaluateRow(RowView row);
@@ -4505,18 +4626,19 @@ internal static class SqlScalarExpression
         {
             var leftValue = Eval(left, row);
             var rightValue = Eval(right, row);
+            var (effectiveNoCase, effectiveRTrim) = EffectiveComparisonCollation(left, right, row, noCase, rTrim);
 
-            // RTRIM compares text as BINARY does once trailing spaces are dropped.
-            if (rTrim && leftValue is string leftText && rightValue is string rightText)
+            // RTRIM compares text as BINARY does once trailing whitespace is dropped.
+            if (effectiveRTrim && leftValue is string leftText && rightValue is string rightText)
             {
-                leftValue = leftText.TrimEnd(' ');
-                rightValue = rightText.TrimEnd(' ');
+                leftValue = leftText.TrimEnd();
+                rightValue = rightText.TrimEnd();
             }
 
             if (!TryCompareWithAffinity(
                     leftValue, AffinityForNode(left, leftValue),
                     rightValue, AffinityForNode(right, rightValue),
-                    noCase, out var c))
+                    effectiveNoCase, out var c))
             {
                 return null;
             }
@@ -4546,9 +4668,20 @@ internal static class SqlScalarExpression
             // IS / IS NOT never yield NULL: NULL IS NULL is true.
             var l = Eval(left, row);
             var r = Eval(right, row);
-            bool same = l is null || r is null
-                ? l is null && r is null
-                : TryCompareWithAffinity(l, AffinityForNode(left, l), r, AffinityForNode(right, r), false, out var c) && c == 0;
+            if (l is null || r is null)
+            {
+                bool bothNull = l is null && r is null;
+                return negated ? !bothNull : bothNull;
+            }
+
+            var (noCase, rTrim) = EffectiveComparisonCollation(left, right, row);
+            if (rTrim && l is string leftText && r is string rightText)
+            {
+                l = leftText.TrimEnd();
+                r = rightText.TrimEnd();
+            }
+
+            bool same = TryCompareWithAffinity(l, AffinityForNode(left, l), r, AffinityForNode(right, r), noCase, out var c) && c == 0;
             return negated ? !same : same;
         }
     }
@@ -4592,9 +4725,18 @@ internal static class SqlScalarExpression
         {
             var l = Eval(left, row);
             var r = Eval(right, row);
+            var (noCase, rTrim) = l is not null && r is not null
+                ? EffectiveComparisonCollation(left, right, row)
+                : (NoCase: false, RTrim: false);
+            if (rTrim && l is string leftText && r is string rightText)
+            {
+                l = leftText.TrimEnd();
+                r = rightText.TrimEnd();
+            }
+
             bool equal = (l is null && r is null) ||
                 (l is not null && r is not null && TryCompareWithAffinity(
-                    l, AffinityForNode(left, l), r, AffinityForNode(right, r), false, out var c) && c == 0);
+                    l, AffinityForNode(left, l), r, AffinityForNode(right, r), noCase, out var c) && c == 0);
             bool distinct = !equal;
             return negated ? !distinct : distinct;
         }
@@ -4662,7 +4804,9 @@ internal static class SqlScalarExpression
                 return null;
             }
 
+            var (noCase, rTrim) = EffectiveOperandCollation(value, row);
             var valueAffinity = AffinityForNode(value, v);
+            var comparedValue = rTrim && v is string vs ? vs.TrimEnd() : v;
             bool unknown = false;
             foreach (var item in items)
             {
@@ -4671,10 +4815,18 @@ internal static class SqlScalarExpression
                 {
                     unknown = true;   // a NULL item
                 }
-                else if (TryCompareWithAffinity(
-                    v, valueAffinity, itemValue, AffinityForNode(item, itemValue), false, out var c) && c == 0)
+                else
                 {
-                    return !negated;
+                    if (rTrim && itemValue is string itemText)
+                    {
+                        itemValue = itemText.TrimEnd();
+                    }
+
+                    if (TryCompareWithAffinity(
+                        comparedValue, valueAffinity, itemValue, AffinityForNode(item, itemValue), noCase, out var c) && c == 0)
+                    {
+                        return !negated;
+                    }
                 }
             }
 
@@ -4698,31 +4850,39 @@ internal static class SqlScalarExpression
             var v = Eval(value, row);
             var a = Eval(low, row);
             var b = Eval(high, row);
+            var (noCase, rTrim) = EffectiveOperandCollation(value, row);
+            if (rTrim)
+            {
+                if (v is string vs) v = vs.TrimEnd();
+                if (a is string aText) a = aText.TrimEnd();
+                if (b is string bText) b = bText.TrimEnd();
+            }
+
             var valueAffinity = AffinityForNode(value, v);
             var lowAffinity = AffinityForNode(low, a);
             var highAffinity = AffinityForNode(high, b);
             bool? within;
             if (symmetric)
             {
-                var forward = And3(AtLeast(v, valueAffinity, a, lowAffinity), AtMost(v, valueAffinity, b, highAffinity));
-                var reversed = And3(AtLeast(v, valueAffinity, b, highAffinity), AtMost(v, valueAffinity, a, lowAffinity));
+                var forward = And3(AtLeast(v, valueAffinity, a, lowAffinity, noCase), AtMost(v, valueAffinity, b, highAffinity, noCase));
+                var reversed = And3(AtLeast(v, valueAffinity, b, highAffinity, noCase), AtMost(v, valueAffinity, a, lowAffinity, noCase));
                 within = Or3(forward, reversed);
             }
             else
             {
-                within = And3(AtLeast(v, valueAffinity, a, lowAffinity), AtMost(v, valueAffinity, b, highAffinity));
+                within = And3(AtLeast(v, valueAffinity, a, lowAffinity, noCase), AtMost(v, valueAffinity, b, highAffinity, noCase));
             }
 
             return negated ? !within : within;
         }
 
-        private static bool? AtLeast(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity)
-            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, false, out var comparison)
+        private static bool? AtLeast(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity, bool noCase = false)
+            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, noCase, out var comparison)
                 ? comparison >= 0
                 : null;
 
-        private static bool? AtMost(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity)
-            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, false, out var comparison)
+        private static bool? AtMost(object? value, CompareAffinity valueAffinity, object? bound, CompareAffinity boundAffinity, bool noCase = false)
+            => TryCompareWithAffinity(value, valueAffinity, bound, boundAffinity, noCase, out var comparison)
                 ? comparison <= 0
                 : null;
 

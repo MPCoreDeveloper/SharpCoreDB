@@ -1309,7 +1309,8 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         try
         {
-            CancelBatchUpdateKeepingRecoveryImage();
+            // Issue #1160: a successful rollback at dispose discards the recovery image, as SQL ROLLBACK does.
+            CancelBatchUpdate();
         }
         catch (Exception)
         {

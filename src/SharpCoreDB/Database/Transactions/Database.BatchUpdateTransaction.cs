@@ -125,7 +125,7 @@ public partial class Database
             byte[]? content;
             try
             {
-                content = File.ReadAllBytes(safePath);
+                content = Services.SharedFileRead.ReadAllBytes(safePath);
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -666,17 +666,9 @@ public partial class Database
     /// All buffered changes are discarded.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void CancelBatchUpdate() => CancelBatchUpdateCore(keepRecoveryImage: false);
+    public void CancelBatchUpdate() => CancelBatchUpdateCore();
 
-    /// <summary>
-    /// Rolls back the transaction a closed connection (or a disposed database handle) left open, keeping the
-    /// transaction's recovery artifacts (the batch undo journal) on disk (issue #1097): the next open replays them
-    /// harmlessly, which is the crash-recovery contract of issue #928 that treats a disposed handle as a killed
-    /// process. A SQL <c>ROLLBACK</c> still removes the journal through <see cref="CancelBatchUpdate"/>.
-    /// </summary>
-    internal void CancelBatchUpdateKeepingRecoveryImage() => CancelBatchUpdateCore(keepRecoveryImage: true);
-
-    private void CancelBatchUpdateCore(bool keepRecoveryImage)
+    private void CancelBatchUpdateCore()
     {
         if (ConcurrencyMode == ConcurrencyMode.MultiWriter)
         {
@@ -729,14 +721,11 @@ public partial class Database
 
                 _batchInsertedRows.Clear();
                 DeleteBatchCommitLog();                    // issue #930: a cancelled transaction never commits
-                CloseBatchUndoJournal(deleteFile: !keepRecoveryImage);   // issue #928: the rows are tombstoned — the journal is done (a close keeps it for the next open's idempotent replay, issue #1097)
+                CloseBatchUndoJournal(deleteFile: true);   // issue #928: the rows are tombstoned — the journal is done
                 Services.DdlTransactionLog.For(this).RollbackAll();   // issue #974 (D1): DDL of this transaction is undone
-                if (!keepRecoveryImage)
-                {
-                    RestoreDdlUndoImageAfterRollback();               // issue #1097: and put the pre-DDL files back
-                }
-                // A close keeps the DDL undo image beside the row journal: the next open restores those files first
-                // and skips the row journal's entries for them (issue #1097, same contract as issue #928).
+                // Issue #1160: a rollback that succeeded discards the recovery images, whether it came from SQL
+                // ROLLBACK or from closing a connection. A killed process never reaches this line.
+                RestoreDdlUndoImageAfterRollback();               // issue #1097: put the pre-DDL files back and drop the image
                 _droppedTablesInTransaction.Clear();   // issue #1097: the dropped-table names belong to the transaction
                 _ddlUndoSnapshottedFiles.Clear();   // issue #1097: the DDL undo image belongs to the transaction
                 _batchUpdateActive = false;
