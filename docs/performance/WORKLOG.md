@@ -8866,3 +8866,23 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   was 65.21% / 97,407 / 63,516); core under instrumentation 10,941 total / 0 failed / 1 skip (Allocation canaries
   excluded), full core evidence from T025 fix remains 10,966 / 0 / 1. NEXT: commit/push branch, update PR #1156
   with a fresh assessment/head SHA, wait for SonarCloud gate; no merge/pack/publish.
+
+### 2026-12-30 (evening follow-up) — PR #1158 Sonar findings and codecov/patch fixed
+
+- PR #1156 was merged by the owner at 17:40 UTC while the follow-up docs/Functional commit was being pushed, so the
+  branch was recreated and a new PR **#1158** was opened against `master` (`6349635e` → `12d1d2c6` → `650a5621`).
+- First SonarCloud analysis of PR #1158 at `12d1d2c6` failed `new_reliability_rating` (3) on `Examples/Functional/
+  OrderManagement.FunctionalDemo/Program.cs` S3903 (`OrderRow`/`ContactRow` outside a namespace) plus S1192 repeated
+  `"Orders"` and `FunctionalDb.cs` S3776 (cognitive complexity 16) / S3267 (manual alias-key loop). Fixed in
+  `650a5621`: records moved to `Models.cs` in `OrderManagement.FunctionalDemo`, `const string OrdersTable`, helper
+  `ApplyUnwrapDefault` extracted and alias lookup uses `FirstOrDefault`. SonarCloud PR #1158 gate then **OK** at
+  `650a5621`: A/A/A, 0 open vulnerabilities, 0.0% new duplication, 100% hotspots reviewed (one minor S3267 code
+  smell remains on the outer loop, not a gate failure). CI: Windows/Ubuntu/macOS build-and-test, Coverage (net11.0),
+  Locale, CodeQL, Server Compatibility Smoke, submit-nuget all passed.
+- `codecov/patch` failed on `650a5621`: 0% of 14 new `FunctionalDb.cs` helper lines covered, because the CI
+  coverage job measured only the four older suites and the Functional.Linq2DB adapter suite does not execute
+  `ExecuteFunctionalSqlAsync`/UNWRAP. Fixed by adding `tests/SharpCoreDB.Functional.Tests` to the default
+  `tools/measure-coverage.ps1` project list (five suites) and aligning `codecov.yml`'s header comment. Local
+  self-test **10/10**; five-suite coverage **PASS 65.48%** (`97,416` lines / `63,785` covered; core 72.02%;
+  SharpCoreDB.Functional 67.53%, up from 9.68%; EF Core 337/337; linq2db 99/99). Pushed as a follow-up head for
+  PR #1158; codecov/patch and CI re-verification follow on that head; no merge/pack/publish.

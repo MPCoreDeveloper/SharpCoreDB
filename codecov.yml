@@ -1,13 +1,14 @@
 # Codecov configuration for SharpCoreDB.
 #
-# Everything here is fed by the `coverage` job in .github/workflows/ci.yml: it runs the three suites
+# Everything here is fed by the `coverage` job in .github/workflows/ci.yml: it runs the five suites
 # tools/measure-coverage.ps1 names (SharpCoreDB.Tests, SharpCoreDB.VectorSearch.Tests,
-# SharpCoreDB.EntityFrameworkCore.Tests), writes one Cobertura report per suite and hands all three to
-# `codecov/codecov-action` in a single call. Codecov records that multi-file upload as *one* upload for the
+# SharpCoreDB.EntityFrameworkCore.Tests, SharpCoreDB.Functional.Tests, SharpCoreDB.Functional.Linq2DB.Tests),
+# writes one Cobertura report per suite and hands all of them to `codecov/codecov-action` in a single call.
+# Codecov records that multi-file upload as *one* upload for the
 # commit: `/commits/<full-sha>/uploads/` answers `count: 1` with `"flags": []` for the head commit
 # 4283626d8235b4e2175097a929a9b0e1613a17b2 (the endpoint wants all 40 characters -- the abbreviated form
 # answers 404), so there is exactly one upload to wait for and no `after_n_builds` is set here (waiting for
-# three would leave every commit without a comment or a status). The 18% floor is enforced in-job by the
+# every suite would leave a commit without a comment or a status). The 18% floor is enforced in-job by the
 # script before it uploads: these statuses report the trend, they are not the gate.
 codecov:
   # A commit carries the report of its own push and nothing else, so do not discard it twelve hours later.

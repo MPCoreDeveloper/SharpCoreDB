@@ -3,7 +3,7 @@
 > Consolidated feature coverage by package. The **published** release is **2.3.22** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-30 on `master` (Release build, CI filter): core suite **10 966 / 0 failed / 1 skipped**
-> (coverage **65.20%**, floor 18%); Functional **99 / 0**; the other package suites as last measured:
+> (coverage **65.48%** over five suites, floor 18%); Functional **99 / 0**; the other package suites as last measured:
 > server integration **999 / 0 / 0**, VectorSearch **372 / 0**, EF Core **328 / 0** (re-measured 2026-12-28 for
 > issue #1079), linq2db **99 / 0**, plus Analytics 393, CQRS 99, EventSourcing 90, Functional.Dapper 3,
 > Functional.EntityFrameworkCore 3, HybridSearch 20, Projections 44, Provider.Sync 137, Search 272 —

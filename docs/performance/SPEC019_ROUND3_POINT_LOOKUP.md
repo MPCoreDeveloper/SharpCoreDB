@@ -2,8 +2,8 @@
 
 > **Later verification note:** the full-core/coverage figures below are the round-3 snapshot (10,965 /
 > 65.20%). After the `#1155` row-aliasing tests and the T025 cache-invalidation follow-up, the current record is
-> **10,966 / 0 failed / 1 documented skip**, coverage **PASS 65.20%** (`97,417` / `63,517` lines; T025-fix
-> snapshot 65.21%), SonarCloud PR #1156 gate OK at `469ee272`; see
+> **10,966 / 0 failed / 1 documented skip**, coverage **PASS 65.48%** over five suites (`97,416` / `63,785` lines;
+> T025-fix snapshot 65.21%), SonarCloud PR #1158 gate OK at `650a5621`; see
 > [`docs/manual/performance.md`](../manual/performance.md) §7.14 and
 > [`SPEC019_T025_RECORD_READ_CACHE.md`](SPEC019_T025_RECORD_READ_CACHE.md) §5.
 

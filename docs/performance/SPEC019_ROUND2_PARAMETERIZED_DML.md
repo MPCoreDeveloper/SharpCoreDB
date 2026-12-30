@@ -2,8 +2,8 @@
 
 > **Later verification note:** the full-core figure below (10,957 / 0 failed / 1 skip) is the round-2 snapshot.
 > Current final status after round 3, `#1155`, the T025 follow-up and the Functional/docs round: full core
-> **10,966 / 0 failed / 1 skip**, coverage **PASS 65.20%** (`97,417` / `63,517` lines; T025-fix snapshot 65.21%),
-> SonarCloud PR #1156 gate OK at `469ee272`; see
+> **10,966 / 0 failed / 1 skip**, coverage **PASS 65.48%** over five suites (`97,416` / `63,785` lines;
+> T025-fix snapshot 65.21%), SonarCloud PR #1158 gate OK at `650a5621`; see
 > [`docs/manual/performance.md`](../manual/performance.md) §7.14.
 
 **Issues:** #1149 (T031), #1150 (T032), #1151 (T033); epic #1116 round 2. **Date:** 2026-12-30.
