@@ -535,12 +535,12 @@ public partial class SqlParser
                 value = flag ? 1L : 0L;
                 return true;
             case double real when double.IsFinite(real) &&
-                                 Math.Abs(real - Math.Truncate(real)) <= double.Epsilon &&
+                                 Math.Abs(real - Math.Truncate(real)) < double.Epsilon &&
                                  real >= long.MinValue && real < 9223372036854775808.0:
                 value = (long)real;
                 return true;
             case float single when float.IsFinite(single) &&
-                                  Math.Abs(single - MathF.Truncate(single)) <= float.Epsilon &&
+                                  Math.Abs(single - MathF.Truncate(single)) < float.Epsilon &&
                                   single >= long.MinValue && single < 9223372036854775808f:
                 value = (long)single;
                 return true;
