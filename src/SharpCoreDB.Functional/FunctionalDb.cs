@@ -177,16 +177,7 @@ public sealed class FunctionalDb(IDatabase inner)
         var list = new List<Option<T>>(rows.Count);
         foreach (var row in rows)
         {
-            // Apply UNWRAP defaults: if column is null/empty, substitute default
-            foreach (var unwrap in result.UnwrapMappings)
-            {
-                if (TryGetValueIgnoreCase(row, unwrap.Column, out var val)
-                    && (val is null || (val is string s && string.IsNullOrEmpty(s)))
-                    && unwrap.DefaultValue is not null)
-                {
-                    row[unwrap.Column] = unwrap.DefaultValue;
-                }
-            }
+            ApplyUnwrapDefaults(row, result);
 
             // Apply post-filter for SOME columns (defense-in-depth beyond SQL translation)
             if (result.SomeColumns.Count > 0 && !PassesSomeFilter(row, result.SomeColumns))
@@ -233,6 +224,45 @@ public sealed class FunctionalDb(IDatabase inner)
         }
 
         return toSeq(list);
+    }
+
+    private static void ApplyUnwrapDefaults(
+        Dictionary<string, object> row,
+        FunctionalSqlTranslator.TranslationResult result)
+    {
+        foreach (var unwrap in result.UnwrapMappings)
+        {
+            if (unwrap.DefaultValue is not null)
+            {
+                ApplyUnwrapDefault(row, unwrap);
+            }
+        }
+    }
+
+    private static void ApplyUnwrapDefault(
+        Dictionary<string, object> row,
+        FunctionalSqlTranslator.UnwrapMapping unwrap)
+    {
+        // The translator rewrites `UNWRAP Email AS SafeEmail` to `Email AS SafeEmail`, so the row
+        // carries the alias, not the source column name. Mutate the existing alias key (keeping
+        // its casing) rather than writing back to unwrap.Column, which would leave the alias blank.
+        var aliasKey = row.Keys.FirstOrDefault(
+            key => string.Equals(key, unwrap.Alias, StringComparison.OrdinalIgnoreCase));
+        if (aliasKey is not null)
+        {
+            if (IsSemanticNone(row[aliasKey]))
+            {
+                row[aliasKey] = unwrap.DefaultValue!;
+            }
+
+            return;
+        }
+
+        // Fallback for engines that return the source column name instead of the alias.
+        if (TryGetValueIgnoreCase(row, unwrap.Column, out var value) && IsSemanticNone(value))
+        {
+            row[unwrap.Alias] = unwrap.DefaultValue!;
+        }
     }
 
     private static bool PassesSomeFilter(Dictionary<string, object> row, IReadOnlyList<string> someColumns)

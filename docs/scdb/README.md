@@ -51,17 +51,22 @@ multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 
 ## 📊 Performance
 
 The format is what makes the measured numbers possible, and the measured numbers live in one place:
-[`../BENCHMARK_RESULTS.md`](../BENCHMARK_RESULTS.md). The current v2.1.0 publication reports, on the
-fair-`INTEGER PRIMARY KEY` arm and against SQLite in the same run:
+[`../manual/performance.md`](../manual/performance.md) §7.1/§7.14 (current v2.3.22 status) and
+[`../BENCHMARK_RESULTS.md`](../BENCHMARK_RESULTS.md) (dated historical reports). The current v2.3.22
+publication reports, on the product-default encrypted fair-`INTEGER PRIMARY KEY` arm (`--pk-default`) and
+against SQLite in the same run (NOISY ARM64 box, warm-up + median of three 16-rep runs, provisional):
 
-| Operation | Ratio (SharpCoreDB ÷ SQLite) | Spread across reps |
-|-----------|------------------------------|--------------------|
-| INSERT | **1,17×** (encrypted default posture) | 1,03–1,27 |
-| UPDATE | **0,53×** | 0,42–0,53 |
+| Operation | Ratio (SharpCoreDB ÷ SQLite) | Range of three run ratios |
+|-----------|------------------------------|---------------------------|
+| INSERT | **1,14×** | 1,09–1,18 |
+| READ | **1,04×** | 1,02–1,10 |
+| UPDATE | **1,09×** | 0,87–1,34 |
+| DELETE | **1,79×** | 1,77–1,87 |
 
 Quote the ratios, never lone absolutes: absolute ops/sec move between runs on the same machine, and
 SQLite's own reference drifts. The raw per-rep JSON behind the publication is in
-`tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`.
+`tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`; the T025 follow-up and regression fix are in
+[`../performance/SPEC019_T025_RECORD_READ_CACHE.md`](../performance/SPEC019_T025_RECORD_READ_CACHE.md) §5.
 
 ## 🏗️ File Structure
 

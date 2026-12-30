@@ -1,6 +1,6 @@
 # SharpCoreDB Analytics Engine
 
-**Version:** 1.9.6
+**Version:** 2.3.22
 **Status:** Production Ready ✅
 
 > **Read this first — what is API and what is SQL (measured 2026-12-15).** Every aggregate and window function in this
@@ -14,7 +14,12 @@
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md). Compute the rest with the
 > C# API.
 
-## v1.9.6 changes
+## v2.3.22 changes
+
+- Package and documentation labels synchronized to the current `v2.3.22` line (`.NET 11` / C# 15)
+- Inherits core `v2.3.22` reliability and SQL/provider fixes; the Analytics C# API and aggregate scope below are unchanged
+
+## v1.9.6 changes (historical)
 
 - Package line synchronized to `v1.9.6`
 - Analytics docs aligned with the current 100+ aggregate + window-function scope

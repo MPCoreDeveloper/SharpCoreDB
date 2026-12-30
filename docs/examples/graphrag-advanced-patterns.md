@@ -1,6 +1,6 @@
 # GraphRAG Advanced Patterns Tutorial
 
-**SharpCoreDB.Graph.Advanced v2.0.0**  
+**SharpCoreDB.Graph.Advanced v2.3.22**  
 **Time to Complete:** 30 minutes  
 **Difficulty:** Advanced  
 **Prerequisites:** Basic GraphRAG tutorial completed

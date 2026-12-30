@@ -1,5 +1,10 @@
 # Improving SharpCoreDB vs SQLite — ARM64 research and prioritised plan
 
+> **Historical baseline:** this research measured the pre-epic baseline (`c8b8bcf0`). The epic's T013–T035
+> changes and the T025 cache-invalidation follow-up are recorded in
+> [`../manual/performance.md`](../manual/performance.md) §7.1 and §7.11–§7.14; the baseline gaps below are kept
+> as the research record, not the current performance status.
+
 **Date:** 2026-12-30 · **Version under test:** SharpCoreDB 2.3.22 (`c8b8bcf0`) · **Engine:** AppendOnly
 **Machine:** ASUS Zenbook A16 UX3607OA — Snapdragon X2 Elite Extreme X2E94100 (Qualcomm Oryon), 18 cores /
 18 threads up to 4.8 GHz, 47.6 GB RAM, Windows 11 Home build 10.0.28000 (ARM64), .NET 11.0.1 / SDK 11.0.101,

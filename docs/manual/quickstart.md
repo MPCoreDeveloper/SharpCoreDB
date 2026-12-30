@@ -1,7 +1,7 @@
 # 1. Quick Start
 
 > ⚡ For maximum throughput, jump straight to the [Performance Guide](performance.md) after this
-> page. The quick start covers the idiomatic v2.1 API surface.
+> page. The quick start covers the idiomatic v2.3.22 API surface.
 
 ---
 

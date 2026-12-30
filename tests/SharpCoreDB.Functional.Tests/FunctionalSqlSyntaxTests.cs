@@ -342,6 +342,19 @@ public sealed class FunctionalSqlSyntaxTests : IDisposable
     //  DTOs
     // ─────────────────────────────────────────────────────────────────────
 
+    [Fact]
+    public async Task Unwrap_Default_AppliesToAliasColumn_WhenEmailIsMissing()
+    {
+        var rows = await _fdb.ExecuteFunctionalSqlUnwrappedAsync<Dictionary<string, object>>(
+            "SELECT Id, Name, UNWRAP Email AS SafeEmail DEFAULT 'none' OPTIONALLY FROM Users ORDER BY Id");
+
+        Assert.Equal(5, rows.Count);
+        var bob = rows.Single(row => Convert.ToString(row["Name"], System.Globalization.CultureInfo.InvariantCulture) == "Bob");
+        var alice = rows.Single(row => Convert.ToString(row["Name"], System.Globalization.CultureInfo.InvariantCulture) == "Alice");
+        Assert.Equal("none", Convert.ToString(bob["SafeEmail"], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("alice@example.com", Convert.ToString(alice["SafeEmail"], System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     private sealed class UserDto
     {
         public int Id { get; set; }

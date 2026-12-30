@@ -37,6 +37,8 @@ dotnet add package SharpCoreDB.Projections --version 2.3.22
 
 ## Documentation
 
-- `docs/INDEX.md`
+- [`docs/INDEX.md`](../../docs/INDEX.md)
+- [Event sourcing and CQRS worked examples](../../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) — projection runner, checkpoints, hosted worker and idempotent replay
+- [CQRS guide](../../docs/cqrs/README.md)
 - `src/SharpCoreDB.Projections/NuGet.README.md`
 

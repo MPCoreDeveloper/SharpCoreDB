@@ -1,4 +1,4 @@
-# SharpCoreDB.Projections OpenTelemetry Metrics (v1.7.0 / V 1.70)
+# SharpCoreDB.Projections OpenTelemetry Metrics (v2.3.22)
 
 This document describes the projection metrics emitted by `OpenTelemetryProjectionMetrics`.
 

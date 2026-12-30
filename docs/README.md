@@ -5,7 +5,7 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.22`
 ## Start Here
 
 - `manual/README.md` — **Manual index** — the full feature manual with an index of every capability
-- `manual/performance.md` — **Performance Guide** — when SharpCoreDB is fastest, with measured v2.0 numbers and code examples
+- `manual/performance.md` — **Performance Guide** — when SharpCoreDB is fastest, with current v2.3.22 provisional fair-PK numbers (§7.1/§7.14) and code examples
 - `INDEX.md` - Canonical documentation index.
 - `FEATURE_MATRIX.md` - Consolidated feature coverage by package.
 - `../CONFORMANCE.md` - Declared ANSI SQL conformance profile (Core areas + optional packages, gated by `ConformanceProfileTests`).
@@ -27,6 +27,8 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.22`
 - `distributed/` - Distributed architecture components.
 - `sync/` - Dotmim.Sync provider usage.
 - `migration/` - Migration and interoperability guides.
+- `cqrs/` - CQRS, event sourcing worked examples, and external-API/outbox transaction patterns (`cqrs/EVENT_SOURCING_CQRS_GUIDE.md`, `cqrs/EXTERNAL_API_TRANSACTIONS.md`).
+- `functional/` - `SharpCoreDB.Functional` practical guide with Option/Fin/Seq and Functional SQL examples.
 
 ## Current package entry points
 
@@ -34,8 +36,8 @@ This folder contains the maintained documentation set for SharpCoreDB (`v2.3.22`
 - Data access: `../src/SharpCoreDB.Data.Provider/README.md`, `../src/SharpCoreDB.EntityFrameworkCore/README.md`, `../src/SharpCoreDB.EntityFrameworkCore/USAGE.md`, `../src/SharpCoreDB.Extensions/README.md`
 - Analytics and search: `../src/SharpCoreDB.Analytics/README.md`, `../src/SharpCoreDB.VectorSearch/README.md`, `../src/SharpCoreDB.Graph/README.md`, `../src/SharpCoreDB.Graph.Advanced/README.md`
 - Server and clients: `../src/SharpCoreDB.Server/README.md`, `../src/SharpCoreDB.Client/README.md`
-- Optional architecture modules: `../src/SharpCoreDB.EventSourcing/README.md`, `../src/SharpCoreDB.Projections/README.md`, `../src/SharpCoreDB.CQRS/README.md`
-- Optional functional adapters: `../src/SharpCoreDB.Functional/README.md`, `../src/SharpCoreDB.Functional.Dapper/README.md`, `../src/SharpCoreDB.Functional.EntityFrameworkCore/README.md`
+- Optional architecture modules: `../src/SharpCoreDB.EventSourcing/README.md`, `../src/SharpCoreDB.Projections/README.md`, `../src/SharpCoreDB.CQRS/README.md`; guides in `cqrs/`
+- Optional functional adapters: `../src/SharpCoreDB.Functional/README.md`, `../src/SharpCoreDB.Functional.Dapper/README.md`, `../src/SharpCoreDB.Functional.EntityFrameworkCore/README.md`; guide in `functional/FUNCTIONAL_GUIDE.md` and runnable demo in `../Examples/Functional/OrderManagement.FunctionalDemo/`
 - Additional integrations: `../src/SharpCoreDB.Identity/README.md`, `../src/SharpCoreDB.Serilog.Sinks/README.md`, `../src/SharpCoreDB.Provider.Sync/README.md`
 
 ## SQL extension docs

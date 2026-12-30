@@ -1,5 +1,10 @@
 # SQLite / LiteDB / SharpCoreDB — comparative CRUD, 2026-09-16
 
+> **Historical snapshot (2026-09-16, .NET 11 RC, v2.1-era):** kept as the dated comparison record. The current
+> v2.3.22 fair-PK results and T025 follow-up are in
+> [`docs/manual/performance.md`](../manual/performance.md) §7.1/§7.14 and
+> [`ARM64_X2_ELITE_2026-12-30.md`](ARM64_X2_ELITE_2026-12-30.md) §9.
+
 Run with the `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative` harness, which benchmarks **SharpCoreDB (SQL
 path, Direct API and StructRow), SQLite and LiteDB** in one process against the same workload. The harness also
 has a BLite arm, which cannot run — see finding 4.

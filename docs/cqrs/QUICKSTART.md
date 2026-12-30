@@ -1,11 +1,13 @@
-# SharpCoreDB.CQRS Quickstart (v1.7.0)
+# SharpCoreDB.CQRS Quickstart (v2.3.22)
 
-This quickstart shows the fastest way to run CQRS + outbox dispatch with `SharpCoreDB.CQRS`.
+This quickstart shows the fastest way to run CQRS + outbox dispatch with `SharpCoreDB.CQRS` on the current .NET 11 / C# 15 line.
 
 ## 1) Install
 
 ```bash
-dotnet add package SharpCoreDB.CQRS --version 1.7.0
+dotnet add package SharpCoreDB.CQRS --version 2.3.22
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.22
+dotnet add package SharpCoreDB.Projections --version 2.3.22
 ```
 
 ## 2) Define a command and handler
@@ -151,5 +153,7 @@ Duplicate message IDs are automatically rejected by the outbox store, ensuring i
 
 ## Next
 
-- Full guide: `docs/cqrs/README.md`
-- Package overview: `src/SharpCoreDB.CQRS/README.md`
+- Full CQRS guide: [`docs/cqrs/README.md`](README.md)
+- Event sourcing + CQRS worked examples: [`docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md`](EVENT_SOURCING_CQRS_GUIDE.md)
+- External APIs without holding a transaction: [`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](EXTERNAL_API_TRANSACTIONS.md)
+- Package overview: [`src/SharpCoreDB.CQRS/README.md`](../../src/SharpCoreDB.CQRS/README.md)

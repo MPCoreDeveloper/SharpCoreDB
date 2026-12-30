@@ -1,68 +1,67 @@
 # 7. Performance Guide
 
-> **The headline:** SharpCoreDB v2.3.9 is the current *performance-first* release, on the .NET 11 /
+> **The headline:** SharpCoreDB v2.3.22 is the current *performance-first* release, on the .NET 11 /
 > C# 15 line. The v1.x gap (point reads/updates/deletes ~16–52x behind SQLite, because every update
-> appended a new row) is closed as an engine behaviour, and re-measured on 2026-10-11 (`92794084`)
-> the **default posture is INSERT 1,17x (1,03–1,27) and READ 1,13x (1,12–1,15) ahead of SQLite** while
-> **UPDATE 0,53x (0,42–0,53) and DELETE 0,47x (0,46–0,62)** stay behind — see §7.1.
+> appended a new row) is closed as an engine behaviour. On the latest provisional fair-PK run
+> (NOISY ARM64 box, 2026-12-30, warm-up + median of three 16-rep runs after the T025 cache-invalidation
+> fix) the **default encrypted posture is ahead of same-run SQLite on all four medians — INSERT 1,14x,
+> READ 1,04x, UPDATE 1,09x, DELETE 1,79x** — see §7.1 and §7.14. Every benchmark verdict here remains
+> provisional: the box stayed NOISY, ranges are wide, and no cross-session absolute comparison is a
+> verdict.
 >
 > This chapter explains **when SharpCoreDB is fastest**, how to write code that gets there, and —
-> honestly — where SQLite is still ahead (and why). Run the current numbers yourself with
+> honestly — where the measurement is still uncertain. Run the current numbers yourself with
 > `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative` (Release; `--pk-default` for the product
-> posture, `--pk` for the record-layout A/B), or read `docs/BENCHMARK_RESULTS.md`.
+> posture, `--pk` for tuned record-layout diagnostics), or read `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md`
+> and `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` §9 for the latest addendum and raw archives.
 
 ---
 
-## 7.1 The current v2.1.0 numbers
+## 7.1 The current v2.3.22 numbers (provisional, NOISY box, 2026-12-30)
 
 Harness: `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative` — `--pk-default` (the product posture:
-pure `DatabaseConfig` with the engine pinned to `AppendOnly`, encryption on, no harness flags) and
-`--pk` (the tuned record-layout A/B), median of 3 runs, fixed-width Columnar fast path, ascending-PK
-batches, measured 2026-10-11 on `92794084`. Every ratio is **same-run** against that run's own SQLite
-arm, because SQLite's own reference drifts between sessions — ratios are the comparable part, never
-lone absolutes.
+pure `DatabaseConfig` with the engine pinned to `AppendOnly`, encryption on, no harness flags),
+warm-up plus three separate 16-rep paired runs on the ARM64 X2 Elite box, commit `469ee272` plus the
+T025 follow-up. Every ratio is **same-run** against that run's own SQLite arm, because SQLite's own
+reference drifts between sessions — ratios are the comparable part, never lone absolutes. Archives:
+`pk_default_20261230_165542.json`, `..._165552.json`, `..._165603.json` (warm-up `..._165530.json`).
 
-**Default posture (`--pk-default`, encryption on) — ratio is SharpCoreDB ÷ SQLite, so > 1,00x means
-SharpCoreDB is ahead; the parenthesised range is the paired per-rep range, and one that straddles
-1,00x means the cell sits inside this box's noise and must be re-run, not rounded:**
+**Default posture (`--pk-default`, encryption on) — ratio is SharpCoreDB ÷ SQLite (> 1,00x means
+SharpCoreDB is ahead). The table gives the median of the three run-medians and the median of the
+per-run paired medians, with the range of those three per-run ratios:**
 
-| Operation (ops/s) | **SharpCoreDB v2.1.0 (default, encrypted)** | SQLite (same run) | ratio |
+| Operation (ops/s) | **SharpCoreDB v2.3.22 (default, encrypted)** | SQLite (same runs) | paired median ratio (3-run range) |
 |---|---:|---:|---:|
-| **INSERT** | **204.263** | 174.469 | **1,17x** (1,03–1,27) |
-| **READ** | **134.634** | 116.916 | **1,13x** (1,12–1,15) |
-| **UPDATE** | **398.709** | 773.323 | 0,53x (0,42–0,53) |
-| **DELETE** | **509.941** | 1.085.140 | 0,47x (0,46–0,62) |
-
-**Record-layout A/B (`--pk`, tuned config, plaintext, two runs) — the ratio column here is SQLite ÷
-arm, exactly as the harness prints it, so > 1,00x means SQLite is faster:**
-
-| Arm (ops/s, range of two runs) | INSERT | READ | UPDATE | DELETE |
-|---|---:|---:|---:|---:|
-| fixed-width, plaintext | 227–237K | 138–142K | **534–629K** | **687–716K** |
-| fixed-width, at-rest | 191–192K | 107–113K | 292–329K | 455–488K |
-| legacy variable-length, plaintext | 218–233K | 134–175K | 360–372K | 425–466K |
-| SQLite (same runs) | 177–183K | 112–113K | 796–811K | 999K–1,04M |
-| gap vs SQLite (fixed-width, plaintext) | 0,8x | 0,6–0,8x | 1,3–1,5x | 1,4–1,5x |
+| **INSERT** | **836,740** | 744,521 | **1,139x** (1,087–1,180) |
+| **READ** | **624,367** | 623,029 | **1,035x** (1,017–1,098) |
+| **UPDATE** | **1,548,946** | 1,487,895 | **1,085x** (0,871–1,340) |
+| **DELETE** | **3,295,544** | 1,881,467 | **1,790x** (1,771–1,866) |
 
 **Read the table honestly:**
 
-- ✅ **INSERT and READ are ahead of SQLite in the default posture** (1,17x and 1,13x, neither range
-  straddling 1,00x), and the fixed-width layout is **1,2–1,5x ahead of the legacy variable-length
-  layout** on UPDATE/DELETE — the layout change paying off, measured with the layout as the only
-  variable.
-- ⚠️ **SQLite is still faster on point UPDATE and DELETE** — 1,3–1,5x / 1,4–1,5x on the tuned
-  fixed-width arm and ~1,9x / ~2,1x in the default posture. Earlier published claims that the
-  fair-PK layout was *ahead* on UPDATE/DELETE were measured while the harness left the SQLite arm
-  allocating a command and two parameters per row; SQLite's own PK references jumped **3,05x** once
-  the comparator held one prepared command (288.108 → 878.557 UPDATE, 385.116 → 1.172.704 DELETE),
-  so those readings are superseded, not "better".
-- ⚠️ **Per-record encryption costs 1,2–1,9x** on the otherwise-identical fixed-width arm (INSERT
-  1,18–1,25x, READ 1,22–1,32x, UPDATE 1,83–1,91x, DELETE 1,41–1,57x) — a real, measured at-rest tax
-  rather than a hidden one.
-- ✅ **Analytics remain the crown jewel** — SIMD columnar aggregates run far faster than SQLite
-  on `GROUP BY` SUM workloads (see §7.5).
+- ✅ **All four medians are at or ahead of same-run SQLite** on this NOISY ARM64 box, and the
+  UPDATE/DELETE regression introduced by the first T025 implementation is fixed: before the fix the
+  same protocol measured UPDATE 0,720x and DELETE 1,095x; the pre-T025 control measured 1,098x /
+  1,769x. The fix makes batch cache invalidation O(1) for dense batches while keeping bounded range
+  invalidation for single/sparse writes (see §7.14 and `SPEC019_T025_RECORD_READ_CACHE.md` §5).
+- ⚠️ **Every verdict is provisional.** The box reported NOISY throughout (`WSearch`/`SysMain`/`DiagTrack`,
+  balanced power plan, non-elevated shell); the three-run UPDATE range (0,871–1,340) still straddles
+  1,00x and per-rep slow tails are wide. Do not quote the absolute numbers across sessions; re-run the
+  paired harness on a quiet box before making a deployment claim.
+- ⚠️ **No unmeasured encryption/durability change was made:** at-rest record encryption remains the
+  default, fixed-width layout remains the default for new PK tables, and WAL/FullSync semantics are
+  unchanged.
+- ✅ **Analytics remain a separate strength** — SIMD columnar aggregates run far faster than SQLite
+  on `GROUP BY` SUM workloads (see §7.5); this fair-PK chapter does not measure analytics.
 
-### 7.1.1 Historical reference — v2.0.0 launch numbers (2026-08-29)
+### 7.1.1 Historical reference — v2.1.0 (2026-10-11) and v2.0.0 launch numbers (2026-08-29)
+
+The superseded 2026-10-11 v2.1.0 run (`pk_default_20261011_125413.json`) reported INSERT 1,17x, READ
+1,13x, UPDATE 0,53x and DELETE 0,47x on the old Dell i7. Its tuned `--pk` two-run layout table
+(fixed-width plaintext ~0,8x INSERT / 0,6–0,8x READ / 1,3–1,5x SQLite faster UPDATE / 1,4–1,5x SQLite
+faster DELETE; per-record encryption tax 1,2–1,9x) is historical and is kept in
+`docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` §6.3. Do not use those v2.1.0 cells as the current
+status; use §7.1/§7.14. The v2.0.0 launch table below remains for the AppendOnly-vs-PageBased archive.
 
 Superseded by §7.1 (the fixed-width layout is now the default for new PK tables); kept for the
 AppendOnly-vs-PageBased roadmap archive. Runs: 2026-08-29, 12 cores, .NET 10.0.11, Windows 11,
@@ -100,8 +99,8 @@ Use SharpCoreDB as your *first choice* for these workloads:
 
 | Workload | Honest guidance |
 |----------|-----------------|
-| **Single-row UPDATE vs SQLite** | now competitive on the keyed path (~0.8–1.7x, §7.1) with the fixed-width default; the tuned-harness numbers assume ascending-PK batches |
-| **Pure DELETE vs SQLite** | SQLite still wins ~2.1–3.5x on pure row-store deletes (v2.1 target). If a workload is ~90% delete-in-place, consider SQLite or batch/compact (§7.3.3). |
+| **Single-row UPDATE vs SQLite** | current provisional fair-PK median is 1,085x SQLite on the NOISY ARM64 box (§7.1/§7.14), with a wide range (0,871–1,340) and ascending-PK batch shape; single-row random updates are not separately proven |
+| **Pure DELETE vs SQLite** | current provisional fair-PK median is 1,790x SQLite on the same box (§7.1/§7.14); earlier v2.1 data had SQLite ahead, so treat this as a provisional lead until a QUIET-box rerun (§7.3.3) |
 | **Pure default config** | runs ~1.3–1.6x slower than the tuned harness (`NoEncryptMode` file-level wrapper overhead — documented root cause, see `docs/benchmarks/default-config-pk.md`) |
 | **Very large complex multi-way joins** | SQLite's mature query engine can still win on pathological joins; profile first. |
 | **Maximum raw INSERT** | SQLite edges ahead by ~10–20% using its fastest C bulk path. |
@@ -327,6 +326,10 @@ NOISY, provisional): SharpCoreDB encrypted product-default median **1,307 ops/s*
 commands **335,531 ops/s** (paired median ratio 0.0039x). The record cache hit 62% of lookups and the plan cache
 99.9%; the gap is the per-statement SQL/parameter execution path on the default single-writer Directory layout, not
 cache misses. Treat this mode as a reproduction harness and an honest baseline for the next optimization round.
+Later rounds moved the same-shape mixed number from 0,0039x to 0,0325x (round 2 AST/parameterized PK DML) and
+then 0,1687x (round 3 authoritative PK miss; §7.12–§7.13); the 0,0039x archive above is the T026 baseline of
+record, not the current status. See `SPEC019_T025_RECORD_READ_CACHE.md` §5 for the T025 follow-up that fixed the
+per-record cache-invalidation regression on the fair-PK UPDATE/DELETE cells.
 
 ---
 
@@ -469,7 +472,10 @@ The harness prints ops/sec for SharpCoreDB (SQL / Direct / StructRow), SQLite, a
 writes a timestamped JSON to `results/`. Every v2.0 work package was validated against this
 harness, and the two-run final ranges are recorded in §7.1.
 
-## 7.10 What's next (v2.1)
+## 7.10 Historical: v2.1 plan snapshot (superseded by §7.11–§7.14)
+
+> This table is the plan as written for the v2.1 line. Current v2.3.22 outcomes after the Spec 019 epic
+> and the T025 follow-up are in §7.1, §7.11–§7.14 and `docs/performance/WORKLOG.md`.
 
 | Item | Expected win |
 |------|--------------|
@@ -480,7 +486,7 @@ harness, and the two-run final ranges are recorded in §7.1.
 
 Track progress in [`docs/performance/V2_PERFORMANCE_PLAN.md`](../performance/V2_PERFORMANCE_PLAN.md).
 
-## 7.11 Spec 019 SQLite performance parity — outcomes (v2.3.22, 2026-12-31)
+## 7.11 Spec 019 SQLite performance parity — outcomes (v2.3.22, 2026-12-30)
 
 Epic [#1116](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1116) (spec
 `specs/019-sqlite-performance-parity/`) delivered the low-risk cuts below on the **v2.3.22 / .NET 11** line.
@@ -544,6 +550,46 @@ missing or deleted key fell through to a full table scan. Detailed evidence is i
 remaining levers are literal DML plan reuse, broader provider prepared-statement promotion and remaining
 per-statement UPDATE/DELETE overhead. No on-disk format, encryption, durability, fixed-width default, SQL surface
 or public API change was made; no version bump, pack or publish was performed by this round.
+
+## 7.14 Final fair-PK status after the T025 cache-invalidation fix (v2.3.22, 2026-12-30 late)
+
+The afternoon fair-PK rerun exposed a real regression in the first T025 implementation (`f451f5d6`): batch
+writers called `InvalidateRecordReadCacheRange` in a loop for every record. The fair-PK READ phase warms the
+record cache, so the following 10,000-row UPDATE/DELETE batches paid 10,000 path lookups, generation bumps and
+page-stamp writes. Commit `469ee272` makes the batch writers compute their enclosing touched byte span once and
+invalidate that span once; a wide span falls back to the pre-T025 whole-file O(1) invalidation, while single or
+sparse writes keep bounded range invalidation. No on-disk format, encryption, durability, fixed-width default,
+public API or package version changed.
+
+NOISY-box warm-up plus three 16-rep `--pk-default` runs (median of per-run paired ratios; same-run SQLite
+reference; archives committed in `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/`):
+
+| Cell | Before fix (T025 per-record loop) | After fix (`469ee272`) | Pre-T025 control (`e1cb839d`) | Morning T021 (`4f0925bb`) |
+|---|---:|---:|---:|---:|
+| INSERT | 1.254x | 1.139x | 1.150x | 1.17x |
+| READ | 1.050x | 1.035x | 1.071x | 1.08x |
+| UPDATE | **0.720x** | **1.085x** | **1.098x** | 1.44x |
+| DELETE | **1.095x** | **1.790x** | **1.769x** | 1.95x |
+
+Absolute run-medians after the fix: INSERT 836,740 vs SQLite 744,521; READ 624,367 vs 623,029; UPDATE 1,548,946
+vs 1,487,895; DELETE 3,295,544 vs 1,881,467 ops/s. The after-fix UPDATE/DELETE cells match the pre-T025 control;
+the remaining difference from the morning T021 run is within the NOISY box's cross-run drift (the morning commit
+itself measured 1.22x UPDATE / 1.84x DELETE when rerun on this afternoon's machine). The epic's later rounds
+targeted other shapes and produced large wins there — parameterized UPDATE ~470 -> ~37,000 ops/s, parameterized
+DELETE ~3,400 -> ~43,000 ops/s, mixed workload 0.0039x -> 0.1687x SQLite, deleted-key point read ~387 ms -> ~2.4 ms
+(§7.11–§7.13) — while INSERT/READ fair-PK stayed at the morning level. No cross-session absolute number is a
+verdict; a 24-rep QUIET-box confirmation remains required before any final performance claim.
+
+Verification after the fix (latest after the Functional UNWRAP fix and docs audit): full core suite **10,966 total
+/ 0 failed / 1 documented skip**; coverage
+`tools/measure-coverage.ps1 -Floor 0.18 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
+**PASS 65.20%** (97,417 lines / 63,517 covered; core 72.02%; EF Core 337/337; linq2db 99/99); Functional
+**99/99**, Functional.Dapper 3/3, Functional.EntityFrameworkCore 3/3; `SharpCoreDB.CI.slnf` build 0 errors;
+`dotnet format whitespace --verify-no-changes` on changed C# files clean; SonarCloud PR #1156 gate **OK** at
+`469ee272` (A/A/A, 0 open vulnerabilities, 0.0% new duplication, 100% hotspots reviewed; the new head is pending
+analysis). The T025-fix run itself measured 65.21% (97,407 / 63,516) before the new Functional test was added.
+Full evidence: `docs/performance/WORKLOG.md`, `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` §5,
+`docs/performance/DOCUMENTATION_AUDIT_2026-12-30.md`, `docs/CHANGELOG.md` `[Unreleased]`.
 
 
 

@@ -34,6 +34,16 @@ and T-SQL/SQLite parity expands (one `WHERE` evaluator, DDL in transactions, tra
 `ROLLBACK` and registry-flush race fixes are pinned by `RollbackDurabilityTests` and
 `RegistryFlushTransactionBoundaryTests`. Notes: [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.22]`.
 
+**Performance status (2026-12-30, provisional NOISY ARM64 box):** the Spec 019 SQLite-parity epic's fair-PK
+product-default encrypted arm now measures INSERT **1.14x**, READ **1.04x**, UPDATE **1.09x** and DELETE **1.79x**
+vs same-run SQLite (warm-up + median of three 16-rep runs; paired medians, wide ranges). This includes the
+T025 cache-invalidation follow-up fix (`469ee272`), which restored UPDATE/DELETE from 0.72x/1.10x to the
+pre-T025 control levels (1.10x/1.77x). The later rounds also delivered parameterized UPDATE ~470 -> ~37k ops/s,
+parameterized DELETE ~3.4k -> ~43.6k ops/s, mixed workload 0.0039x -> 0.1687x SQLite and deleted-key point read
+~387 ms -> ~2.4 ms. Every benchmark claim remains provisional until re-measured on a QUIET box; see
+[`manual/performance.md`](manual/performance.md) §7.1 and §7.11–§7.14 and
+[`performance/WORKLOG.md`](performance/WORKLOG.md).
+
 The **previous release was `2.3.21` (2026-12-26)** — **crash-atomic transactions on both layouts, SQL Server's
 covering-index DDL and grouped `ORDER BY` NULLS/COLLATE**. A process kill during a transaction no longer destroys or
 half-applies a database: single-file logs only the pages a transaction changes to a reused undo log
@@ -420,10 +430,12 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 - ✅ `#122` Runtime tenant database provisioning APIs (gRPC + REST) — completed and closed.
 - ✅ `#121` Tenant catalog in master database for SaaS lifecycle metadata — completed and closed.
 
-## Roadmap / TODO (v2.1)
+## Roadmap / TODO (v2.3.22)
 
-- [ ] **Close UPDATE/DELETE gap vs SQLite** (in progress — details in
-  `docs/performance/V2_PERFORMANCE_PLAN.md` §3.4 / §3.5):
+- [x] **Close UPDATE/DELETE gap vs SQLite — delivered by Spec 019 epic #1116** (v2.3.22 provisional
+  fair-PK product-default encrypted arm: INSERT **1.14x**, READ **1.04x**, UPDATE **1.09x**, DELETE **1.79x**
+  same-run SQLite; see [`manual/performance.md`](manual/performance.md) §7.1/§7.14 and
+  [`performance/WORKLOG.md`](performance/WORKLOG.md) for the earlier plan in `V2_PERFORMANCE_PLAN.md` §3.4/§3.5):
   - ✅ **In-place UPDATE for columnar/append-only (Issue #6)** — fixed-width / unchanged-length
     records overwrite their existing slot (`TryUpdateInPlace`); no new version, no file growth.
   - ✅ **Single-pass SQL DELETE/UPDATE (Issue #7/#8)** — `DeleteAffectedRows` / `UpdateAffectedCount`
@@ -432,21 +444,22 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   - ✅ **PK fast path in `Delete` / `DeleteMultiple` / `UpdateMultiple`** — a simple `pk = value`
     WHERE resolves via the primary-key B-tree directly (single search + one read) instead of
     full-row materialization + per-row re-search.
-  - ✅ **Fixed-width record layout for hot tables (2.1.0-RC.3)** — the constant-stride record with the
-    overflow arena is the default for new PK tables, and the inline capacity now ships at 16 on both
-    storage paths; on the fair-PK shape the fixed-width layout is **ahead** of SQLite on UPDATE
-    (0.8×) and DELETE (0.5×).
-  - ✅ **Deferred index maintenance on bulk DELETE (2.1.0-RC.3)** — the contiguous bulk-delete fast
+  - ✅ **Fixed-width record layout for hot tables (since 2.1.0-RC.3)** — the constant-stride record with
+    the overflow arena is the default for new PK tables; the old v2.1.0-RC.3 claims are superseded by the
+    current §7.14 measurements.
+  - ✅ **Deferred index maintenance on bulk DELETE (since 2.1.0-RC.3)** — the contiguous bulk-delete fast
     path honours the deferred-index default; this is the lever that closed the DELETE column.
-  - [ ] Storage-level DELETE reuse (free-slot reuse / compaction on PageBased deletes)
-  - [ ] **INSERT deficit on the fair-PK shape** (~1.4× behind SQLite; 1.9× on the pure default
-    config) — the single-row statement path, not the storage I/O. Tracked in
-    `docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` §11.
-  - [ ] **PageBased UPDATE** (4.9× behind on the fixed-width layout) — profiled, needs the same
-    instrumentation the append-only batch path has.
-- [ ] **.NET 11 / C# 15 migration** (after Nov 2026 GA) — Runtime Async ✅, optional Zstandard compression ✅
-  (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11 `ZstandardStream`, header-recorded
-  mode enforced on open), AVX-VNNI-512/SVE2 behind `SIMD_ENABLED` still open.
+  - [ ] Storage-level DELETE reuse (free-slot reuse / compaction on PageBased deletes) — design-only
+    owner-gated note (T028), not implemented; durability/WAL semantics unchanged.
+  - [x] **INSERT deficit on the fair-PK shape** — addressed in Spec 019 T013–T017 (auto PK hash index
+    removal, key-slice reuse/capacity, validation plan; provisional fair-PK INSERT 1.14x SQLite); the
+    original plan is in `docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` §11.
+  - [ ] **PageBased UPDATE** — still open; profiled in the spec 019 T028 design-only note, needs the
+    same instrumentation the append-only batch path has. Fixed-width default is deliberately unchanged.
+- [ ] **.NET 11 / C# 15 line** — adopted as `master` since 2.1.0; Runtime Async ✅, optional Zstandard
+  compression ✅ (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11
+  `ZstandardStream`, header-recorded mode enforced on open); optional AVX-VNNI-512/SVE2 behind
+  `SIMD_ENABLED` still open.
 - [ ] **Native AOT warning cleanup** — interface-based B-tree factory (replace `GetMethod`/
   `Activator.CreateInstance`), source-gen `.scdb`/`ParseVectorValue` JSON.
 - [ ] **Single-file metadata parity:** make `SingleFileDatabase` explicitly implement

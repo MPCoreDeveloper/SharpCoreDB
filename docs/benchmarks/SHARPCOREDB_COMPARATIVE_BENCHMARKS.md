@@ -1,7 +1,11 @@
 # SharpCoreDB — Comparative Benchmark Report
 
+> **Historical report (v1.7.0 -> v2.1.0, last updated 2026-10-11):** the current v2.3.22 fair-PK results and
+> the T025 follow-up are in [`docs/manual/performance.md`](../manual/performance.md) §7.1 and §7.11–§7.14 and
+> [`ARM64_X2_ELITE_2026-12-30.md`](ARM64_X2_ELITE_2026-12-30.md) §9. The tables below remain the dated record.
+
 **Date:** 2026-03-06 (original) · **Updated:** 2026-10-11 (v2.1.0, .NET 11)
-**SharpCoreDB Version:** 1.7.0 (original) → **2.1.0** (current)
+**SharpCoreDB Version:** 1.7.0 (original) → 2.1.0 (historical report)
 **Test Machine:** Intel i7-10850H (6C/12T), 32 GB RAM, Windows 10, NVMe SSD
 
 ---

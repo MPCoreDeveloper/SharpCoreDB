@@ -32,6 +32,7 @@ dotnet add package SharpCoreDB.Functional.EntityFrameworkCore --version 2.3.22
 
 ## Documentation
 
-- `docs/INDEX.md`
-- `src/SharpCoreDB.Functional/README.md`
+- [`docs/INDEX.md`](../../docs/INDEX.md)
+- [Functional guide](../../docs/functional/FUNCTIONAL_GUIDE.md)
+- [`src/SharpCoreDB.Functional/README.md`](../SharpCoreDB.Functional/README.md)
 

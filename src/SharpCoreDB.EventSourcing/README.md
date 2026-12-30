@@ -38,6 +38,9 @@ dotnet add package SharpCoreDB.EventSourcing --version 2.3.22
 
 ## Documentation
 
-- `docs/INDEX.md`
+- [`docs/INDEX.md`](../../docs/INDEX.md)
+- [Event sourcing and CQRS worked examples](../../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) — persistent store, snapshots, optimistic concurrency, projections, upcasting and outbox bridge
+- [CQRS guide](../../docs/cqrs/README.md)
+- [Persistent order example](../../Examples/EventSourcing/OrderManagement.PersistentDemo/README.md)
 - `src/SharpCoreDB.EventSourcing/NuGet.README.md`
 

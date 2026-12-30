@@ -1,4 +1,4 @@
-# GRAPH_RAG single SQL statement (v1.7.0)
+# GRAPH_RAG single SQL statement (v2.3.22)
 
 `GRAPH_RAG` enables vector + graph retrieval in a single SELECT statement.
 

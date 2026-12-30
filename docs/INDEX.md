@@ -14,7 +14,7 @@ guide explaining when SharpCoreDB is fastest.
 - `manual/data-modeling.md` — types, ULID/rowid keys, constraints, collation
 - `manual/indexing.md` — hash, B-tree, expression, partial indexes
 - `manual/query.md` — SQL dialect, aggregates, set operations, joins, subqueries
-- `manual/performance.md` — ⭐ **Performance Guide** (measured v2.1 numbers, API ladder, examples)
+- `manual/performance.md` — ⭐ **Performance Guide** (current v2.3.22 provisional fair-PK status in §7.1/§7.14, historical v2.0/v2.1 reference, API ladder and examples)
 - `manual/simd-vector.md` — SIMD analytics, vector search, GraphRAG, time-series
 - `manual/server.md` — gRPC/REST server, security, multitenancy, observability
 - `manual/providers.md` — ADO.NET, EF Core, Dapper, linq2db, YesSql, Sync
@@ -62,15 +62,15 @@ and password change, single-file parity, the dependency policy and the projectio
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   standing limits)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.18) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.22) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.18)
-- `../Examples/README.md` — runnable end-to-end samples (CQRS, EventSourcing, EF Core, FluentMigrator, multi-tenant server, CRUD web, GraphRAG AI assistant; the OrchardCore example lives in its own repository)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.22)
+- `../Examples/README.md` — runnable end-to-end samples (CQRS, in-memory and persistent EventSourcing, Functional facade, EF Core, FluentMigrator, multi-tenant server, CRUD web, GraphRAG AI assistant; the OrchardCore example lives in its own repository)
 - `README.md`
 - `FEATURE_MATRIX.md`
 - `DATABASE_FILES.md` — database files for tool authors: the two layouts, the `.scdb` header table,
@@ -81,7 +81,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `CHANGELOG.md`
 - `CONTRIBUTING.md`
 - `UseCases.md`
-- `manual/README.md` — the v2.1 manual (see Section 0)
+- `manual/README.md` — the v2.3.22 manual (see Section 0)
 
 
 ## 2. Package Documentation (src)
@@ -147,6 +147,9 @@ and password change, single-file parity, the dependency policy and the projectio
 - `server/SYSTEM_DATABASES_SECURITY.md`
 - `server/PER_SESSION_TRANSACTION_ISOLATION.md` — why true concurrent per-session transactions need a
   storage-engine change, and the B1/B2 options (tracked from #563)
+- `cqrs/README.md` — CQRS guide: commands/handlers, aggregate root, outbox retries/dead-letter, hosted worker
+- `cqrs/QUICKSTART.md` — fastest CQRS + outbox setup on v2.3.22
+- `cqrs/EVENT_SOURCING_CQRS_GUIDE.md` — event sourcing and CQRS worked examples: persistent `SharpCoreDbEventStore`, optimistic concurrency, snapshots, projections/checkpoints, upcasting, event-to-outbox bridge and server-mode placement
 - `cqrs/EXTERNAL_API_TRANSACTIONS.md` — external APIs without holding a transaction: the outbox pattern for embedded SharpCoreDB and server mode (sessions, transaction gate, MVCC, dispatcher placement, reconciliation)
 
 ## 5. Storage and Engine Internals
@@ -199,7 +202,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` — read-only feasibility evidence against the plan (existing harness arms: SQL-free UPDATE already 1.30× SQLite encrypted, DELETE 0.83× with a 1.47× at-rest tax, second flush 0.0 ms)
 - `performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` — deep dive on the two remaining levers for the literal-SQL UPDATE cell: (A) dropping the WHERE-literal string / B-tree span search, (B) parallel classification of large batches, (C) wrapper-pass streamlining — yields, design, risks, test plan
 
-## 7c. Lexical & hybrid search (2.1.0)
+## 7c. Lexical & hybrid search (v2.3.22)
 
 - `../src/SharpCoreDB.Search/NuGet.README.md` — BM25 full-text index, classifying tokenizer, word-only stemmer
 - `../src/SharpCoreDB.HybridSearch/NuGet.README.md` — lexical + vector fused by reciprocal-rank fusion
@@ -226,6 +229,8 @@ and password change, single-file parity, the dependency policy and the projectio
 
 ## 9. Functional Programming & Null Safety
 
+- `functional/FUNCTIONAL_GUIDE.md` — practical guide with complete CRUD, Option/Fin/Seq chaining, Functional SQL (`OPTIONALLY FROM`, `IS SOME`/`IS NONE`, `UNWRAP`), adapters and limits
+- `../Examples/Functional/OrderManagement.FunctionalDemo/` — runnable functional-facade demo
 - `FUNCTIONAL_NULL_SAFETY.md`
 - `NULLABLE_VS_OPTIONAL_REBUTTAL.md`
 
@@ -234,7 +239,12 @@ and password change, single-file parity, the dependency policy and the projectio
 - `CHANGELOG.md` — full per-version change log (`[Unreleased]` on top; `[2.1.0]` and `[2.0.0.x]` for the older lines)
 - `manual/upgrade-and-downgrade.md` — compatibility matrix & downgrade policy
 - `benchmarks/default-config-pk.md` — default-config fair-PK benchmark + NoEncryptMode root cause
-- `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + v2.1 results
+- `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + current v2.3.22 provisional results (§7.1/§7.14)
+- `performance/DOCUMENTATION_AUDIT_2026-12-30.md` — documentation freshness audit: current performance status, updated labels/guides, and deliberately historical snapshots
+- `benchmarks/ARM64_X2_ELITE_2026-12-30.md` — ARM64 baseline and final §9 addendum (T025 regression fixed; final fair-PK status)
+- `performance/SPEC019_T025_RECORD_READ_CACHE.md` — T025 range invalidation/LRU + §5 follow-up fixing the per-record invalidation regression
+- `performance/SPEC019_T021_UPDATE_DELETE_VERDICT.md` — dated T021 fair-PK verdict (see §7.14 for final status)
+- `performance/SPEC019_ROUND2_PARAMETERIZED_DML.md` — round 2 parameterized DML fast paths
 - `performance/SPEC019_ROUND3_POINT_LOOKUP.md` — Spec 019 round 3: authoritative primary-key miss fast path, tests and mixed-workload archives (provisional NOISY box)
 - `performance/V2_PERFORMANCE_PLAN.md` — v2.x performance roadmap, root-cause analysis, .NET 11 plan
 - `benchmarks/SHARPCOREDB_COMPARATIVE_BENCHMARKS.md` — comparative report vs SQLite/LiteDB/BLite

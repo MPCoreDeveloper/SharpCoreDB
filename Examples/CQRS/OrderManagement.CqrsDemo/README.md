@@ -1,6 +1,8 @@
-# Order Management - Explicit CQRS Demo (v2.0.0)
+# Order Management - Explicit CQRS Demo (v2.3.22)
 
-This demo shows an explicit **CQRS-only** flow with `SharpCoreDB.CQRS`.
+This demo shows an explicit **CQRS-only** flow with `SharpCoreDB.CQRS`. For the full event-sourced CQRS
+walkthrough (persistent event store, snapshots, optimistic concurrency, projections and outbox) see
+[`docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md`](../../../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md).
 It is intentionally different from the Event Sourcing sample in `Examples/EventSourcing/OrderManagement`.
 
 ## Goal

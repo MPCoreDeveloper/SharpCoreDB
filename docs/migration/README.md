@@ -189,7 +189,7 @@ Explicitly configured provider switches are preserved.
 
 ---
 
-## Known reliability fixes (v1.8 line)
+## Known historical reliability fixes (v1.8 line)
 
 The following migration reliability issues are addressed and regression-covered:
 

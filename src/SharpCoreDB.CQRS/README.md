@@ -37,6 +37,9 @@ dotnet add package SharpCoreDB.CQRS --version 2.3.22
 
 ## Documentation
 
-- `docs/INDEX.md`
+- [`docs/INDEX.md`](../../docs/INDEX.md)
+- [CQRS guide](../../docs/cqrs/README.md)
+- [Event sourcing + CQRS worked examples](../../docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md)
+- [External APIs without holding a transaction](../../docs/cqrs/EXTERNAL_API_TRANSACTIONS.md)
 - `src/SharpCoreDB.CQRS/NuGet.README.md`
 

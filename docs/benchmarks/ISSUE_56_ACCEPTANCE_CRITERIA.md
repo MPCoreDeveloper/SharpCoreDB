@@ -1,4 +1,7 @@
-# Issue #56 Acceptance Criteria (FINAL)
+# Issue #56 Acceptance Criteria
+
+> **Historical acceptance record (audited 2026-10-10 against the 2.1.0 tree):** current v2.3.22 performance
+> status is in [`docs/manual/performance.md`](../manual/performance.md) §7.1/§7.14. (FINAL)
 ## Benchmark Suggestion: Compare SharpCoreDB with BLite and Zvec - Done Definition
 
 **Issue:** #56 - Benchmark Suggestion: Compare SharpCoreDB with BLite and Zvec  

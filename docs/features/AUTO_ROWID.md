@@ -1,8 +1,8 @@
 # Auto-ROWID: Automatic ULID Primary Key
 
-**Version:** 1.7.0  
+**Version:** 2.3.22  
 **Status:** ✅ Production-Ready  
-**Last Updated:** July 2025
+**Last reviewed:** 2026-12-30
 
 ---
 

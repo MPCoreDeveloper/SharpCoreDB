@@ -1,8 +1,8 @@
 # GraphRAG Documentation — Start Here
 
-This page is the entry point for active GraphRAG documentation (`v1.7.0`).
+This page is the entry point for active GraphRAG documentation (`v2.3.22`).
 
-## v1.7.0 focus
+## v2.3.22 focus
 
 - `SharpCoreDB.Graph.Advanced` is the primary advanced graph analytics + GraphRAG package.
 - Pair it with `SharpCoreDB.Graph` for traversal/pathfinding and `SharpCoreDB.VectorSearch` for semantic retrieval.

@@ -1,7 +1,7 @@
 # SharpCoreDB SCDB - Production Deployment Guide
 
-**Version:** 2.1  
-**Last Updated:** 2026-10-11  
+**Version:** 2.3.22  
+**Last Updated:** 2026-12-30  
 **Target:** Production environments
 
 ---
@@ -649,8 +649,8 @@ Before going live:
 
 ---
 
-**Last Updated:** 2026-10-11  
-**Version:** 2.1 (single-file format v2 - see [`README.md`](./README.md) and
+**Last Updated:** 2026-12-30  
+**Version:** 2.3.22 (single-file format v2 - see [`README.md`](./README.md) and
 [`../CHANGELOG.md`](../CHANGELOG.md))
 
 🎉 **You're ready for production!**

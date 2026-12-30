@@ -1,5 +1,9 @@
 # Fair-PK benchmark with DEFAULT DatabaseConfig (P3 hardening)
 
+> **Historical snapshot (2026-09-04 / v2.1.0 update 2026-10-11):** the current v2.3.22 fair-PK numbers are in
+> [`docs/manual/performance.md`](../manual/performance.md) §7.1 and §7.14 (2026-12-30, NOISY ARM64 box,
+> provisional). The 2026-09-04/10-11 tables below are kept for the `NoEncryptMode` root-cause analysis and history.
+
 Run: `dotnet run --project tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- -c Release -- --pk-default`
 Date: 2026-09-04 · Machine: local dev box · median of 3 runs per phase unless noted.
 

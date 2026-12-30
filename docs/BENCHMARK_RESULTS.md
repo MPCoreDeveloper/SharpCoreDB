@@ -1,5 +1,14 @@
 # SharpCoreDB Performance Benchmarks
 
+> **Current status (v2.3.22, 2026-12-30):** the active fair-PK result is
+> **INSERT 1.14x, READ 1.04x, UPDATE 1.09x, DELETE 1.79x vs same-run SQLite** on the product-default encrypted
+> `--pk-default` arm (NOISY ARM64 box, warm-up + median of three 16-rep runs after the T025 cache-invalidation
+> fix; provisional, wide ranges; no QUIET-box claim). See
+> [`manual/performance.md`](manual/performance.md) §7.1 and §7.14,
+> [`benchmarks/ARM64_X2_ELITE_2026-12-30.md`](benchmarks/ARM64_X2_ELITE_2026-12-30.md) §9 and
+> [`performance/SPEC019_T025_RECORD_READ_CACHE.md`](performance/SPEC019_T025_RECORD_READ_CACHE.md) §5.
+> The v2.1.0 and v1.x tables below are retained as dated history; do not read them as current status.
+
 **Test Environment:**
 - OS: Windows 11
 - CPU: Intel i7-10850H @ 2.70GHz (6 cores/12 threads)

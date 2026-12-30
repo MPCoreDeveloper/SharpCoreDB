@@ -1,5 +1,9 @@
 # Fixed-Width vs Legacy — benchmark results
 
+> **Historical benchmark (2026-09-01):** see [`docs/manual/performance.md`](../manual/performance.md) §7.1/§7.14
+> for the current v2.3.22 fair-PK status and [`ARM64_X2_ELITE_2026-12-30.md`](ARM64_X2_ELITE_2026-12-30.md)
+> §6.3/§9 for current fixed-width context.
+
 Run: 2026-09-01, .NET 11.0.0-preview.7, Windows, Release.
 Command: `dotnet run --project tests/benchmarks/SharpCoreDB.Benchmarks.Comparative -- --fixedwidth`
 

@@ -122,6 +122,8 @@ The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 - [`docs/manual/query.md`](docs/manual/query.md) — query language reference
 - [`CONFORMANCE.md`](CONFORMANCE.md) — declared ANSI SQL conformance profile
 - [`docs/SCDMS.md`](docs/SCDMS.md) — viewer/studio relationship
+- [`docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md`](docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md) — event sourcing, CQRS and outbox worked examples
+- [`docs/functional/FUNCTIONAL_GUIDE.md`](docs/functional/FUNCTIONAL_GUIDE.md) — functional facade examples
 
 ## License
 

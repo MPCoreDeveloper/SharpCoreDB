@@ -8821,3 +8821,48 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   including all allocation tests passed cleanly. `SharpCoreDB.CI.slnf` build 0 errors; `dotnet format whitespace
   --verify-no-changes` on changed C# files exit 0. NEXT: commit/push and SonarCloud gate on PR #1156; no merge/pack/
   publish.
+
+### 2026-12-30 (evening) — Documentation freshness audit, CQRS/EventSourcing + Functional guides, UNWRAP alias fix
+
+- Added `docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md` (26000+ chars): worked examples parallel to the merged
+  `docs/cqrs/EXTERNAL_API_TRANSACTIONS.md` — persistent event-sourced `OrderAggregate` with optimistic
+  concurrency/snapshots/reopen, `OrderSummaryProjection` + checkpoints + hosted worker DI, event-to-outbox
+  bridge inside `BeginBatchUpdate`/`EndBatchUpdate`/`CancelBatchUpdate`, `IEventUpcaster` versioning, and
+  embedded-vs-server placement (server's optional reflection-loaded projection runtime documented accurately
+  from `SharpCoreDB.Server/Program.cs`). API shapes checked against `IEventStore`, `AggregateRoot`,
+  `EventReadRange`, `EventSnapshot`, `SnapshotPolicy`, `IProjection`, `ProjectionRunResult`,
+  `ProjectionHostedServiceOptions` and `OutboxHostedServiceOptions`.
+- Added `docs/functional/FUNCTIONAL_GUIDE.md` and runnable `Examples/Functional/OrderManagement.FunctionalDemo`
+  (verified end to end on .NET 11 / C# 15); corrected the Functional READMEs' broken `.Map`-on-`Task` chaining
+  example and undefined `Tables.Users`/`Errors.UserNotFound` references. README/Examples index links updated.
+- Documentation freshness audit: scanned Markdown under `docs/`, `src/` and `Examples/` for stale version
+  labels, install versions and superseded figures; recorded everything in
+  `docs/performance/DOCUMENTATION_AUDIT_2026-12-30.md` (linked from `docs/INDEX.md`). Active performance docs
+  now lead with the v2.3.22 provisional fair-PK status (`manual/performance.md` §7.1/§7.14, `PROJECT_STATUS.md`,
+  `FEATURE_MATRIX.md`, `manual/overview.md`, `scdb/README.md`, `BENCHMARK_RESULTS.md`, ARM64 report §9); old
+  benchmark tables carry historical banners; active version/install labels aligned to **2.3.22** across manual,
+  package READMEs and examples (including `FEATURE_MATRIX` header/counts: core 10 966 / 0 / 1 skip, Functional
+  99, total 13 924 at own measurement dates; JS client examples README v2.3.21 → v2.3.22; AVX512 banner typo).
+- **Bug found while running the new Functional demo:** `UNWRAP Email AS SafeEmail DEFAULT 'none'` returned an
+  empty `SafeEmail` for a contact with no email. Root cause: `FunctionalSqlTranslator` rewrites the expression to
+  `Email AS SafeEmail`, so the row dictionary has the alias key `SafeEmail`, but `FunctionalDb.ExecuteFunctionalSqlAsync`
+  applied the default to `row[unwrap.Column]` (`Email`), leaving the alias blank. Fix: new
+  `ApplyUnwrapDefaults(row, result)` mutates the existing alias key case-insensitively when the value is
+  semantically none, with a source-column fallback for engines that return the source key.
+- Test `FunctionalSqlSyntaxTests.Unwrap_Default_AppliesToAliasColumn_WhenEmailIsMissing` proven **red before** the
+  fix by temporarily restoring `HEAD`'s `FunctionalDb.cs`: `Expected: "none" Actual: ""` at line 354; restored the
+  fixed file and forced a rebuild: **green**, full `SharpCoreDB.Functional.Tests` **99 / 0 failed / 0 skipped**
+  (1.6 s). Demo re-run prints `no-email contact: #2 Grace Hopper (none)`.
+- Docs updated for the fix: `docs/CHANGELOG.md` Unreleased Added (guides/demo/audit) and Fixed (UNWRAP alias
+  default); `docs/INDEX.md`; `docs/performance/SPEC019_T025_RECORD_READ_CACHE.md` verification note;
+  `SPEC019_ROUND2_PARAMETERIZED_DML.md` / `SPEC019_ROUND3_POINT_LOOKUP.md` later-verification notes.
+- Merged `origin/master` (`63a637c0`, PR #1157 external-API outbox guide) into the branch at `21eb4b87`.
+  Verification after docs/Functional changes: Functional suite **99 / 0**; Functional.Dapper **3 / 0**;
+  Functional.EntityFrameworkCore **3 / 0**; Functional.Linq2DB **99 / 0**; demo exit 0; `SharpCoreDB.CI.slnf`
+  Release build **0 errors** (141 pre-existing warnings); `dotnet format whitespace --verify-no-changes` on the
+  three changed/new C# files exit 0; `dotnet format` uses `SharpCoreDB.slnx` (there is no `SharpCoreDB.sln`);
+  coverage `tools/measure-coverage.ps1 -Floor 0.18 -Filter 'Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation'`
+  **PASS 65.20%** (97,417 lines / 63,517 covered; core 72.02%; EF Core 337/337; linq2db 99/99; T025-fix snapshot
+  was 65.21% / 97,407 / 63,516); core under instrumentation 10,941 total / 0 failed / 1 skip (Allocation canaries
+  excluded), full core evidence from T025 fix remains 10,966 / 0 / 1. NEXT: commit/push branch, update PR #1156
+  with a fresh assessment/head SHA, wait for SonarCloud gate; no merge/pack/publish.
