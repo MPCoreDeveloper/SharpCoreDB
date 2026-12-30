@@ -8456,4 +8456,25 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - T019 implemented (593.8→425.2 B/op canary) and T020 audited/no-code (existing phase-3 proof + R10 tests
   green); flush attribution from T018 cited (db-flush 0.0 ms, commit/row-locate/engine-write carry the cost).
   Fixed-width/reopen/format/patch/profiler canaries green. Docs: `SPEC019_T021_UPDATE_DELETE_VERDICT.md`.
-- NEXT: US5 T022 (#1135) profile and promote prepared/batch APIs in ADO.NET/EF Core/linq2db paths.
+### 2026-12-30 — Spec 019 epic #1116: T022 provider write-path profile and promotion
+
+- New benchmark harness `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths` (encrypted single-file,
+  schema `prov_items`, 500 rows, 5 reps, every arm warmed up before recording; quiet gate NOISY so
+  provisional). Archive `provider_paths_t022.json`; report `SPEC019_T022_PROVIDER_WRITE_PATHS.md`.
+- Median ops/s: ADO literal in one transaction 2,406 INSERT / 4,410 UPDATE / 5,309 DELETE; ADO
+  parameterised 1,968 INSERT; ADO `ExecuteBatchPrepared` 2,500 UPDATE / 6,565 DELETE; EF Core
+  `SaveChanges` 1,740 / 1,520 / 2,216; linq2db per-row 3,884 INSERT; linq2db `BulkCopy` MultipleRows
+  6,758 INSERT.
+- Paired ratios (median, range, sign, two-sided sign p): linq2db `BulkCopy`/per-row **1.87x**
+  (1.37–2.03, 5/5, p 0.0625); ADO param/literal INSERT 0.80x (0.63–0.93, 0/5); `ExecuteBatchPrepared`/
+  literal UPDATE 0.57x (0.41–0.60, 0/5) and DELETE 1.20x (0.69–1.28, 4/5, p 0.375); EF `SaveChanges`/
+  ADO literal 0.71x INSERT, 0.35x UPDATE, 0.44x DELETE.
+- EF Core `SaveChanges` parameterisation experiment: all 337 EF tests passed (with literal fallback for
+  `Half`/`UInt128`/vector/blob/non-DateTime temporal types, period values bound as text), but paired
+  benchmark showed parameterised slower — literal/parameterised 1.09x INSERT, 1.50x UPDATE, 1.26x DELETE
+  (5/5 on UPDATE/DELETE). Reverted; archives `provider_paths_t022_before_ef_parameterization.json` and
+  `provider_paths_t022_after_ef_parameterization_experiment.json` kept as evidence.
+- Promoted guidance in `docs/manual/performance.md` §7.3.4: use linq2db `BulkCopyAsync`/`InsertBatchAsync`
+  for ingestion; keep ADO loops in a transaction; treat EF `SaveChanges` as unit-of-work; do not assume
+  parameterised/prepared UPDATE wins on single-file storage. No provider API or format change.
+- NEXT: T023 (#1136) compile WHERE predicates once per scan and remove per-row StructRow filter dictionary.

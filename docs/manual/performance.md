@@ -258,6 +258,43 @@ same-session interleaved A/B on the random-key delete workload: DELETE **1.92×*
 tombstoned entries until the index is rebuilt; set `DatabaseConfig.EnableDeferredDeleteIndexes = false`
 for the eager behaviour.
 
+### 7.3.4 Provider write paths (ADO.NET, EF Core, linq2db)
+
+Measured by `tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths` (Spec 019 T022, #1135): encrypted
+single-file database, 500 rows per operation, median of 5 reps, ARM64 X2 Elite, .NET 11.0.1;
+provisional on a NOISY box. Ratios are same-run and paired per rep; the archive is
+`tests/benchmarks/SharpCoreDB.Benchmarks.ProviderPaths/results/provider_paths_t022.json`.
+
+| Provider path | INSERT ops/s | UPDATE ops/s | DELETE ops/s |
+|---|---:|---:|---:|
+| ADO.NET literal SQL per row, one transaction | 2,406 | 4,410 | 5,309 |
+| ADO.NET parameterised SQL per row, one transaction | 1,968 | — | — |
+| ADO.NET `ExecuteBatchPrepared` (one UPDATE/DELETE template) | — | 2,500 | 6,565 |
+| EF Core `SaveChanges` (tracked Add/Modify/Remove) | 1,740 | 1,520 | 2,216 |
+| linq2db per-row `Insert` in one transaction | 3,884 | — | — |
+| linq2db `BulkCopy` (`BulkCopyType.MultipleRows`) | 6,758 | — | — |
+
+**Rules of thumb for provider callers:**
+
+1. **linq2db batch ingestion:** use `BulkCopyAsync` / `InsertBatchAsync` rather than row-by-row
+   `Insert` — multiple-row bulk copy measured **1.87x** the per-row loop (5/5 reps faster). The
+   adapter already defaults `ProviderSpecific` bulk copy to `BulkCopyType.MultipleRows`.
+2. **ADO.NET loops:** wrap multiple writes in one explicit transaction so the provider flushes once at
+   commit instead of after every row. For bulk DELETE, `SharpCoreDBConnection.ExecuteBatchPrepared`
+   measured **1.20x** a transaction-wrapped literal loop (4/5 reps; directional); on encrypted
+   single-file storage its UPDATE path measured **0.57x** (5/5 slower), so do not assume prepared
+   UPDATE wins on every layout — measure it.
+3. **EF Core `SaveChanges` is the unit-of-work path:** its 1,740 / 1,520 / 2,216 ops/s are 0.71x /
+   0.35x / 0.44x of a transaction-wrapped ADO literal loop for INSERT / UPDATE / DELETE because of
+   change tracking and per-entity SQL generation. For large loads use a bulk route (`InsertBatch`,
+   `BulkCopyAsync` or `ExecuteBatchPrepared`) instead of tracking thousands of entities in one
+   `SaveChanges`.
+4. **Parameterisation is not a free win on single-file writes:** per-row parameterised INSERT was
+   **0.80x** literal INSERT (5/5 reps slower) and parameterising EF Core `SaveChanges` was rejected
+   after measuring 1.50x slower UPDATE and 1.26x slower DELETE (literal faster). EF Core therefore
+   keeps its literal SQL generation; do not hand-parameterise a single-file hot loop expecting a
+   speedup — benchmark the shape.
+
 ---
 
 ## 7.4 The v2.0 fast-path machinery (what changed)
