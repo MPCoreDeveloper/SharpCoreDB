@@ -9,9 +9,9 @@ T012–T015, T017–T026 and T029 delivered the allocation cuts, paired verdicts
 documentation; T010/T011 closed measured-not-needed with evidence; T016/T027/T028 delivered design notes only
 (owner go/no-go required before any implementation); T030 closed the acceptance gate. Measurement caveat: every
 benchmark archive was collected on the NOISY ARM64 box and is provisional until the QUIET 24-rep confirmation.
-Build: 0 errors (144 warnings); regression/task canaries 105/105 plus allocation 23/23 and gate tests 6/6 full
-core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged (floor 18%); SonarCloud PR gate
-result recorded in WORKLOG/PR. Guides for reference are in the "Implementer guides" section below (each block is
+Build: 0 errors (144 warnings); regression/task canaries 105/105 plus allocation 23/23 (sequential) and gate tests
+6/6; full core suite 10,951 tests, 0 failed, 1 documented skip; coverage 65.17% merged (floor 18%); SonarCloud PR
+#1148 gate OK (ratings A/A/A, 0 bugs, 0 vulnerabilities, hotspots reviewed 100%). Guides for reference are in the "Implementer guides" section below (each block is
 also mirrored into the matching GitHub issue body).
 
 **Goal**: improve SharpCoreDB CRUD performance versus SQLite honestly on ARM64 (Snapdragon X2 Elite Extreme,

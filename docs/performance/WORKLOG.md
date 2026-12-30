@@ -8556,3 +8556,50 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
 - `docs/benchmarks/ARM64_X2_ELITE_2026-12-30.md` addenda now cover T012–T028 (including design-only T027/T028);
   `docs/performance/WORKLOG.md` has per-task evidence/archives. No engine/test code changed for T029.
 - NEXT: T030 (#1143) epic acceptance/closure gate (full core suite, coverage, canaries, ApiCompat, Sonar, issues).
+
+### 2026-12-30 — Spec 019 epic #1116: T030 acceptance and closure gate
+
+- Branch: prior spec 019 commits fast-forwarded onto `mpcoredeveloper-spec-019-epic-acceptance`; PR **#1148** opened
+  against `master` (no merge/pack/publish: owner decision remains).
+- Build: `dotnet build SharpCoreDB.CI.slnf -c Release` **0 errors / 144 warnings**; comparative and ProviderPaths
+  benchmark projects build 0 errors / 0 warnings.
+- Regression/task canaries: **105/105** (`ReopenRoundTripMatrixTests`, `FormatCompatPolicyTests`,
+  `FixedWidth*`, `WritePathProfilerTests`, `SingleFileDirectoryParityTests`, `SqlParserConnectionScopeTests`,
+  `SimpleSelectFastPathTests`, `PkAutoHashIndexRemovalTests`, `HashIndexBatchTests`,
+  `InsertBatchValidationParityTests`, `RecordReadCacheRangeInvalidationTests`, `EventCountersTests`,
+  `FixedWidthBulkDeleteEncryptedProofTests`, `FixedWidthBulkUpdateBufferIsolationTests`, `RecordReadCacheTests`);
+  `HashIndexAutoCreationGateTests` **6/6**; allocation canaries **23/23** with `-parallelMode none` (a parallel
+  category run can perturb pre-existing allocation ceilings through shared `ArrayPool` state; the same tests are
+  included in the full suite and pass there).
+- Full core suite (`Category!=Debug&Category!=Manual&Category!=Performance`): **10,951 total, 0 failed, 1 skipped**
+  (the documented `UniqueConstraintTests` single-file UNIQUE skip; 196.3 s).
+- Defect found and fixed by this gate: `CoveringIndexRollbackTests.BTreeCoveringIndex_RangeReadAfterRollback_ReturnsTheRestoredValue`
+  failed (covered read returned `10` after `UPDATE n=0`). Cause: after T013 removed the automatic PK hash index,
+  `UpdateTouchesAnyLoadedIndex` returned `false` when `hashIndexes.Count == 0`, skipping the B-tree covering-payload
+  refresh (`RefreshBTreeCoveringPayloads`) even when `hasBTreeCoveringPayload` was true. Fixed the early-return gate
+  in `Table.CRUD.cs`; added `PkAutoHashIndexRemovalTests.UpdateOfBTreeCoveringIncludedColumn_WithNoHashIndexes_RefreshesPayload`
+  (red before / green after); full suite rerun green.
+- Coverage: `tools/measure-coverage.ps1 -Floor 0.18 -Filter "Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`
+  **PASS — 65.17% merged** (97,278 lines / 63,396 covered; core `SharpCoreDB` assembly 71.98%); all four suites green
+  under instrumentation (10,928 + 518 + 337 + 99).
+- SonarCloud PR #1148: first analysis flagged 2×S2068 hardcoded benchmark credential literals and 3×S3903
+  global-namespace benchmark entity types, plus new-code smells. Fixed in `71601fd8` (ephemeral generated benchmark
+  credential, named namespace, plus the nearby S1117/S2589/S107/S2925 smell fixes); analysis at `71601fd8`:
+  **quality gate OK** — reliability A, security A, maintainability A, duplicated lines 0.0%, hotspots reviewed 100%,
+  **0 bugs, 0 vulnerabilities, 0 hotspots** (34 non-gating new-code smells remain). PR gate:
+  `https://sonarcloud.io/api/qualitygates/project_status?projectKey=MPCoreDeveloper_SharpCoreDB&pullRequest=1148`.
+- State checklist: T007 cache invalidation covered by `TableIndexUsageCacheTests` R2/R3; T008/T010 plan caches by
+  `SqlParserConnectionScopeTests`; T015/T019 batch scratch by `InsertBatchValidationParityTests` and
+  `FixedWidthBulkUpdateEncryptedAllocationTests`/`FixedWidthBulkUpdateBufferIsolationTests` (scratch zeroed in
+  finally, sealed arrays owned); T013/T014 hash indexes by `PkAutoHashIndexRemovalTests`,
+  `HashIndexAutoCreationGateTests`, `HashIndexBatchTests`; T020 tombstone proof by
+  `FixedWidthBulkDeleteEncryptedProofTests`; T025 cache by `RecordReadCacheRangeInvalidationTests` +
+  `RecordReadCacheTests`; T026 counters by `EventCountersTests`; archives remain immutable (new JSON files only).
+- Design-only T016/T027/T028 notes delivered (`SPEC019_T016_BATCH_ENGINE_INSERT_DESIGN.md`,
+  `SPEC019_T027_INTEGER_PK_DESIGN_NOTE.md`, `SPEC019_T028_DELETE_SLOT_REUSE_PAGEBASED.md`); implementation stays
+  owner-gated, no code changed for them. No on-disk format/encryption/durability/default/API weakening; no
+  `System.Numerics.Vector<T>`.
+- `specs/019-sqlite-performance-parity/tasks.md` updated (status + T004–T030 ticked); child issues #1117–#1143
+  closed with evidence links; epic #1116 summary posted and closed. Benchmark claims remain provisional (NOISY box).
+- NEXT: owner go/no-go decisions on T016/T027/T028; QUIET-box 24-rep confirmation before any final performance
+  claim; review/merge PR #1148 is an owner decision.
