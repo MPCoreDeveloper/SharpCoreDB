@@ -5465,33 +5465,13 @@ public partial class SqlParser
         // Issue #1162: DELETE triggers fire BEFORE and AFTER the rows are removed with the OLD row image. The
         // subquery path fires its own triggers around the AST delete; tables without DELETE triggers keep the
         // zero-cost path.
-        List<Dictionary<string, object>>? triggerOldRows = null;
-        if (!ContainsSubquery(whereClause) && ShouldFireTriggers(tableName, TriggerEvent.Delete))
-        {
-            triggerOldRows = table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
-            if (deleteTarget.RowLimit is { } triggerLimit && triggerOldRows.Count > triggerLimit)
-            {
-                triggerOldRows = triggerOldRows.GetRange(0, Math.Max(0, triggerLimit));
-            }
-
-            foreach (var oldRow in triggerOldRows)
-            {
-                FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Delete, oldRow: oldRow);
-            }
-        }
+        var triggerOldRows = CaptureDeleteTriggerRows(table, tableName, whereClause, deleteTarget.RowLimit);
 
         var affectedRows = ContainsSubquery(whereClause)
             ? DeleteThroughAst(deleteTarget.NormalizedSql, tableName, table, withExecutor, deleteTarget.RowLimit)
             : table.DeleteAffectedRows(whereClause, deleteTarget.RowLimit);
 
-        if (triggerOldRows is not null)
-        {
-            foreach (var oldRow in triggerOldRows)
-            {
-                FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Delete, oldRow: oldRow);
-            }
-        }
-
+        FireAfterDeleteTriggers(tableName, triggerOldRows);
         var affectedCount = affectedRows.Count;
 
         if (returningColumns is not null)
@@ -5503,6 +5483,46 @@ public partial class SqlParser
         _totalChanges += affectedCount;
 
         wal?.Log(sqlWithoutReturning);
+    }
+
+    /// <summary>
+    /// Captures the rows a DELETE is about to remove and fires their BEFORE DELETE triggers when the table has a
+    /// DELETE trigger and the statement uses the text path (the subquery path fires its own; issue #1162).
+    /// </summary>
+    private List<Dictionary<string, object>>? CaptureDeleteTriggerRows(
+        ITable table, string tableName, string whereClause, int? rowLimit)
+    {
+        if (ContainsSubquery(whereClause) || !ShouldFireTriggers(tableName, TriggerEvent.Delete))
+        {
+            return null;
+        }
+
+        var rows = table.Select(whereClause, orderBy: null, asc: true, noEncrypt: false);
+        if (rowLimit is { } limit && rows.Count > limit)
+        {
+            rows = rows.GetRange(0, Math.Max(0, limit));
+        }
+
+        foreach (var oldRow in rows)
+        {
+            FireTriggers(tableName, TriggerTiming.Before, TriggerEvent.Delete, oldRow: oldRow);
+        }
+
+        return rows;
+    }
+
+    /// <summary>Fires the AFTER DELETE triggers for the rows captured before the delete (issue #1162).</summary>
+    private void FireAfterDeleteTriggers(string tableName, List<Dictionary<string, object>>? oldRows)
+    {
+        if (oldRows is null)
+        {
+            return;
+        }
+
+        foreach (var oldRow in oldRows)
+        {
+            FireTriggers(tableName, TriggerTiming.After, TriggerEvent.Delete, oldRow: oldRow);
+        }
     }
 
     /// <summary>
@@ -6122,32 +6142,33 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         {
             // Tests and extensions may hand in mocked or custom ITable implementations without schema state (strict
             // Moq mocks throw on an unexpected Columns call); only the engine's concrete tables carry column collations.
-            if (table is not (Table or SingleFileTable or SharpCoreDB.Storage.Mvcc.MvccTable))
+            if (table is Table or SingleFileTable or SharpCoreDB.Storage.Mvcc.MvccTable)
             {
-                continue;
-            }
-
-            for (int i = 0; i < table.Columns.Count; i++)
-            {
-                var name = table.Columns[i];
-                var collation = i < table.ColumnCollations.Count ? table.ColumnCollations[i] : CollationType.Binary;
-                if (map.TryGetValue(name, out var existing))
-                {
-                    if (existing != collation)
-                    {
-                        ambiguous.Add(name);
-                    }
-                }
-                else
-                {
-                    map[name] = collation;
-                }
+                CollectTableCollations(table, map, ambiguous);
             }
         }
 
         return name => !ambiguous.Contains(name) && map.TryGetValue(name, out var collation)
             ? collation
             : CollationType.Binary;
+    }
+
+    private static void CollectTableCollations(
+        ITable table, Dictionary<string, CollationType> map, HashSet<string> ambiguous)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            var name = table.Columns[i];
+            var collation = i < table.ColumnCollations.Count ? table.ColumnCollations[i] : CollationType.Binary;
+            if (!map.TryGetValue(name, out var existing))
+            {
+                map[name] = collation;
+            }
+            else if (existing != collation)
+            {
+                ambiguous.Add(name);
+            }
+        }
     }
 
     public AstExecutor(Dictionary<string, ITable> tables, bool noEncrypt, Dictionary<string, object?>? parameters = null)

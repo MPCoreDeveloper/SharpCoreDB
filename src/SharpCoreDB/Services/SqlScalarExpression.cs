@@ -4439,16 +4439,10 @@ internal static class SqlScalarExpression
     /// The first explicit <c>COLLATE</c> on <paramref name="node"/> (SQLite: the textually leftmost one), or
     /// <see langword="null"/> when the operand has none.
     /// </summary>
-    private static string? FirstExplicitCollation(Node? node)
-    {
-        while (node is Collate collate)
-        {
-            var inner = FirstExplicitCollation(collate.Operand);
-            return inner ?? collate.Name;
-        }
-
-        return null;
-    }
+    private static string? FirstExplicitCollation(Node? node) =>
+        node is Collate collate
+            ? FirstExplicitCollation(collate.Operand) ?? collate.Name
+            : null;
 
     private static Node? SkipCollateWrapper(Node? node)
     {
@@ -4810,27 +4804,42 @@ internal static class SqlScalarExpression
             bool unknown = false;
             foreach (var item in items)
             {
-                var itemValue = Eval(item, row);
-                if (itemValue is null or DBNull)
+                bool equal = MatchesItem(comparedValue, valueAffinity, item, row, noCase, rTrim, out bool nullItem);
+                if (equal)
                 {
-                    unknown = true;   // a NULL item
+                    return !negated;
                 }
-                else
-                {
-                    if (rTrim && itemValue is string itemText)
-                    {
-                        itemValue = itemText.TrimEnd();
-                    }
 
-                    if (TryCompareWithAffinity(
-                        comparedValue, valueAffinity, itemValue, AffinityForNode(item, itemValue), noCase, out var c) && c == 0)
-                    {
-                        return !negated;
-                    }
-                }
+                unknown |= nullItem;
             }
 
             return unknown ? null : negated;
+        }
+
+        private static bool MatchesItem(
+            object comparedValue,
+            CompareAffinity valueAffinity,
+            Node item,
+            RowView row,
+            bool noCase,
+            bool rTrim,
+            out bool nullItem)
+        {
+            nullItem = false;
+            var itemValue = Eval(item, row);
+            if (itemValue is null or DBNull)
+            {
+                nullItem = true;
+                return false;
+            }
+
+            if (rTrim && itemValue is string itemText)
+            {
+                itemValue = itemText.TrimEnd();
+            }
+
+            return TryCompareWithAffinity(
+                comparedValue, valueAffinity, itemValue, AffinityForNode(item, itemValue), noCase, out var c) && c == 0;
         }
     }
 

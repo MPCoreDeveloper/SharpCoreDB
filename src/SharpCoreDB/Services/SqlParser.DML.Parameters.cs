@@ -438,54 +438,83 @@ public partial class SqlParser
             return false;
         }
 
-        switch (type)
+        return type switch
         {
-            case DataType.Integer:
-                if (!TryToIntegral64(rawKey, out long integer) || integer < int.MinValue || integer > int.MaxValue)
-                {
-                    return false;
-                }
+            DataType.Integer => TryConvertIntegerKey(rawKey, out value),
+            DataType.Long or DataType.RowRef => TryConvertLongKey(rawKey, out value),
+            DataType.Real => TryConvertRealKey(rawKey, out value),
+            DataType.Decimal => TryConvertDecimalKey(rawKey, out value),
+            _ => TryConvertOtherKey(rawKey, type, out value),
+        };
+    }
 
-                value = (int)integer;
-                return true;
-            case DataType.Long:
-            case DataType.RowRef:
-                if (!TryToIntegral64(rawKey, out long wide))
-                {
-                    return false;
-                }
-
-                value = wide;
-                return true;
-            case DataType.Real:
-                if (!TryToFiniteDouble(rawKey, out double real))
-                {
-                    return false;
-                }
-
-                value = real;
-                return true;
-            case DataType.Decimal:
-                if (!TryToExactDecimal(rawKey, out decimal exact))
-                {
-                    return false;
-                }
-
-                value = exact;
-                return true;
-            default:
-                // TEXT, BLOB, GUID, temporal and other storage types: accept their own CLR value and the text form
-                // the binder renders; never let a storage-conversion error escape from a comparison.
-                try
-                {
-                    value = ConvertParameterValue(rawKey, type);
-                    return value is not null and not DBNull;
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
-                {
-                    return false;
-                }
+    private static bool TryConvertIntegerKey(object rawKey, out object value)
+    {
+        if (TryToIntegral64(rawKey, out long integer) && integer >= int.MinValue && integer <= int.MaxValue)
+        {
+            value = (int)integer;
+            return true;
         }
+
+        value = DBNull.Value;
+        return false;
+    }
+
+    private static bool TryConvertLongKey(object rawKey, out object value)
+    {
+        if (TryToIntegral64(rawKey, out long wide))
+        {
+            value = wide;
+            return true;
+        }
+
+        value = DBNull.Value;
+        return false;
+    }
+
+    private static bool TryConvertRealKey(object rawKey, out object value)
+    {
+        if (TryToFiniteDouble(rawKey, out double real))
+        {
+            value = real;
+            return true;
+        }
+
+        value = DBNull.Value;
+        return false;
+    }
+
+    private static bool TryConvertDecimalKey(object rawKey, out object value)
+    {
+        if (TryToExactDecimal(rawKey, out decimal exact))
+        {
+            value = exact;
+            return true;
+        }
+
+        value = DBNull.Value;
+        return false;
+    }
+
+    private static bool TryConvertOtherKey(object rawKey, DataType type, out object value)
+    {
+        // TEXT, BLOB, GUID, temporal and other storage types: accept their own CLR value and the text form the binder
+        // renders; never let a storage-conversion error escape from a comparison.
+        try
+        {
+            value = ConvertParameterValue(rawKey, type);
+            if (value is not null and not DBNull)
+            {
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OverflowException or FormatException or ArgumentException)
+        {
+            // fall through to the general predicate path
+        }
+
+        value = DBNull.Value;
+        return false;
     }
 
     private static bool TryToIntegral64(object rawKey, out long value)
@@ -505,11 +534,13 @@ public partial class SqlParser
             case bool flag:
                 value = flag ? 1L : 0L;
                 return true;
-            case double real when double.IsFinite(real) && real == Math.Truncate(real) &&
+            case double real when double.IsFinite(real) &&
+                                 Math.Abs(real - Math.Truncate(real)) <= double.Epsilon &&
                                  real >= long.MinValue && real < 9223372036854775808.0:
                 value = (long)real;
                 return true;
-            case float single when float.IsFinite(single) && single == MathF.Truncate(single) &&
+            case float single when float.IsFinite(single) &&
+                                  Math.Abs(single - MathF.Truncate(single)) <= float.Epsilon &&
                                   single >= long.MinValue && single < 9223372036854775808f:
                 value = (long)single;
                 return true;
