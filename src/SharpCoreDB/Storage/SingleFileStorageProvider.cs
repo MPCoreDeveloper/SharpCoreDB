@@ -1170,6 +1170,11 @@ public sealed class SingleFileStorageProvider : IStorageProvider
 internal BlockRegistry BlockRegistry => _blockRegistry;
 
     /// <summary>
+    /// Gets the free-space manager (internal test seam for FSM relocation/allocation tests, issue #1146).
+    /// </summary>
+    internal FreeSpaceManager FsmManager => _freeSpaceManager;
+
+    /// <summary>
     /// Gets the WAL manager for transaction operations.
     /// ✅ Phase 3: Exposed for crash recovery testing.
     /// </summary>
@@ -1470,18 +1475,23 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 // no reader ever dereferences: every read path honours the entry's Length.
                 offset = requiredPages > 0 ? _freeSpaceManager.AllocatePages(requiredPages) : 0UL;
 
-                // Defensive guard (addresses CI-only first-allocation collision with BlockRegistry area under Release+coverage+Linux).
-                // If FSM (for any reason: load timing, bitmap deserialize edge, Release opts, coverage-induced slowdown of init writes)
-                // returns an offset inside the registry, force the data to a safe location after the registry.
-                // The registry area itself is now pre-initialized with a valid empty BREG header (see InitializeNewFile).
-                // Defensive guard: with the dynamic-metadata layout (issue #345) all metadata
-                // (header, WAL, table directory, registry chunk, FSM block) is tracked by the
-                // FSM as allocated. If the FSM ever returns an offset inside the metadata area,
-                // force the data to a safe location after the FSM block.
-                var registryEnd = _freeSpaceManager.FsmBlockEnd;
-                if (requiredPages > 0 && offset < registryEnd)
+                // Defensive guard (issue #1146): with the dynamic-metadata layout (issue #345) all metadata
+                // (header, WAL, table directory, registry chunk, FSM block) is tracked by the FSM as allocated.
+                // Pages of a *previous* FSM block below FsmBlockEnd are legitimate free space once a relocation
+                // frees them, so only reject an allocated extent that actually overlaps the current FSM block:
+                // extent [offset, offset + requiredPages * PageSize) vs FSM [FsmBlockEnd - FsmBlockLength, FsmBlockEnd).
+                if (requiredPages > 0)
                 {
-                    offset = registryEnd;
+                    var fsmEnd = _freeSpaceManager.FsmBlockEnd;
+                    var fsmStart = fsmEnd - _freeSpaceManager.FsmBlockLength;
+                    var extentEnd = checked(offset + ((ulong)requiredPages * (ulong)_header.PageSize));
+                    if (offset < fsmEnd && extentEnd > fsmStart)
+                    {
+                        // Undo the allocation so the rejected write leaks neither pages nor a block entry.
+                        _freeSpaceManager.FreePages(offset, requiredPages);
+                        throw new InvalidDataException(
+                            $"Allocated extent [{offset}, {extentEnd}) for new block '{blockName}' overlaps the FSM block [{fsmStart}, {fsmEnd}).");
+                    }
                 }
 
                 // ✅ Compression: set the Compressed flag if this block was compressed (the algorithm lives in
