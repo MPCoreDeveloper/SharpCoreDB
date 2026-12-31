@@ -667,7 +667,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     if (simple.Offset.HasValue && simple.Offset.Value > 0)
                         coveredRows = [.. coveredRows.Skip(simple.Offset.Value)];
 
-                    if (simple.Limit.HasValue && simple.Limit.Value > 0)
+                    // Issue #1165: LIMIT 0 takes no rows; `> 0` skipped the clause and returned every row.
+                    if (simple.Limit.HasValue && simple.Limit.Value >= 0)
                         coveredRows = [.. coveredRows.Take(simple.Limit.Value)];
 
                     results = coveredRows;
@@ -685,7 +686,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
                     if (simple.Offset.HasValue && simple.Offset.Value > 0)
                         indexRows = [.. indexRows.Skip(simple.Offset.Value)];
 
-                    if (simple.Limit.HasValue && simple.Limit.Value > 0)
+                    // Issue #1165: LIMIT 0 takes no rows; `> 0` skipped the clause and returned every row.
+                    if (simple.Limit.HasValue && simple.Limit.Value >= 0)
                         indexRows = [.. indexRows.Take(simple.Limit.Value)];
 
                     results = concrete.DeduplicateByPrimaryKey(indexRows);
@@ -714,7 +716,8 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
             if (simple.Offset.HasValue && simple.Offset.Value > 0)
                 rows = [.. rows.Skip(simple.Offset.Value)];
 
-            if (simple.Limit.HasValue && simple.Limit.Value > 0)
+            // Issue #1165: LIMIT 0 takes no rows; `> 0` skipped the clause and returned every row.
+            if (simple.Limit.HasValue && simple.Limit.Value >= 0)
                 rows = [.. rows.Take(simple.Limit.Value)];
 
             results = table is DataStructures.Table concreteTable ? concreteTable.DeduplicateByPrimaryKey(rows) : rows;

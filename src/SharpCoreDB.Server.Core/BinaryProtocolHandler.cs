@@ -3550,27 +3550,27 @@ public sealed class BinaryProtocolHandler(
             return $"DELETE {rowsAffected}";
         }
 
-        if (sql.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithKeywordPair(sql, "CREATE", "TABLE"))
         {
             return "CREATE TABLE";
         }
 
-        if (sql.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithKeywordPair(sql, "CREATE", "INDEX"))
         {
             return "CREATE INDEX";
         }
 
-        if (sql.StartsWith("DROP TABLE", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithKeywordPair(sql, "DROP", "TABLE"))
         {
             return "DROP TABLE";
         }
 
-        if (sql.StartsWith("DROP INDEX", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithKeywordPair(sql, "DROP", "INDEX"))
         {
             return "DROP INDEX";
         }
 
-        if (sql.StartsWith("ALTER TABLE", StringComparison.OrdinalIgnoreCase))
+        if (StartsWithKeywordPair(sql, "ALTER", "TABLE"))
         {
             return "ALTER TABLE";
         }
@@ -3597,6 +3597,40 @@ public sealed class BinaryProtocolHandler(
         }
 
         return "OK";
+    }
+
+    /// <summary>
+    /// Matches two SQL keywords separated by any whitespace (two spaces, a tab, a newline), case-insensitively, with
+    /// both keywords ending at a word boundary — the same rule the engine's DDL dispatch uses (issue #1166).
+    /// </summary>
+    private static bool StartsWithKeywordPair(string sql, string first, string second)
+    {
+        var text = sql.AsSpan().TrimStart();
+        if (text.Length < first.Length || !text[..first.Length].Equals(first, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (first.Length < text.Length && !char.IsWhiteSpace(text[first.Length]))
+        {
+            return false;
+        }
+
+        int afterFirst = first.Length;
+        while (afterFirst < text.Length && char.IsWhiteSpace(text[afterFirst]))
+        {
+            afterFirst++;
+        }
+
+        text = text[afterFirst..];
+        if (text.Length < second.Length || !text[..second.Length].Equals(second, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return text.Length == second.Length
+            || char.IsWhiteSpace(text[second.Length])
+            || text[second.Length] is '(' or ';';
     }
 
     private static string GetMessageName(char messageType) => messageType switch
