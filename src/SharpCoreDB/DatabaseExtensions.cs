@@ -151,8 +151,14 @@ public partial class DatabaseFactory(IServiceProvider services)
         // at its default false while the password only sat in EncryptionPassword. Supplying key material is the
         // statement of intent, so it enables encryption; DatabaseConfig.NoEncryptMode stays the explicit opt-out.
         var wantsPlaintext = options.DatabaseConfig?.NoEncryptMode == true;
-        if (!wantsPlaintext &&
-            !options.AllowPlaintextFileWithPassword &&
+        if (wantsPlaintext)
+        {
+            // NoEncryptMode is the explicit opt-out of encryption: a caller who opens/creates a plaintext
+            // database with a password must get the same result on reopen (#1170). Without this the file
+            // was created plaintext but the next open refused the same password under GHSA-86xv-48fp-47r6.
+            options.AllowPlaintextFileWithPassword = true;
+        }
+        else if (!options.AllowPlaintextFileWithPassword &&
             (options.EncryptionKey is not null || !string.IsNullOrWhiteSpace(options.EncryptionPassword)))
         {
             options.EnableEncryption = true;
@@ -2065,7 +2071,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
         }
 
-        var tableName = UnquoteSingleFileIdentifier(match.Groups["name"].Value);
+        var rawTableName = match.Groups["name"].Value.Trim();
+        var tableName = UnquoteSingleFileIdentifier(rawTableName);
+
+        // SQLite rejects an unquoted reserved keyword as a table name, and accepts the quoted form (#1175).
+        var tableNameWasQuoted = rawTableName.Length > 0 && rawTableName[0] is '"' or '[' or '`';
+        if (!tableNameWasQuoted && Services.SqlReservedKeywords.IsReserved(tableName))
+        {
+            throw new InvalidOperationException($"near \"{tableName}\": syntax error");
+        }
 
         // IF NOT EXISTS: skip when the table already exists; without it a duplicate CREATE TABLE is an error,
         // the way SQLite answers "table t already exists". Replacing the catalog entry silently left the old
@@ -2104,6 +2118,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         var defaultExpressions = new List<string?>();
 
         var colIndex = 0;
+        var seenColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // ✅ Use quote-aware splitting to handle DEFAULT values containing commas
         foreach (var colDef in SplitColumnDefinitions(columnDefs))
         {
@@ -2205,6 +2220,13 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 continue;
 
             var colName = SqlIdentifierScanner.IdentifierText(trimmed.AsSpan(nameStart, nameEnd - nameStart)).Trim('\'');
+
+            // SQLite rejects a duplicate column name in CREATE TABLE (#1173).
+            if (!seenColumns.Add(colName))
+            {
+                throw new InvalidOperationException($"duplicate column name: {colName}");
+            }
+
             var definition = trimmed[nameEnd..];
             var parts = definition.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries);
 
@@ -3042,7 +3064,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         // Support both quoted and unquoted table names: DROP TABLE IF EXISTS "users_tracking", "my table"
         var regex = new Regex(
-            @"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(" + SingleFileQualifiedNamePattern + ")",
+            @"DROP\s+TABLE\s+(?<ifExists>IF\s+EXISTS\s+)?(?<name>" + SingleFileQualifiedNamePattern + ")",
             RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
         var match = regex.Match(sql);
@@ -3054,85 +3076,103 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Invalid DROP TABLE syntax: {sql}");
         }
 
-        var tableName = UnquoteSingleFileIdentifier(match.Groups[1].Value);
+        var tableName = UnquoteSingleFileIdentifier(match.Groups["name"].Value);
 
-        if (_tables.TryGetValue(tableName, out var table))
+        if (!_tables.TryGetValue(tableName, out var table))
         {
-            // A table another table's foreign key references is not dropped, as directory storage answers; without this
-            // check single-file storage dropped it and left the child's key pointing at a table that no longer exists.
-            foreach (var (otherName, other) in _tables)
+            if (match.Groups["ifExists"].Success)
             {
-                if (otherName.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var reference = other.ForeignKeys.FirstOrDefault(
-                    fk => fk.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase));
-                if (reference is not null)
-                {
-                    throw new InvalidOperationException(
-                        $"Cannot drop table '{tableName}' because it is referenced by foreign key in table '{otherName}' " +
-                        $"(column '{string.Join(", ", reference.KeyColumns)}')");
-                }
-            }
-
-            // Issue #974 (D1): a DROP TABLE inside an open transaction joins it. The table leaves the catalogue now
-            // (every later statement of the transaction sees it gone, as SQLite does), while its data, directory entry
-            // and catalog record stay until COMMIT: a ROLLBACK puts the table back, a COMMIT removes them.
-            if (_isBatchUpdateActive)
-            {
-                _tables.Remove(tableName);
-
-                // Issue #1097: remember the dropped table's directory and catalog entries: a CREATE of the same
-                // name in this transaction replaces them, and ROLLBACK has to put them back.
-                var droppedState = new DroppedSingleFileTable
-                {
-                    Table = table,
-                    DirectoryEntry = _tableDirectoryManager.GetTableMetadata(tableName),
-                    CatalogEntry = _catalog.CaptureTableEntry(tableName),
-                };
-                _transactionDroppedTables[tableName] = droppedState;
-
-                Services.DdlTransactionLog.For(this).Record(
-                    undo: () =>
-                    {
-                        _tables[tableName] = table;
-                        if (droppedState.Recreated)
-                        {
-                            if (droppedState.DirectoryEntry is { } directoryEntry)
-                            {
-                                _tableDirectoryManager.RestoreTableMetadata(tableName, directoryEntry);
-                            }
-
-                            if (droppedState.CatalogEntry is { } catalogEntry)
-                            {
-                                _catalog.RestoreTableEntry(tableName, catalogEntry);
-                            }
-
-                            // In-process rollback restores what the undo actions write — persist the restored entries.
-                            _tableDirectoryManager.Flush();
-                            _catalog.Save();
-                        }
-                    },
-                    commit: () =>
-                    {
-                        // Issue #1097: when the transaction re-created a table under the same name, the artifacts
-                        // belong to the new table now — deleting them here deleted the re-created table.
-                        if (droppedState.Recreated)
-                        {
-                            return;
-                        }
-
-                        this.DeleteSingleFileTableArtifacts(tableName);
-                    });
                 return;
             }
 
-            table.FlushCache(); // Ensure pending data is flushed before removal
-            _tables.Remove(tableName);
-            this.DeleteSingleFileTableArtifacts(tableName);
+            // SQLite rejects DROP TABLE on a missing table unless IF EXISTS is given (#1174).
+            throw new InvalidOperationException($"no such table: {tableName}");
         }
+
+        DropExistingSingleFileTable(tableName, table);
+    }
+
+    private void DropExistingSingleFileTable(string tableName, ITable table)
+    {
+        // A table another table's foreign key references is not dropped, as directory storage answers; without this
+        // check single-file storage dropped it and left the child's key pointing at a table that no longer exists.
+        foreach (var (otherName, other) in _tables)
+        {
+            if (otherName.Equals(tableName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var reference = other.ForeignKeys.FirstOrDefault(
+                fk => fk.ReferencedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase));
+            if (reference is not null)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot drop table '{tableName}' because it is referenced by foreign key in table '{otherName}' " +
+                    $"(column '{string.Join(", ", reference.KeyColumns)}')");
+            }
+        }
+
+        // Issue #974 (D1): a DROP TABLE inside an open transaction joins it. The table leaves the catalogue now
+        // (every later statement of the transaction sees it gone, as SQLite does), while its data, directory entry
+        // and catalog record stay until COMMIT: a ROLLBACK puts the table back, a COMMIT removes them.
+        if (_isBatchUpdateActive)
+        {
+            DropTableInSingleFileTransaction(tableName, table);
+            return;
+        }
+
+        table.FlushCache(); // Ensure pending data is flushed before removal
+        _tables.Remove(tableName);
+        this.DeleteSingleFileTableArtifacts(tableName);
+    }
+
+    private void DropTableInSingleFileTransaction(string tableName, ITable table)
+    {
+        _tables.Remove(tableName);
+
+        // Issue #1097: remember the dropped table's directory and catalog entries: a CREATE of the same
+        // name in this transaction replaces them, and ROLLBACK has to put them back.
+        var droppedState = new DroppedSingleFileTable
+        {
+            Table = table,
+            DirectoryEntry = _tableDirectoryManager.GetTableMetadata(tableName),
+            CatalogEntry = _catalog.CaptureTableEntry(tableName),
+        };
+        _transactionDroppedTables[tableName] = droppedState;
+
+        Services.DdlTransactionLog.For(this).Record(
+            undo: () =>
+            {
+                _tables[tableName] = table;
+                if (droppedState.Recreated)
+                {
+                    if (droppedState.DirectoryEntry is { } directoryEntry)
+                    {
+                        _tableDirectoryManager.RestoreTableMetadata(tableName, directoryEntry);
+                    }
+
+                    if (droppedState.CatalogEntry is { } catalogEntry)
+                    {
+                        _catalog.RestoreTableEntry(tableName, catalogEntry);
+                    }
+
+                    // In-process rollback restores what the undo actions write — persist the restored entries.
+                    _tableDirectoryManager.Flush();
+                    _catalog.Save();
+                }
+            },
+            commit: () =>
+            {
+                // Issue #1097: when the transaction re-created a table under the same name, the artifacts
+                // belong to the new table now — deleting them here deleted the re-created table.
+                if (droppedState.Recreated)
+                {
+                    return;
+                }
+
+                this.DeleteSingleFileTableArtifacts(tableName);
+            });
     }
 
     /// <summary>

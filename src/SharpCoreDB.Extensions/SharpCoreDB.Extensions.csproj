@@ -45,12 +45,12 @@
   <ItemGroup>
     <PackageReference Include="Dapper" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
-    <!-- FluentMigrator is build-time only (PrivateAssets=all) for migration tooling.
-         We still force modern identity packages below because older transitive versions
-         from FM 8.0.1 are flagged as deprecated/Legacy. -->
-    <PackageReference Include="FluentMigrator" PrivateAssets="all" />
-    <PackageReference Include="FluentMigrator.Runner" PrivateAssets="all" />
-    <PackageReference Include="FluentMigrator.Runner.Core" PrivateAssets="all" />
+    <!-- FluentMigrator types are part of the public API (FluentMigratorSharpRunner, the SharpCoreDB
+         migration processor and extensions), so the packages are runtime dependencies and must be
+         declared in the nuspec (#1178). The modern identity stack is still forced below. -->
+    <PackageReference Include="FluentMigrator" />
+    <PackageReference Include="FluentMigrator.Runner" />
+    <PackageReference Include="FluentMigrator.Runner.Core" />
 
     <!-- Force latest safe identity stack (Azure.Identity, MSAL, IdentityModel) to eliminate
          deprecated/Legacy transitive packages coming from FluentMigrator and other deps.

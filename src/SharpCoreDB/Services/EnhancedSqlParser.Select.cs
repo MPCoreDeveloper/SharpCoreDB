@@ -739,6 +739,7 @@ public partial class EnhancedSqlParser
     private ColumnNode? ParseColumn()
     {
         var column = new ColumnNode { Position = _position };
+        int itemStart = _position;
 
         try
         {
@@ -770,7 +771,8 @@ public partial class EnhancedSqlParser
             {
                 var caseExpression = ParseCaseExpression();
                 column.Expression = caseExpression;
-                column.Name = "(case)";
+                column.Name = _sql[itemStart.._position].Trim();
+                column.SourceText = column.Name;
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
@@ -787,7 +789,8 @@ public partial class EnhancedSqlParser
             {
                 var funcExpr = ParseFunctionCall();
                 column.Expression = funcExpr;
-                column.Name = funcExpr.FunctionName;
+                column.Name = _sql[itemStart.._position].Trim();
+                column.SourceText = column.Name;
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
@@ -902,6 +905,7 @@ public partial class EnhancedSqlParser
                     RecordError("Expected ) after aggregate function");
 
                 ParseAggregateFilterAndWithinGroup(column);
+                column.SourceText = _sql[itemStart.._position].Trim();
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
@@ -1010,7 +1014,8 @@ public partial class EnhancedSqlParser
                 // This is a scalar function — parse as expression
                 var funcExpr = ParseFunctionCall();
                 column.Expression = funcExpr;
-                column.Name = funcExpr.FunctionName;
+                column.Name = _sql[itemStart.._position].Trim();
+                column.SourceText = column.Name;
 
                 if (MatchKeyword("AS"))
                     column.Alias = ConsumeIdentifier();
@@ -1235,6 +1240,7 @@ public partial class EnhancedSqlParser
 
         column.Expression = expression;
         column.Name = _sql[start.._position].Trim();
+        column.SourceText = column.Name;
         if (MatchKeyword("AS"))
         {
             column.Alias = ConsumeIdentifier();

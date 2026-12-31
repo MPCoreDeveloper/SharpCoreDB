@@ -319,7 +319,7 @@ public partial class SqlParser
             if (groupPosition >= 0)
                 throw new NotSupportedException("information_schema: GROUP BY is not supported");
 
-            return [new Dictionary<string, object> { [ExtractCountAlias(selectClause) ?? "cnt"] = (long)rows.Count }];
+            return [new Dictionary<string, object> { [ExtractCountAlias(selectClause) ?? selectClause.Trim()] = (long)rows.Count }];
         }
 
         var projection = ParseInformationSchemaProjection(selectClause, declaredColumns);

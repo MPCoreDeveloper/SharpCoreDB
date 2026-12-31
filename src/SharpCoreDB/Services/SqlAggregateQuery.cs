@@ -236,50 +236,18 @@ internal sealed class AggregateSelectItem
         IsAggregateCall(text.Trim(), out _, out _) ? Parse(text.Trim()) : null;
 
     /// <summary>
-    /// Names the items as the aggregate path always has, so a caller reading <c>row["sum"]</c> keeps working: an alias
-    /// as written, a column by its bare name, COUNT(*) as <paramref name="countStarName"/> and another aggregate by its
-    /// function in lower case. A name already taken (<c>SUM(a), SUM(b)</c>, or <c>MIN(x), MIN(y)</c>) falls back to the
-    /// item's text, as SQLite names a column without an alias; it used to overwrite the first. The same aggregate written
-    /// again (<c>COUNT(*), COUNT(*)</c>) takes the first one's name with a <c>:1</c>, <c>:2</c> suffix, the rule every
-    /// repeated column name follows; it was named <c>cnt</c> the first time and <c>COUNT(*)</c> the second.
+    /// Names the items with their explicit alias, a plain column's bare name, or the expression's own text as SQLite
+    /// names an unaliased column/aggregate (#1177). Repeated names take the usual <c>:1</c>, <c>:2</c> suffix when
+    /// the result row is built.
     /// </summary>
     /// <param name="items">The select-list items.</param>
-    /// <param name="countStarName">The name of an unaliased COUNT(*).</param>
-    public static void AssignOutputNames(List<AggregateSelectItem> items, string countStarName)
+    public static void AssignOutputNames(List<AggregateSelectItem> items)
     {
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in items.Where(static i => i.Alias is not null || i.Aggregate is null))
+        foreach (var item in items)
         {
-            item.OutputName = item.Alias ?? (ColumnReferencePattern.IsMatch(item.Expression) ? BareColumn(item.Expression) : item.Expression);
-            taken.Add(item.OutputName);
+            item.OutputName = item.Alias
+                ?? (ColumnReferencePattern.IsMatch(item.Expression) ? BareColumn(item.Expression) : item.Expression);
         }
-
-        var firstNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in items.Where(static i => i.Alias is null && i.Aggregate is not null))
-        {
-            var spelling = string.Concat(item.Expression.Where(static c => !char.IsWhiteSpace(c)));
-            if (firstNames.TryGetValue(spelling, out var first))
-            {
-                item.OutputName = NextFreeSuffix(first, taken);
-            }
-            else
-            {
-                item.OutputName = FirstOutputName(item, countStarName, taken);
-                firstNames[spelling] = item.OutputName;
-            }
-
-            taken.Add(item.OutputName);
-        }
-    }
-
-    /// <summary>
-    /// The name of the first unaliased aggregate of its spelling: COUNT(*) as <paramref name="countStarName"/>, another
-    /// by its function in lower case, or its text when that name is taken.
-    /// </summary>
-    private static string FirstOutputName(AggregateSelectItem item, string countStarName, HashSet<string> taken)
-    {
-        var name = item.Aggregate == "COUNT" && item.ValueOf is null ? countStarName : item.Aggregate!.ToLowerInvariant();
-        return taken.Add(name) ? name : item.Expression;
     }
 
     /// <summary>The first of <c>name:1</c>, <c>name:2</c>, … that is not taken.</summary>

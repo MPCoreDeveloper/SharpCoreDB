@@ -163,7 +163,7 @@ public sealed class ScdbMigrator : IDisposable
         try
         {
             progress?.Report(new MigrationProgress("Opening the source database...", 0, 0));
-            source = OpenDatabase(factory, _sourcePath, _sourcePassword, _sourceOptions);
+            source = OpenDatabase(factory, _sourcePath, _sourcePassword, _sourceOptions, readOnly: true);
 
             progress?.Report(new MigrationProgress("Creating the target database...", 0, 0));
             target = OpenDatabase(factory, _targetPath, _targetPassword, _targetOptions, encrypt: true);
@@ -241,7 +241,8 @@ public sealed class ScdbMigrator : IDisposable
         string path,
         string password,
         DatabaseOptions? options,
-        bool encrypt = false)
+        bool encrypt = false,
+        bool readOnly = false)
     {
         if (options is not null)
         {
@@ -251,6 +252,9 @@ public sealed class ScdbMigrator : IDisposable
                 options.EnableEncryption = true;
             }
 
+            // The source is only read by the logical copy. Opening it read-only lets a migration run while the
+            // caller's own provider still holds the database (StorageFormatSwitcher) without competing writers.
+            options.IsReadOnly = readOnly;
             return factory.CreateWithOptions(path, password, options);
         }
 
@@ -261,7 +265,7 @@ public sealed class ScdbMigrator : IDisposable
             return factory.CreateWithOptions(path, password, singleFileOptions);
         }
 
-        return factory.Create(path, password);
+        return factory.Create(path, password, isReadOnly: readOnly);
     }
 
     private static void DisposeDatabase(IDatabase? database) => (database as IDisposable)?.Dispose();

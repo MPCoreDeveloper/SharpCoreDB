@@ -28,6 +28,7 @@ using SharpCoreDB.Interfaces;
 public sealed class PageBasedAdapter : IStorageEngine, IDisposable
 {
     private readonly SingleFileStorageProvider _storageProvider;
+    private readonly bool _ownsProvider;
     private readonly Lock _adapterLock = new();
     private readonly Dictionary<string, TablePageInfo> _tableInfo = [];
     private bool _isInTransaction;
@@ -51,9 +52,15 @@ public sealed class PageBasedAdapter : IStorageEngine, IDisposable
     /// </summary>
     /// <param name="storageProvider">The SCDB storage provider to use.</param>
     public PageBasedAdapter(SingleFileStorageProvider storageProvider)
+        : this(storageProvider, ownsProvider: false)
+    {
+    }
+
+    private PageBasedAdapter(SingleFileStorageProvider storageProvider, bool ownsProvider)
     {
         ArgumentNullException.ThrowIfNull(storageProvider);
         _storageProvider = storageProvider;
+        _ownsProvider = ownsProvider;
     }
 
     /// <summary>
@@ -65,7 +72,7 @@ public sealed class PageBasedAdapter : IStorageEngine, IDisposable
     public static PageBasedAdapter Open(string scdbPath, DatabaseOptions options)
     {
         var provider = SingleFileStorageProvider.Open(scdbPath, options);
-        return new PageBasedAdapter(provider);
+        return new PageBasedAdapter(provider, ownsProvider: true);
     }
 
     /// <inheritdoc/>
@@ -368,8 +375,14 @@ public sealed class PageBasedAdapter : IStorageEngine, IDisposable
 
             _disposed = true;
         }
-        
-        // Note: We don't dispose _storageProvider as it may be shared
+
+        // Open() created the provider for this adapter alone: release it so the file's in-process writer slot is
+        // freed and a reopen sees the persisted data (#1168). A provider passed to the public constructor stays
+        // owned by its caller.
+        if (_ownsProvider)
+        {
+            _storageProvider.Dispose();
+        }
     }
 
     // ========================================

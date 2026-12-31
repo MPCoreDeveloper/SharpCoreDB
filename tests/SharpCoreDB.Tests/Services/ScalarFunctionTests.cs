@@ -212,7 +212,7 @@ public sealed class ScalarFunctionTests
             "SELECT LENGTH(name) AS l FROM t",
             ("t", [new() { ["name"] = "Alice" }]));
 
-        Assert.Equal(5, rows[0]["l"]);
+        Assert.Equal(5L, rows[0]["l"]);
     }
 
     [Fact]

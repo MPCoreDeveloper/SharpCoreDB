@@ -8,6 +8,7 @@ namespace SharpCoreDB.Projections.Tests;
 /// <summary>
 /// Unit tests for <see cref="OpenTelemetryProjectionMetrics"/>.
 /// </summary>
+[Collection(ProjectionMetricsCollection.Name)]
 public class OpenTelemetryProjectionMetricsTests
 {
     [Fact]

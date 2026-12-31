@@ -113,6 +113,12 @@ public class ColumnNode : SqlNode
     public string Name { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets the original SQL text of an expression or aggregate item, used as its implicit result-column
+    /// name when no alias is given, matching SQLite's expression-text naming (#1177).
+    /// </summary>
+    public string? SourceText { get; set; }
+
+    /// <summary>
     /// Gets or sets the table alias.
     /// </summary>
     public string? TableAlias { get; set; }

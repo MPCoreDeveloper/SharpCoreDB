@@ -69,15 +69,14 @@ public sealed class SqlAggregateProjectionTests : IDisposable
     }
 
     [Fact]
-    public void CountStar_WithoutAlias_KeepsTheCntColumn()
+    public void CountStar_WithoutAlias_UsesSqliteExpressionName()
     {
         var db = Seed();
         try
         {
-            // EF Core projection and the information_schema views read this name.
             var rows = db.ExecuteQuery("SELECT COUNT(*) FROM agg_probe");
 
-            Assert.Equal(3L, Convert.ToInt64(Assert.Single(rows)["cnt"]));
+            Assert.Equal(3L, Convert.ToInt64(Assert.Single(rows)["COUNT(*)"]));
         }
         finally
         {

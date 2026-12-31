@@ -1046,6 +1046,36 @@ internal static class SqlScalarExpression
         }
     }
 
+    /// <summary>
+    /// SQLite's <c>length(X)</c>: the number of Unicode code points in a TEXT value before the first NUL
+    /// character, the byte count of a BLOB, and NULL for NULL (#1172). UTF-16 surrogate pairs count as one
+    /// character, matching SQLite's code-point count.
+    /// </summary>
+    /// <param name="value">The function argument.</param>
+    /// <returns>The length, or <see langword="null"/>.</returns>
+    internal static object? SqliteLengthValue(object? value) => value switch
+    {
+        null => null,
+        byte[] bytes => (long)bytes.Length,
+        _ => SqliteTextLength(ToText(value)),
+    };
+
+    /// <summary>The code-point count of <paramref name="text"/> before its first NUL character.</summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The number of Unicode code points.</returns>
+    internal static long SqliteTextLength(string text)
+    {
+        int length = text.IndexOf('\0');
+        var span = length >= 0 ? text.AsSpan(0, length) : text.AsSpan();
+        long count = 0;
+        foreach (var _ in span.EnumerateRunes())
+        {
+            count++;
+        }
+
+        return count;
+    }
+
     internal static string ToText(object? value) => value switch
     {
         null or DBNull => string.Empty,
@@ -3060,20 +3090,10 @@ internal static class SqlScalarExpression
             case "LOWER":
                 return LowerValue(Arg(0));
             case "LENGTH":
-                return Arg(0) switch
-                {
-                    null => null,
-                    byte[] bytes => (long)bytes.Length,
-                    var v => (long)ToText(v).Length,
-                };
+                return SqliteLengthValue(Arg(0));
             case "CHARACTER_LENGTH" or "CHAR_LENGTH" or "LEN":
                 // ANSI CHARACTER_LENGTH / CHAR_LENGTH and the T-SQL LEN alias of LENGTH.
-                return Arg(0) switch
-                {
-                    null => null,
-                    byte[] bytes => (long)bytes.Length,
-                    var v => (long)ToText(v).Length,
-                };
+                return SqliteLengthValue(Arg(0));
             case "OCTET_LENGTH":
                 return Arg(0) switch
                 {

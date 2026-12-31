@@ -3388,10 +3388,8 @@ public partial class SqlParser
         var allRows = this.tables[tableName].Select(whereStr, orderBy: null, asc: true, noEncrypt: false);
 
         // SQLite names the projection: the alias when the statement gives one (`COUNT(*) AS c` → `c`), otherwise the
-        // expression text. The column used to be the literal `cnt` whatever the statement asked for, so a reader that
-        // looked the column up by name found nothing. An unaliased COUNT(*) keeps `cnt`, which the EF Core provider
-        // and the information_schema views rely on.
-        var outputName = ExtractCountAlias(selectClause) ?? "cnt";
+        // expression text as written (`COUNT(*)`) (#1177).
+        var outputName = ExtractCountAlias(selectClause) ?? selectClause.Trim();
 
         // Issue #1165: LIMIT/OFFSET apply to the one aggregate row too — LIMIT 0 returns no rows and an OFFSET past
         // that row skips it. This shortcut used to ignore both clauses and always answer one row.
@@ -3415,12 +3413,11 @@ public partial class SqlParser
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Output name of a <c>COUNT(*)</c> item: its alias when the statement names one, otherwise <c>cnt</c> (the name
-    /// the EF Core provider and the information_schema views read).
+    /// Output name of a <c>COUNT(*)</c> item: its alias when the statement names one, otherwise the expression text.
     /// </summary>
     /// <param name="selectClause">The text between <c>SELECT</c> and <c>FROM</c>.</param>
     /// <returns>The column name.</returns>
-    private static string CountStarColumnName(string selectClause) => ExtractCountAlias(selectClause) ?? "cnt";
+    private static string CountStarColumnName(string selectClause) => ExtractCountAlias(selectClause) ?? selectClause.Trim();
 
     /// <summary>
     /// Whether the SELECT list is exactly one <c>COUNT(*)</c> item (an alias allowed) — the only shape the fast
@@ -5631,8 +5628,8 @@ public partial class SqlParser
                 : [item.Trim()])
             .Select(item => AggregateSelectItem.Parse(item, ColumnCollationReader(table)))
             .ToList();
-        // An unaliased COUNT(*) is "cnt", as the COUNT(*) fast path names it; an aliased one takes its alias.
-        AggregateSelectItem.AssignOutputNames(items, "cnt");
+        // An unaliased COUNT(*) is named by its source text as SQLite names it; an aliased one takes its alias.
+        AggregateSelectItem.AssignOutputNames(items);
 
         // GROUP BY: a list of expressions, positions or select-list aliases. It used to read the single token after BY, so
         // GROUP BY id % 2 grouped by id, and a NULL key became the text "NULL".
@@ -8941,24 +8938,24 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
     }
 
     /// <summary>
-    /// The output name of a column of an aggregating SELECT, before a clash between aggregates is resolved. An unaliased
-    /// COUNT(*) is "cnt", as the text path names it; it was named "*".
+    /// The output name of a column of an aggregating SELECT, before a clash between aggregates is resolved. An
+    /// unaliased aggregate or expression is named by its source text as written, matching SQLite (#1177).
     /// </summary>
     private static string AggregateOutputName(ColumnNode column, IReadOnlyDictionary<string, int> outputNameCounts) =>
         column.AggregateFunction is null
             ? ProjectionKeyNameNormalizer.ResolveOutputName(column.Name, column.TableAlias, column.Alias, outputNameCounts)
-            : column.Alias ?? column.Name switch
-            {
-                "*" => "cnt",
-                "" => column.AggregateFunction,
-                _ => column.Name,
-            };
+            : column.Alias ?? AggregateText(column);
 
-    /// <summary>An aggregate column as SQLite names it without an alias: <c>COUNT(c.id)</c>, <c>MAX(v)</c>.</summary>
+    /// <summary>An aggregate column as SQLite names it without an alias: <c>COUNT(*)</c>, <c>SUM(n)</c>, <c>MAX(v)</c>.</summary>
     private static string AggregateText(ColumnNode column)
     {
+        if (!string.IsNullOrWhiteSpace(column.SourceText))
+        {
+            return column.SourceText;
+        }
+
         string argument;
-        if (column.Name.Length == 0)
+        if (column.Name.Length == 0 || column.Name == "*")
         {
             argument = "*";
         }
@@ -8969,6 +8966,23 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         else
         {
             argument = $"{column.TableAlias}.{column.Name}";
+        }
+
+        if (column.AggregateDistinct)
+        {
+            argument = "DISTINCT " + argument;
+        }
+
+        if (!string.IsNullOrEmpty(column.AggregateSecondColumn))
+        {
+            var second = string.IsNullOrWhiteSpace(column.AggregateSecondTableAlias)
+                ? column.AggregateSecondColumn
+                : $"{column.AggregateSecondTableAlias}.{column.AggregateSecondColumn}";
+            argument += ", " + second;
+        }
+        else if (column.AggregateSeparator is not null)
+        {
+            argument += $", '{column.AggregateSeparator.Replace("'", "''", StringComparison.Ordinal)}'";
         }
 
         return $"{column.AggregateFunction}({argument})";
@@ -9703,12 +9717,7 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
             "ROUND" => args.Length >= 1 && args.Length <= 2 ? EvalRound(args) : null,
             "UPPER" => args.Length == 1 ? SqlScalarExpression.UpperValue(args[0]) : null,
             "LOWER" => args.Length == 1 ? SqlScalarExpression.LowerValue(args[0]) : null,
-            "LENGTH" => args.Length == 1 ? args[0] switch
-            {
-                null => null,
-                byte[] bytes => bytes.Length,
-                var v => v.ToString()?.Length ?? 0,
-            } : null,
+            "LENGTH" => args.Length == 1 ? SqlScalarExpression.SqliteLengthValue(args[0]) : null,
             // TRIM/LTRIM/RTRIM with a character set (SQLite's two-argument form, and ANSI TRIM(… FROM …)) are the
             // shared evaluator's, so both paths agree; it was one argument only here, answering NULL for two.
             "TRIM" or "LTRIM" or "RTRIM" => SqlScalarExpression.TryInvokeScalarFunction(name, args, out var trimmed) ? trimmed : null,

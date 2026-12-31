@@ -54,12 +54,14 @@ public sealed class StorageFormatSwitcherTests : IDisposable
         SeedDatabase(() => _factory.Create(sourcePath, "source-pw"));
 
         using var provider = DirectoryStorageProvider.Open(sourcePath, DatabaseOptions.CreateDirectoryDefault());
-        using var switcher = new StorageFormatSwitcher(provider);
+        MigrationResult result;
+        using (var switcher = new StorageFormatSwitcher(provider))
+        {
+            result = await switcher.SwitchToScdbAsync(targetPath, "source-pw", "target-pw");
 
-        var result = await switcher.SwitchToScdbAsync(targetPath, "source-pw", "target-pw");
-
-        Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(StorageMode.SingleFile, switcher.CurrentMode);
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(StorageMode.SingleFile, switcher.CurrentMode);
+        }
 
         // The converted file is a real database with its own password.
         var converted = _factory.Create(targetPath, "target-pw");
