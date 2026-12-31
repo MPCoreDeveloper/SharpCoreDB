@@ -27,6 +27,13 @@ If any of the four is missing, the issue stays **open**. When the fix exists onl
 been released, say so in a comment and leave the issue open: the owner's release cadence is not the
 reporter's confirmation.
 
+### Owner clarification (2026-12-31): own issues versus external reports
+
+The wait-for-release rule above applies to **external reports** where we must wait for the reporter's
+feedback. Internal issues raised by us (our own harnesses, chaos runs, audits and epics) do **not** wait
+for a release: once we have fixed and tested the case, they may and should be closed immediately with the
+evidence in the closing comment. This applies to every repository these rules are loaded in.
+
 ## Regression test: one per issue, at the owning layer
 
 - Add a test that **would have failed before the fix**. Name it for the behaviour, never for the reporter:

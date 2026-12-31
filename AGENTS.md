@@ -160,7 +160,9 @@ in `docs/` (start at `docs/INDEX.md`); the live performance mission is
 - **An issue is closed only after the reporter's own case has been re-run in this session and passes, and
   a regression test named for it exists in the repository.** "Fixed in master", a green unit test and a
   fix inferred from the code are not a test of their case; the closing comment names the version that was
-  actually executed and what it did. When the fix is on `master` but unreleased, the issue stays open.
+  actually executed and what it did. For **external reports** whose fix is on `master` but unreleased, the
+  issue stays open pending reporter feedback; **internal issues raised by us** may be closed immediately
+  once they have been fixed and tested (owner clarification, 2026-12-31).
   The mechanical rules — including how to prove the regression test red, and the 2026-11-13 worked example
   (issue #497, where re-running the reporter's second code path found two further defects *after* the
   first close) — live in `.clinerules/30-issue-closure.md`.
