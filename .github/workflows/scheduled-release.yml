@@ -1,0 +1,148 @@
+# Scheduled release: merges the prepared Release pull request and publishes its packages,
+# server image and GitHub release without a manual step at midnight.
+#
+# The schedule is 23:00 UTC on 31 December (00:00 CET on 1 January 2027). GitHub Actions
+# schedules can start several minutes late, so the release PR must be prepared and green
+# before the window. The release PR is located by its exact title: `Release <version>`.
+#
+# Manual dispatch (`workflow_dispatch`) can replay the same flow with an explicit version.
+name: Scheduled Release
+
+on:
+  schedule:
+    # 23:00 UTC on 31 December = 00:00 CET on 1 January 2027.
+    - cron: '0 23 31 12 *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version matching the open "Release <version>" PR'
+        required: true
+        default: '2.3.23'
+      reason:
+        description: 'Reason recorded in the publish run summaries'
+        required: false
+        default: 'Scheduled 2027-01-01 release'
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: scheduled-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Merge release PR and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version || '2.3.23' }}
+      REASON: ${{ inputs.reason || 'Scheduled 2027-01-01 release' }}
+
+    steps:
+    - name: Checkout master
+      uses: actions/checkout@v7
+      with:
+        ref: master
+        fetch-depth: 0
+
+    - name: Merge the matching release pull request
+      id: merge
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Invalid release version '$VERSION'"
+          exit 1
+        fi
+
+        if gh release view "v${VERSION}" --repo "$REPO" >/dev/null 2>&1; then
+          echo "Release v${VERSION} already exists; nothing to do."
+          echo "already_released=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        pr_json="$(gh pr list --repo "$REPO" --base master --state open --limit 100 \
+          --json number,title,headRefOid,mergeStateStatus)"
+        mapfile -t matches < <(printf '%s' "$pr_json" | jq -r --arg title "Release ${VERSION}" \
+          '.[] | select(.title == $title) | [.number, .headRefOid, .mergeStateStatus] | @tsv')
+
+        if [ "${#matches[@]}" -ne 1 ]; then
+          echo "::error::Expected exactly one open PR titled 'Release ${VERSION}' targeting master; found ${#matches[@]}."
+          exit 1
+        fi
+
+        IFS=$'\t' read -r pr_number head_sha merge_state <<< "${matches[0]}"
+        echo "Release PR #${pr_number} at ${head_sha} (merge state: ${merge_state})"
+
+        if [ "$merge_state" = "DIRTY" ] || [ "$merge_state" = "BLOCKED" ]; then
+          echo "::error::Release PR #${pr_number} is not mergeable (state: ${merge_state})."
+          exit 1
+        fi
+
+        checks="$(gh pr checks "$pr_number" --repo "$REPO" --json bucket || true)"
+        bad_checks="$(printf '%s' "$checks" | jq '[.[] | select(.bucket == "fail" or .bucket == "pending")] | length')"
+        if [ "$bad_checks" != "0" ]; then
+          echo "::error::Release PR #${pr_number} has ${bad_checks} failing or pending checks."
+          exit 1
+        fi
+
+        gh pr merge "$pr_number" --repo "$REPO" --merge --match-head-commit "$head_sha" \
+          --subject "Merge pull request #${pr_number}: Release ${VERSION}" \
+          --body "Scheduled release ${VERSION} (${REASON})."
+
+        merge_sha="$(gh pr view "$pr_number" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid')"
+        if [ -z "$merge_sha" ] || [ "$merge_sha" = "null" ]; then
+          echo "::error::PR #${pr_number} did not return a merge commit."
+          exit 1
+        fi
+
+        echo "Merged release PR #${pr_number} at ${merge_sha}"
+        echo "merge_sha=${merge_sha}" >> "$GITHUB_OUTPUT"
+
+    - name: Dispatch NuGet and server image publishing
+      if: steps.merge.outputs.already_released != 'true'
+      shell: bash
+      env:
+        MERGE_SHA: ${{ steps.merge.outputs.merge_sha }}
+      run: |
+        set -euo pipefail
+
+        gh workflow run publish.yml --repo "$REPO" --ref master \
+          -f "version=${VERSION}" -f "reason=${REASON}"
+        gh workflow run docker-publish.yml --repo "$REPO" --ref master \
+          -f "version=${VERSION}" -f "reason=${REASON}"
+
+        echo "Dispatched NuGet publish and Docker publishing for ${VERSION} from ${MERGE_SHA}."
+
+    - name: Create GitHub release with changelog notes
+      if: steps.merge.outputs.already_released != 'true'
+      shell: bash
+      env:
+        MERGE_SHA: ${{ steps.merge.outputs.merge_sha }}
+      run: |
+        set -euo pipefail
+
+        git fetch origin master
+        git show "${MERGE_SHA}:docs/CHANGELOG.md" > /tmp/CHANGELOG.md
+
+        awk -v heading="## [${VERSION}]" '
+          index($0, heading) == 1 { capture = 1; next }
+          capture && /^## \[/ { exit }
+          capture { print }
+        ' /tmp/CHANGELOG.md > /tmp/release-notes.md
+
+        if [ ! -s /tmp/release-notes.md ]; then
+          echo "::error::No CHANGELOG section found for ${VERSION}."
+          exit 1
+        fi
+
+        if ! gh release view "v${VERSION}" --repo "$REPO" >/dev/null 2>&1; then
+          gh release create "v${VERSION}" --repo "$REPO" --target "$MERGE_SHA" \
+            --title "SharpCoreDB ${VERSION}" --notes-file /tmp/release-notes.md
+        fi

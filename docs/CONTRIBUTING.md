@@ -214,6 +214,15 @@ and since 2026-12-04 that happens automatically — the image is part of the rel
    image no longer depends on it: `2.2.0`, `2.2.1`, `2.3.0` and `2.3.1` were published to NuGet.org without
    a tag, and that is exactly why GHCR answered `latest` = `2.1.4` for three releases.
 
+For a timed release (for example a New Year release), prepare the version-bump commit as a pull request titled
+exactly `Release <version>` and leave it open once its CI and SonarCloud checks are green. The
+[`Scheduled Release`](../.github/workflows/scheduled-release.yml) workflow runs on its schedule (23:00 UTC on
+31 December = 00:00 CET on 1 January), verifies that the matching release PR is green, merges it with a merge
+commit, creates the `v<version>` tag and GitHub release from the `CHANGELOG.md` section, and dispatches
+`publish.yml` and `docker-publish.yml` with the explicit version. It can also be dispatched manually with the
+same `version` input for recovery or a rescheduled release. GitHub schedules can start several minutes late, so
+keep the release PR ready before the window.
+
 Verify the artifact a consumer would pull:
 
 ```bash
