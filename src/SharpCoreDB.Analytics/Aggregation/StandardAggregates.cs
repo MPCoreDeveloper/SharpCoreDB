@@ -60,7 +60,15 @@ public sealed class SumAggregate : IAggregateFunction
         }
     }
 
-    public object? GetResult() => !_hasValue ? null : _usingDouble ? _doubleSum : _sum;
+    public object? GetResult()
+    {
+        if (!_hasValue)
+        {
+            return null;
+        }
+
+        return _usingDouble ? _doubleSum : _sum;
+    }
 
     public void Reset()
     {
@@ -162,7 +170,15 @@ public sealed class AverageAggregate : IAggregateFunction
         }
     }
 
-    public object? GetResult() => _count == 0 ? null : _usingDouble ? _doubleSum / _count : _sum / _count;
+    public object? GetResult()
+    {
+        if (_count == 0)
+        {
+            return null;
+        }
+
+        return _usingDouble ? _doubleSum / _count : _sum / _count;
+    }
 
     public void Reset()
     {

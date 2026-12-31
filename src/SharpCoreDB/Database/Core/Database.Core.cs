@@ -220,7 +220,6 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // Checked before the lock is taken: a refusal must not leave the lock behind.
         EnsureConcurrencyLayout();
 
-        var constructed = false;
         try
         {
         if (storageProvider is null)
@@ -317,16 +316,13 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         
         // ✅ NOTE: Crash recovery is handled internally by each IStorageEngine implementation
         // AppendOnlyEngine and PageBasedEngine validate data integrity on startup
-            constructed = true;
         }
-        finally
+        catch
         {
-            if (!constructed)
-            {
-                _databaseFileLock?.Dispose();
-                _databaseFileLock = null;
-                ReleaseDirectoryWriterReservation();
-            }
+            _databaseFileLock?.Dispose();
+            _databaseFileLock = null;
+            ReleaseDirectoryWriterReservation();
+            throw;
         }
     }
 

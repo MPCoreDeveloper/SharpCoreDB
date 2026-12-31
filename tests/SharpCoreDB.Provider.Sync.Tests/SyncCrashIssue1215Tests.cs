@@ -93,6 +93,7 @@ public sealed class KilledSyncWorkerProbe
         using var connection = new SharpCoreDBConnection($"Data Source={path};Password={password}");
         connection.Open();
         File.WriteAllText(sentinel, "ready");
+        Assert.Equal("ready", File.ReadAllText(sentinel));
 
         var stopwatch = Stopwatch.StartNew();
         for (var i = 0; stopwatch.ElapsedMilliseconds < 500; i++)

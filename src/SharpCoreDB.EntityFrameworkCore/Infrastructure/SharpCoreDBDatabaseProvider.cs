@@ -218,7 +218,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             }
 
             conn.DbInstance.ExecuteSQL(sql);
-            EnsureConcurrencyMatch(conn, entry);
+            EnsureConcurrencyMatch(conn);
         }
         else if (state == EntityState.Deleted)
         {
@@ -246,11 +246,11 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             }
 
             conn.DbInstance.ExecuteSQL(sql);
-            EnsureConcurrencyMatch(conn, entry);
+            EnsureConcurrencyMatch(conn);
         }
     }
 
-    private static void EnsureConcurrencyMatch(SharpCoreDBConnection conn, IUpdateEntry entry)
+    private static void EnsureConcurrencyMatch(SharpCoreDBConnection conn)
     {
         if (conn.DbInstance is not null && conn.DbInstance.GetLastChanges() == 0)
         {

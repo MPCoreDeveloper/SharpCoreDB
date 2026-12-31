@@ -43,16 +43,17 @@ public static class LoggerConfigurationExtensions
         ArgumentNullException.ThrowIfNull(loggerSinkConfiguration);
         ArgumentNullException.ThrowIfNull(database);
 
-        return SharpCoreDBWithOwnership(
+        return ConfigureSink(
             loggerSinkConfiguration,
             database,
-            tableName,
-            restrictedToMinimumLevel,
-            batchPostingLimit,
-            period,
-            autoCreateTable,
-            storageEngine,
-            ownsDatabase: false);
+            new SharpCoreDBSinkSettings(
+                tableName,
+                restrictedToMinimumLevel,
+                batchPostingLimit,
+                period,
+                autoCreateTable,
+                storageEngine,
+                OwnsDatabase: false));
     }
 
     /// <summary>
@@ -108,40 +109,17 @@ public static class LoggerConfigurationExtensions
 
         var database = factory.Create(path, password, isReadOnly: false, config: config);
 
-        return SharpCoreDBWithOwnership(
+        return ConfigureSink(
             loggerSinkConfiguration,
             database,
-            tableName,
-            restrictedToMinimumLevel,
-            batchPostingLimit,
-            period,
-            autoCreateTable,
-            storageEngine,
-            ownsDatabase: true);
-    }
-
-    private static LoggerConfiguration SharpCoreDBWithOwnership(
-        LoggerSinkConfiguration loggerSinkConfiguration,
-        IDatabase database,
-        string tableName,
-        LogEventLevel restrictedToMinimumLevel,
-        int batchPostingLimit,
-        TimeSpan? period,
-        bool autoCreateTable,
-        string storageEngine,
-        bool ownsDatabase)
-    {
-        var actualPeriod = period ?? DefaultPeriod;
-        var sink = new SharpCoreDBSink(database, tableName, autoCreateTable, storageEngine, ownsDatabase);
-        var batchingOptions = new BatchingOptions
-        {
-            BatchSizeLimit = batchPostingLimit,
-            BufferingTimeLimit = actualPeriod,
-            EagerlyEmitFirstEvent = true,
-            QueueLimit = 10000
-        };
-
-        return loggerSinkConfiguration.Sink(sink, batchingOptions, restrictedToMinimumLevel);
+            new SharpCoreDBSinkSettings(
+                tableName,
+                restrictedToMinimumLevel,
+                batchPostingLimit,
+                period,
+                autoCreateTable,
+                storageEngine,
+                OwnsDatabase: true));
     }
 
     /// <summary>
@@ -187,6 +165,39 @@ public static class LoggerConfigurationExtensions
 
         throw new ArgumentException("Either Database or Path must be specified in options.", nameof(options));
     }
+
+    private static LoggerConfiguration ConfigureSink(
+        LoggerSinkConfiguration loggerSinkConfiguration,
+        IDatabase database,
+        SharpCoreDBSinkSettings settings)
+    {
+        var sink = new SharpCoreDBSink(
+            database,
+            settings.TableName,
+            settings.AutoCreateTable,
+            settings.StorageEngine,
+            settings.OwnsDatabase);
+
+        // Serilog 4.x batches natively (Serilog.Core.IBatchedLogEventSink + BatchingOptions).
+        var batchingOptions = new BatchingOptions
+        {
+            BatchSizeLimit = settings.BatchPostingLimit,
+            BufferingTimeLimit = settings.Period ?? DefaultPeriod,
+            EagerlyEmitFirstEvent = true,
+            QueueLimit = 10000
+        };
+
+        return loggerSinkConfiguration.Sink(sink, batchingOptions, settings.RestrictedToMinimumLevel);
+    }
+
+    private sealed record SharpCoreDBSinkSettings(
+        string TableName,
+        LogEventLevel RestrictedToMinimumLevel,
+        int BatchPostingLimit,
+        TimeSpan? Period,
+        bool AutoCreateTable,
+        string StorageEngine,
+        bool OwnsDatabase);
 
     private static IServiceProvider CreateDefaultServiceProvider()
     {

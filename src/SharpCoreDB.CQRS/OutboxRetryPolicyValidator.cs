@@ -42,12 +42,9 @@ internal static class OutboxRetryPolicyValidator
             throw new ArgumentException("Table name cannot be null or whitespace.", nameof(tableName));
         }
 
-        foreach (var character in tableName)
+        if (tableName.Any(character => !char.IsLetterOrDigit(character) && character != '_'))
         {
-            if (!char.IsLetterOrDigit(character) && character != '_')
-            {
-                throw new ArgumentException("Table name can only contain letters, digits, and underscore.", nameof(tableName));
-            }
+            throw new ArgumentException("Table name can only contain letters, digits, and underscore.", nameof(tableName));
         }
 
         return tableName;
