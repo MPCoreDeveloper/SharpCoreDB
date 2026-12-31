@@ -252,41 +252,15 @@ SQL `PERIOD FOR SYSTEM_TIME` / `SYSTEM_TIME` clauses are not supported; see `CON
 - Keep this README and `USAGE.md` as the maintained EF Core documentation pair.
 - Older duplicate package guides should be removed instead of updated in parallel.
 
-## Debugging Guid Foreign Key Issues (Recommended Diagnostic)
+## Guid keys, navigations and concurrency tokens
 
-When using `Guid` primary keys with relationships (`Include` + navigation filters), you may encounter cases where the foreign keys appear not to be written correctly.
+Guid primary and foreign keys work with native `Include`, filtered navigation queries (`Where(x => x.Children.Any(...))`)
+and `AsSplitQuery()`. Guid FK parameters are normalized to their `"D"` text representation on insert/update. This is
+pinned by `GuidKeys_IdealIncludeAndAnyPattern_NowWorks`,
+`GuidKeys_IdealIncludeAndAnyPattern_AsSplitQuery_NowWorks` and the reader tests; see
+[`docs/efcore-provider/Guid-Navigation-Support.md`](../../docs/efcore-provider/Guid-Navigation-Support.md).
 
-**Recommended diagnostic** (works 100% through the EF Core provider, no raw storage access):
-
-```csharp
-public static class SharpCoreDbDiagnostics
-{
-    /// <summary>
-    /// Call this right after SaveChangesAsync() to verify Guid FKs were persisted.
-    /// </summary>
-    public static void DumpGuidForeignKeys<TContext, TChild>(
-        TContext context, string label = "Guid FK Diagnostic")
-        where TContext : DbContext
-        where TChild : class
-    {
-        Console.WriteLine($"\n=== {label} ===");
-        var children = context.Set<TChild>().AsNoTracking().ToList();
-
-        foreach (var child in children)
-        {
-            var companyId = child.GetType().GetProperty("CompanyId")?.GetValue(child);
-            var title = child.GetType().GetProperty("Title")?.GetValue(child)
-                     ?? child.GetType().GetProperty("Name")?.GetValue(child);
-
-            Console.WriteLine($"  Title: \"{title}\", CompanyId: {companyId}");
-        }
-        Console.WriteLine("=== End ===\n");
-    }
-}
-
-// Usage (right after SaveChangesAsync):
-// SharpCoreDbDiagnostics.DumpGuidForeignKeys<YourDbContext, YourChildEntity>(dbContext);
-```
-
-This pattern helped identify that Guid foreign keys were not being correctly established during insert in certain navigation scenarios.
+Properties configured with `IsConcurrencyToken()` (including `[ConcurrencyCheck]`) are added to the `WHERE` clause of
+`UPDATE` and `DELETE` using their original values; when a statement affects zero rows the provider throws
+`DbUpdateConcurrencyException` instead of silently overwriting or deleting stale data (`ConcurrencyTokenTests`, #1219).
 

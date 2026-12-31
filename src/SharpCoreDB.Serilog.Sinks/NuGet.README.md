@@ -22,6 +22,7 @@ Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnl
 
 - **Batch Logging**: Write-optimized for high-throughput logging
 - **Encryption**: AES-256-GCM transparent encryption
+- **Database ownership**: the path-based overload owns its database and flushes/disposes it on `Log.CloseAndFlush()`, so the log file reopens cleanly (#1189)
 - **AppendOnly**: Maximum write performance
 - **Async Support**: Full async/await support
 - **Structured Logging**: Rich context preservation

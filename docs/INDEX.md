@@ -61,7 +61,7 @@ and password change, single-file parity, the dependency policy and the projectio
   `[2.3.1]` (the transaction/ALTER patch), `[2.3.0]` (schema discovery, issue #546), `[2.2.1]`, `[2.2.0]`, and
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
-  standing limits)
+  per-database `SingleWriter`/`MultiWriter` transaction modes)
 - `../ROADMAP.md` — **what shipped** (v1.x → 2.3.22) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
@@ -240,7 +240,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `manual/upgrade-and-downgrade.md` — compatibility matrix & downgrade policy
 - `benchmarks/default-config-pk.md` — default-config fair-PK benchmark + NoEncryptMode root cause
 - `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + current v2.3.22 provisional results (§7.1/§7.14)
-- `performance/DOCUMENTATION_AUDIT_2026-12-30.md` — documentation freshness audit: current performance status, updated labels/guides, and deliberately historical snapshots
+- `performance/DOCUMENTATION_AUDIT_2026-12-30.md` — documentation freshness audits: current performance status, updated labels/guides, deliberately historical snapshots, and the 2026-12-31 resolved-issue sweep addendum
 - `benchmarks/ARM64_X2_ELITE_2026-12-30.md` — ARM64 baseline and final §9 addendum (T025 regression fixed; final fair-PK status)
 - `performance/SPEC019_T025_RECORD_READ_CACHE.md` — T025 range invalidation/LRU + §5 follow-up fixing the per-record invalidation regression
 - `performance/SPEC019_T021_UPDATE_DELETE_VERDICT.md` — dated T021 fair-PK verdict (see §7.14 for final status)

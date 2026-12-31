@@ -406,9 +406,10 @@ OpenTelemetry instruments.
 
 `AggregateRoot.PublishPendingEventsToOutboxAsync` converts pending `EventAppendEntry` items into outbox
 messages through an `IOutboxEventPublisher` (`OutboxEventPublisher` by default). The message id is
-`{aggregateId}-{eventType}-{timestampTicks}` so duplicate publishes are rejected by the outbox store; the
-aggregate's pending list is cleared after the call. The helper does **not** append the events or open a
-transaction — do both explicitly:
+`{aggregateId}-{eventType}-{timestampTicks}-{sha256(payload) hex}` (issue #1200), so distinct events raised in
+the same clock tick do not collide while a duplicate publish of the same message content is still rejected by
+the outbox store; the aggregate's pending list is cleared after the call. The helper does **not** append the
+events or open a transaction — do both explicitly:
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;

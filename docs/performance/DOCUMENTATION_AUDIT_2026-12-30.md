@@ -72,3 +72,28 @@ has a top banner or explicit historical heading pointing to the current status:
 - older design/plan documents (`docs/performance/V2_PERFORMANCE_PLAN.md`,
   `docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md`, `docs/net11/UNION_TYPES_DESIGN.md`,
   `docs/performance/research/`) — retained as design history; current status is §7.1/§7.14 and `WORKLOG.md`
+
+## Addendum — 2026-12-31: documentation audit after the resolved-issue sweeps
+
+**Scope:** active documentation under `docs/`, `src/**/README.md`, `Examples/**/README.md`, root
+`README.md`, `CONFORMANCE.md` and `ROADMAP.md` was checked against the closed issues (#1168–#1180 and
+#1181–#1222, PRs #1217 and #1225) so that fixed behaviour is no longer described as a current shortcoming or
+known issue. Append-only history (`CHANGELOG.md`, `performance/WORKLOG.md`) and dated design/benchmark
+snapshots remain untouched as records; any active-behaviour statement in them is superseded by this audit.
+
+| Area | Files updated | Change |
+|---|---|---|
+| Known-issues report | `docs/sharpcoredb-known-issues.md` | Retitled as historical issue report; every item carries a verified `✅` status note; item 6 is marked intentional default with the `UseSqliteIntegerAffinity` opt-in; "Still open" renamed to resolved design notes. User-store section now describes single-writer rejection (`DatabaseInUseException`) and `MultiWriter` coherence instead of claiming two coherent write handles (#1168, #1201) |
+| File layout and single-writer | `docs/DATABASE_FILES.md`, `docs/manual/database.md`, `docs/scdb/PRODUCTION_GUIDE.md` | One writer per database documented for both layouts: second read-write handle rejected (`DatabaseInUseException`, except `ConcurrencyMode.MultiWriter` on directories); read-only handles coexist; truncated `.scdb` reports `ScdbCorruptionException` on open (#1198, #1201); single-file user store documented as supported instead of `NotSupportedException` |
+| Backup and restore | `docs/manual/database.md`, `docs/FEATURE_MATRIX.md`, `src/SharpCoreDB.Client/NuGet.README.md` | Snapshot backups re-key to the requested target password and report table/row counts; logical copies/snapshots build under a temporary sibling and move into place only when complete (#1187, #1188); client `VerifyBackupAsync` integrity semantics and `BackupKindNames.Parse` unknown-kind handling documented (#1212, #1213) |
+| Transactions and server concurrency | `docs/manual/server.md`, `docs/SCDMS.md`, `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`, `docs/server/GRPC_CAPABILITY_MATRIX.md`, `docs/server/REST_API.md`, `docs/FEATURE_MATRIX.md`, `ROADMAP.md`, `docs/INDEX.md`, `docs/PROJECT_STATUS.md`, `CONFORMANCE.md` | Removed old "one storage transaction per database / #564 standing limit" framing: `SingleWriter` uses the logical-begin gate model (10 s wait → `TransactionBusy`/`55P03`), `MultiWriter` (directory) gives each session an independent MVCC transaction with per-row first-committer-wins conflicts (`40001`/gRPC `Aborted`; #917); #563/#564/#613 closed; remaining conformance gap is the `CREATE/DROP INDEX/VIEW` in transaction row and old issue references marked closed |
+| EF Core | `docs/efcore-provider/Guid-Navigation-Support.md`, `src/SharpCoreDB.EntityFrameworkCore/README.md`, `Examples/SharpCoreDB.EFCoreCrudDemo/README.md`, `docs/manual/providers.md` | Guid FK `Include`/filtered navigation/`AsSplitQuery()` marked resolved and working; workaround/diagnostic section replaced by native support; concurrency tokens included in `UPDATE`/`DELETE` predicates with zero-row `DbUpdateConcurrencyException` (#1219) |
+| Providers, sync and extensions | `docs/manual/providers.md`, `src/SharpCoreDB.Data.Provider/REGISTRATION.md`, `src/SharpCoreDB.Data.Provider/README.md`, `docs/sync/README.md`, `Examples/README.md`, `Examples/FluentMigrator/SharpCoreDB.FluentMigratorDemo/README.md` + `Program.cs`, `src/SharpCoreDB.Serilog.Sinks/README.md` + `NuGet.README.md`, `docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md` | ADO.NET factory auto-registration via module initializer documented (#1218); FluentMigrator `AddSharpCoreDBFluentMigrator()` auto-registers the SQLite generator/processor and the demo no longer calls `AddSQLite()` (#1221); Sync quick starts use `SyncProviderOptions`/`SyncOptions`, crash recovery (#1169/#1215) and SQL→CLR/`DbType`/PK completion (#1206/#1207) documented; Serilog sink ownership documented (#1189); outbox `MessageId` payload-hash formula documented (#1200) |
+| Vectors, GraphRAG, server tooling | `docs/Vectors/README.md`, `docs/server/ADMIN_TOOLING_GUIDE.md`, `docs/server/ODBC_JDBC_STRATEGY.md` | Delivered M3/M4 vector features (lexical leg, HNSW/DiskANN sealed component, incremental DiskANN, compaction) moved out of "still open"; `LISTEN/NOTIFY` moved from limitations/not-planned to implemented (#915); remaining rows are genuine backlog or unrelated current limits |
+
+**Deliberately historical records (not rewritten):** `docs/CHANGELOG.md`, `docs/performance/WORKLOG.md`,
+dated benchmark/spec reports, the original observation bodies in `docs/sharpcoredb-known-issues.md`
+(each prefixed with a resolution note), and historical design documents such as
+`docs/server/PER_SESSION_TRANSACTION_ISOLATION.md` (retitled with a resolved status pointing to the
+current behaviour). These preserve what was observed at the time; the active guides above are the reference
+for current behaviour.

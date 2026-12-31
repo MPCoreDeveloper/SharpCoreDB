@@ -24,7 +24,7 @@ feature "remote" or "local only" honestly (SCDMS ADR-0004, the capability contra
 | `PrepareStatement` | ⛔ `UNIMPLEMENTED` | parameterised `ExecuteQuery`/`ExecuteNonQuery` (the engine prepares internally) |
 | `ExecutePrepared` | ⛔ `UNIMPLEMENTED` | re-issue the parameterised statement |
 | `ClosePrepared` | ⛔ `UNIMPLEMENTED` | nothing to close |
-| `BeginTransaction` / `CommitTransaction` / `RollbackTransaction` | ✅ implemented | one storage transaction at a time per database (#560, #563) |
+| `BeginTransaction` / `CommitTransaction` / `RollbackTransaction` | ✅ implemented | `SingleWriter`: logical begin with one storage transaction at a time (gate wait 10 s → `TransactionBusy`/`55P03`; #560, #563, #564); `MultiWriter` (directory layout): per-session MVCC transactions with row conflicts (`40001`; #917) |
 | `VectorSearch` | ✅ implemented | — |
 | `VectorSearchBatch` | ⛔ `UNIMPLEMENTED` | one `VectorSearch` per query |
 | `GetSchema` | ✅ implemented | tables, columns, constraints (with foreign-key detail) and indexes; opt-in round-trip script (#574) |
@@ -89,7 +89,7 @@ a reader scoped to one database):
 | Studio need | SharpCoreDB surface | State |
 |---|---|---|
 | Query, parameters, browse, edit | REST `/query`, `/execute`, `/batch`; gRPC `ExecuteQuery` (+`parameters`), `ExecuteNonQuery` | available |
-| Transactions, safe mode | gRPC `Begin/Commit/RollbackTransaction`; REST per-request session | available (one storage transaction at a time, #560) |
+| Transactions, safe mode | gRPC `Begin/Commit/RollbackTransaction`; REST per-request session | available: `SingleWriter` serializes writes through the database gate (#560, #564); `MultiWriter` gives each session an independent MVCC transaction (#917) |
 | Schema, ER, typed designer | REST `/schema?includeScripts=true`, gRPC `GetSchema` | available, **including foreign keys and checks**: `constraints=[PRIMARY KEY, NOT NULL, CHECK, FOREIGN KEY]` and the round-trip script contains `FOREIGN KEY` and `CHECK` |
 | DDL execution | `ExecuteNonQuery` with the DDL (`CreateTable`/`AlterTable`/… are `UNIMPLEMENTED`) | available via SQL |
 | Analytics (group-by, windows) | SQL aggregates/window functions through `ExecuteQuery` | available via SQL; `ExecuteAnalytics` is `UNIMPLEMENTED` |
@@ -99,7 +99,7 @@ a reader scoped to one database):
 | Query plan | gRPC `Explain` (versioned JSON, v1) and `QueryOptions.include_execution_plan`; SQL `EXPLAIN` | available |
 | Health, latency, storage | REST `/health`, `/health/detailed`, `/metrics`; gRPC `HealthCheck`, `GetServerInfo`, `GetMetrics` | available |
 | Active queries, blocked sessions | REST `/management/activity`, gRPC `GetActivity` (admin) | available (#573); verified `403` for a non-admin |
-| Lock waits | the engine has one storage transaction per database (#560), so the honest report is a transaction conflict, not a lock wait | available **as such**, by design |
+| Lock waits | in `SingleWriter` mode one storage transaction per database (#560) means a writer that waits on the gate and times out is reported as a transaction conflict; in `MultiWriter` mode a same-row conflict is an immediate `40001`/`Aborted` | available **as such**, by design |
 | Audit | REST `/tenant-access/audit`, `/tenant-security/audit`; gRPC `GetSecurityAudit` (admin) | available (#576) |
 | Backup / restore | REST `backup/start|list|restore|verify` (kind=full|incremental|differential, `baseId` for the deltas; `verify` = checksum + test-restore), gRPC `StartBackup`/`ListBackups`/`RestoreBackup`/`VerifyBackup` | available (#572, #612, audit #10) |
 | Vacuum, flush | SQL `VACUUM` through `ExecuteQuery`/`ExecuteNonQuery` | available via SQL (verified 2026-12-09) |

@@ -15,8 +15,10 @@ It enables bidirectional synchronization between SharpCoreDB and Dotmim.Sync-sup
 ## Status
 
 - Phase 4 (Testing & Integration): ✅ Complete
-- Sync provider test suite: ✅ 84/84 passing
+- Sync provider test suite: ✅ 142/142 passing
 - Target: `.NET 11`, `C# 15`
+- Crash recovery: a killed sync worker leaves the SharpCoreDB file reopenable with the `Items` schema and committed
+  seed rows intact (engine crash-safety fix #1169 plus `SyncCrashIssue1215Tests`)
 
 ## Features
 
@@ -71,6 +73,8 @@ Includes full CRUD command generation for both tables plus `SYNC_TIMESTAMP()` su
 - `DbType -> CLR Type`
 - `DataType -> CLR Type`
 - `DataType -> SQL type string`
+- SQL type name to CLR type name and `DbType` for schema-reader columns (#1207)
+- Primary-key completion from schema metadata when a `SyncTable` has no keys (#1206)
 - Sync capability validation (`DataType.Vector` intentionally unsupported)
 
 ### Dependency Injection
@@ -111,11 +115,11 @@ using SharpCoreDB.Provider.Sync;
 
 var local = new SharpCoreDBSyncProvider(
     "Path=C:\\data\\local.scdb;Password=secret",
-    new SyncProviderOptions());
+    new SyncProviderOptions { AutoProvisionScopeTables = true, EnableAutoTracking = true });
 
 var remote = new SqlSyncProvider("Server=sql;Database=app;Trusted_Connection=True;");
 
-var agent = new SyncAgent(local, remote);
+var agent = new SyncAgent(local, remote, new SyncOptions());
 var result = await agent.SynchronizeAsync(["Users", "Orders", "Products"]);
 
 Console.WriteLine($"Uploaded: {result.TotalChangesUploaded}");

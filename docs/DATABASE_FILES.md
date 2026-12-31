@@ -63,10 +63,14 @@ SharpCoreDB gives **one process at a time** exclusive write access to a database
   than inside it, so `Directory.Delete(path, true)` on a database a caller has open still works and a backup that copies
   the directory does not copy the lock.
 - A second process that tries to open it gets `DatabaseInUseException`, which the provider reports as
-  `SharpCoreDBErrorCode.DatabaseInUse`. Inside one process, connections to the same database share one instance, and a
-  second **read-write** connection with a different password is refused: two writers over one file lose data.
+  `SharpCoreDBErrorCode.DatabaseInUse`. Inside one process, a second **read-write** handle for the same database is
+  rejected with `DatabaseInUseException` as well: for a directory database unless `ConcurrencyMode.MultiWriter` is
+  enabled, and always for a single-file database. Connections with the same key share the pooled instance; different
+  passwords or competing handles are refused rather than given a second writer over the same data.
 - Several readers may live beside a writer (see below), and readers are never pooled, so each `Open` shows the data as it
   is at that moment.
+- Opening a truncated `.scdb` whose header regions or registered blocks reach past the end of the file fails with
+  `ScdbCorruptionException` (`CorruptionSeverity.Critical`) instead of reopening as a valid empty schema (issue #1198).
 
 ## Read-only guarantees
 

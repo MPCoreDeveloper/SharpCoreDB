@@ -63,9 +63,9 @@ by `ROLLBACK` and by `ROLLBACK TO SAVEPOINT` past it, and kept by `COMMIT`, the 
 dropped table leaves the catalogue at once and its data file is removed at the commit point). `DEFERRABLE INITIALLY
 DEFERRED` foreign keys are accepted and their checks run at statement time.
 
-Still open in row E (the follow-ups of issue #974 and the open findings of #969/#995/#974): `CREATE INDEX` / `DROP INDEX`
+Remaining gap in row E: `CREATE INDEX` / `DROP INDEX`
 and `CREATE VIEW` / `DROP VIEW` run inside a transaction are not in the DDL transaction log yet — a `ROLLBACK` leaves
 them in place — and the multi-writer MVCC layout's DDL path is not exercised by the DDL-in-transaction tests. The
 reported cases themselves (writes after `CREATE TABLE` in a transaction, `ROLLBACK TO SAVEPOINT` after a read, DDL
-undone by `ROLLBACK`) are fixed on master and pinned by `CreateTableInTransactionTests`, `SavepointFollowupTests` and
-`DdlInTransactionTests`; those three issues stay open until the reporter's confirmation run.
+undone by `ROLLBACK`) are fixed and pinned by `CreateTableInTransactionTests`, `SavepointFollowupTests` and
+`DdlInTransactionTests`; issues #969, #974 and #995 are closed.

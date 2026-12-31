@@ -4,7 +4,7 @@ This is a **runnable console application** that demonstrates a complete end-to-e
 
 - SharpCoreDB.EntityFrameworkCore provider
 - Guid primary keys and foreign keys
-- The **recommended reliable patterns** for reading relationships (instead of relying on `Include` + server-side navigation filters, which have current limitations)
+- Relationship reading with the two-query helper pattern (a clear alternative to native `Include`; native `Include` + filtered navigation queries and `AsSplitQuery()` for Guid keys are also supported by the provider and covered by the EF Core tests)
 
 ## What it does
 
@@ -25,11 +25,8 @@ dotnet run
 
 ## Key Takeaway
 
-This demo shows the **current best practice** for working with Guid-based relationships in SharpCoreDB.EntityFrameworkCore:
+This demo shows two supported ways to read Guid-based relationships in SharpCoreDB.EntityFrameworkCore:
 
-- Use simple queries + manual navigation wiring for reads (see `GetActiveWithVacanciesAsync`)
-- This pattern is stable and recommended until deeper provider improvements (custom `IModificationCommandBatch`) are completed in a future release.
-
-## Roadmap
-
-A more "magical" EF experience (full `Include` + complex navigation queries for Guids on writes) is planned via Option B (custom batch implementation) in a later version.
+- The explicit two-query helper (`GetActiveWithVacanciesAsync`) used by this sample for readable, predictable SQL.
+- Native EF Core `Include` with filtered navigation `Any()` and `AsSplitQuery()`, both supported for Guid keys and
+  covered by `GuidKeys_IdealIncludeAndAnyPattern_NowWorks` / `GuidKeys_IdealIncludeAndAnyPattern_AsSplitQuery_NowWorks`.

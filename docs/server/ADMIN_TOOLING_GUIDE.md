@@ -189,7 +189,6 @@ The built-in Razor Pages web admin (`/admin`, `EnableWebAdmin` / `WebAdminPath`)
 | Limitation | Affected Tools | Mitigation |
 |---|---|---|
 | `pg_dump` generates warnings for unsupported catalog entries | pg_dump, pgAdmin | Use SharpCoreDB's built-in export (Diagnostics → Export Snapshot) for full fidelity backups. |
-| `LISTEN/NOTIFY` not supported | pgAdmin (notifications), Debezium | Use SharpCoreDB Event Sourcing package for change notification. |
 | Large object API (`lo_*` functions) | Tools that use LOBs | Store binary data as `BLOB` columns; use file-system or object store for large files. |
 | Scrollable/updatable cursors | Some BI tools (Tableau live queries) | Use Import mode instead of Live Query in BI tools that require scrollable cursors. |
 | Some `pg_catalog` views return fewer columns | DataGrip, pgAdmin DDL editor | Minor cosmetic warnings; queries execute correctly. Tracked for v1.7.0 catalog expansion. |

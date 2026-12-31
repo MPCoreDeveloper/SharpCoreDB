@@ -90,7 +90,7 @@ while (await reader.ReadAsync())
 ### With DbProviderFactory
 
 ```csharp
-// Get factory
+// The factory is registered automatically under "SharpCoreDB" when the assembly loads (#1218).
 var factory = DbProviderFactories.GetFactory("SharpCoreDB");
 
 // Create connection

@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
 **Version:** 2.3.22 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.22 release on the main branch · ⏳ #970 awaiting released-build rerun · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 29, 2026
+**Status:** ✅ v2.3.22 release on the main branch · ✅ #1168–#1222 issue sweep merged (PR #1225) · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** December 31, 2026
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -13,14 +13,26 @@ sufficient. The rule and the commands that read the gate are in
 
 ## Current Status
 
-**The Sonar gate is green, read on `master` on 2026-12-29 after merging the 2.3.22 preparation.** `status = OK` on every
-condition — `new_reliability_rating = 1`, `new_security_rating = 1`, `new_maintainability_rating = 1`,
-`new_duplicated_lines_density = 0.5`, `new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities**.
+**The Sonar gate is green, read on `master` on 2026-12-31.** `status = OK` on every
+condition, with **0 open vulnerabilities**; the PR #1225 gate was also `OK` with **0 open issues**.
 The 2.3.22 work cleared the two `S6680` findings that had kept the gate red: the HTTP backup `database` name had been
 carried through the registry's dictionary lookup into `instance.Database.Flush()` and the fixed-width loops. The
 registry now resolves exact names from its untainted entries, with the same ordinal comparison and no engine hot-path
 change (`src/SharpCoreDB.Server.Core/DatabaseRegistry.cs`, PR #1111). Earlier, 2.3.12 had cleared four real security
 sinks — see [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) › *State 2026-12-29* and *State 2026-12-12*.
+
+**Unreleased fix sweep (2026-12-31, PR #1225, merged `632d62ce`).** Issues #1181–#1222 are fixed, regression-tested
+and closed: Graph edge-table traversal and GraphRAG validation/idempotent init; FullTextIndex duplicate ids; distributed
+2PC prepare/commit, replica/shard validation; embedded backup snapshot re-keying/counts and atomic temporary-target
+copies; Serilog sink database ownership; Functional SQL `IS SOME`/`IS NONE`/`MATCH` rewrites; Analytics `SUM`/`AVG`
+floating-point and overflow handling; tokenizer scientific/dotted/slash tokens; `Error` equality operators; password
+hasher empty-hash handling; single-file truncation detection on open; outbox payload-hash ids and shared retry-policy
+validation; in-memory event-store validation; projection runtime names; directory single-writer enforcement;
+Provider.Sync metadata type/primary-key mapping and killed-sync recovery; README quick-start corrections; protocol
+deduplication; backup client integrity/kind parsing; `NetworkServer` gRPC-port startup guard; ADO.NET factory
+registration; EF Core concurrency-token predicates and zero-row concurrency exceptions; FluentMigrator SQLite generator
+registration. All 38 issues are closed and CI (Windows/macOS/Ubuntu Build and Test, Coverage, Locale, Server
+Compatibility Smoke, CodeQL, Codecov patch) and SonarCloud are green — see [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
 
 The **current release is `2.3.22` (2026-12-29)** — **PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity**.
 PostgreSQL-wire sessions now require TLS and password authentication (GHSA-7fhm-ff59-2gx2) and support
@@ -218,10 +230,11 @@ and CI found was fixed in the same pass:
   capability contract (`GrpcCapabilityContract`, #575), queryable views (#570), constraint/DDL metadata and
   per-session transactions (#564).
 - **Studio parity.** All **32** gRPC RPCs are implemented (none answers `UNIMPLEMENTED`) and every capability id SCDMS
-  advertises is served. The two standing limits are documented rather than hidden: one storage transaction per
-  database ([#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)) and a stale `AssemblyVersion`
-  (2.2.0.0) that a consumer must work around — the latter fixed in 2.3.9, which puts the assembly identity back on the line
-  (2.3.0.0) and derives `FileVersion` from the package version.
+  advertises is served. At the time of 2.3.7, per-session transactions were still serialized
+  ([#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564), later resolved by the `MultiWriter` MVCC path in
+  2.3.18 and documented in [`cqrs/EXTERNAL_API_TRANSACTIONS.md`](cqrs/EXTERNAL_API_TRANSACTIONS.md) §4.4), and the stale
+  `AssemblyVersion` (2.2.0.0) was fixed in 2.3.9, which puts the assembly identity back on the line (2.3.0.0) and derives
+  `FileVersion` from the package version.
 
 Validated by the core suite **3 353 / 0 failed / 1 skipped**, the server integration suite **408 / 0 / 0**, all **17**
 test projects (**5 609 tests / 0 failed**) and the regression canaries (60 / 0). Notes:
@@ -416,6 +429,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 
 - Embedded mode integration: available
 - gRPC migration mode integration: available
+- `AddSharpCoreDBFluentMigrator()` registers the SQLite generator and SQLite-compatibility processor defaults automatically (#1221)
 
 ## Documentation Governance
 

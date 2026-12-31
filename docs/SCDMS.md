@@ -76,10 +76,14 @@ Every method SCDMS can reach is implemented — `DatabaseService` overrides all 
 
 ### The three things a consumer must know
 
-1. **One storage transaction per database.** Two sessions can `Begin` at the same time (2.3.x), but the engine
-   serializes the second writer behind the first (bounded, 10 s) — a studio with two open transactions on one
-   database sees that wait. Tracked in
-   [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564); SCDMS documents it as an engine design limit.
+1. **Transaction concurrency depends on the database mode.** In the default `SingleWriter` mode, `Begin` is logical
+   (two sessions can begin concurrently), but the first write takes the per-database `DatabaseTransactionGate`; other
+   statements serialize behind it (bounded, 10 s, then `TransactionBusy`/SQLSTATE `55P03`), so a studio with two
+   write transactions on one database sees that wait. Opening a hosted database with
+   `ConcurrencyMode.MultiWriter` (directory layout) puts it on the MVCC store: each session has its own transaction
+   with snapshot reads and per-row first-committer-wins conflicts (`40001`). Issue #564 is closed; the current model is
+   documented in [`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](cqrs/EXTERNAL_API_TRANSACTIONS.md) §4.4 and
+   [`docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`](server/PER_SESSION_TRANSACTION_ISOLATION.md).
 2. **A closed or abandoned session releases its transaction.** `CloseAsync`/`DisposeAsync` send `Disconnect`
    (#566, 2.3.6) and every removal path rolls the storage transaction back, with a 30-minute reaper for a client
    that vanishes (#563, 2.3.5).
