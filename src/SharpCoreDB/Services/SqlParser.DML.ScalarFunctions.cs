@@ -109,39 +109,11 @@ public partial class SqlParser
     private static string StripOuterParentheses(string expression)
     {
         var text = expression.Trim();
-        while (text.Length >= 2 && text[0] == '(' && text[^1] == ')')
+        while (text.Length >= 2
+            && text[0] == '('
+            && text[^1] == ')'
+            && FindClosingParenthesis(text, 0) == text.Length - 1)
         {
-            int depth = 0;
-            int closeOfFirst = -1;
-            for (int i = 0; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (c is '\'' or '"' or '`' or '[')
-                {
-                    i = SkipQuoted(text, i) - 1;
-                    continue;
-                }
-
-                if (c == '(')
-                {
-                    depth++;
-                }
-                else if (c == ')')
-                {
-                    depth--;
-                    if (depth == 0)
-                    {
-                        closeOfFirst = i;
-                        break;
-                    }
-                }
-            }
-
-            if (closeOfFirst != text.Length - 1)
-            {
-                break;
-            }
-
             text = text[1..^1].Trim();
         }
 

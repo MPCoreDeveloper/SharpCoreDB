@@ -700,65 +700,79 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // back and returned "nothing opened" — so the caller opens its database without ever seeing the rejected image.
         // #1168/#1171: refuse a competing read-write handle in this process with a clear lock error before any
         // file is touched; the cross-process lock is shared (reference counted) inside one process.
-        string? writerReservation = null;
-        if (!options.IsReadOnly)
-        {
-            if (!TryReserveInProcessWriter(filePath, out var reservationKey))
-            {
-                throw new DatabaseInUseException(
-                    $"The database '{filePath}' is already open read-write in this process. SharpCoreDB allows one " +
-                    "writer per database at a time; close the existing handle before opening another one.");
-            }
-
-            writerReservation = reservationKey;
-        }
-
+        var writerReservation = ReserveWriterSlot(filePath, options);
+        SingleFileStorageProvider provider;
         try
         {
-            var retryAllowed = true;
-            while (true)
-            {
-                var fileLock = DatabaseFileLock.Acquire(
-                    DatabaseFileLock.ForFile(filePath),
-                    filePath,
-                    mayCreate: !options.IsReadOnly);
-
-                SingleFileStorageProvider? provider;
-                try
-                {
-                    provider = OpenLocked(filePath, options, fileLock);
-                }
-                catch
-                {
-                    // Nothing was opened, so the lock must not be left behind by this attempt.
-                    fileLock.Dispose();
-                    throw;
-                }
-
-                if (provider is not null)
-                {
-                    provider._writerReservationKey = writerReservation;
-                    writerReservation = null;
-                    return provider;
-                }
-
-                // The image was a fragment: the database has been put back in its place, so this open starts over on it.
-                fileLock.Dispose();
-                if (!retryAllowed)
-                {
-                    throw new InvalidOperationException(
-                        $"The database '{filePath}' could not be opened: the transaction image beside it was rejected twice.");
-                }
-
-                retryAllowed = false;
-            }
+            provider = OpenWithFileLockRetry(filePath, options);
         }
-        finally
+        catch
         {
             if (writerReservation is not null)
             {
                 ReleaseInProcessWriter(writerReservation);
             }
+
+            throw;
+        }
+
+        provider._writerReservationKey = writerReservation;
+        return provider;
+    }
+
+    private static string? ReserveWriterSlot(string filePath, DatabaseOptions options)
+    {
+        if (options.IsReadOnly)
+        {
+            return null;
+        }
+
+        if (!TryReserveInProcessWriter(filePath, out var reservationKey))
+        {
+            throw new DatabaseInUseException(
+                $"The database '{filePath}' is already open read-write in this process. SharpCoreDB allows one " +
+                "writer per database at a time; close the existing handle before opening another one.");
+        }
+
+        return reservationKey;
+    }
+
+    private static SingleFileStorageProvider OpenWithFileLockRetry(string filePath, DatabaseOptions options)
+    {
+        var retryAllowed = true;
+        while (true)
+        {
+            var fileLock = DatabaseFileLock.Acquire(
+                DatabaseFileLock.ForFile(filePath),
+                filePath,
+                mayCreate: !options.IsReadOnly);
+
+            SingleFileStorageProvider? provider;
+            try
+            {
+                provider = OpenLocked(filePath, options, fileLock);
+            }
+            catch
+            {
+                // Nothing was opened, so the lock must not be left behind by this attempt.
+                fileLock.Dispose();
+                throw;
+            }
+
+            if (provider is not null)
+            {
+                return provider;
+            }
+
+            // The image was a fragment: the database has been put back in its place, so this open starts over on it.
+            fileLock.Dispose();
+            if (!retryAllowed)
+            {
+                throw new InvalidOperationException(
+                    $"The database '{filePath}' could not be opened: the transaction image beside it was rejected twice.");
+            }
+
+            retryAllowed = false;
         }
     }
 

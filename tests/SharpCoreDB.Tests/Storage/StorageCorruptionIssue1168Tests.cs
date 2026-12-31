@@ -158,7 +158,7 @@ public sealed class StorageCorruptionIssue1168Tests : IDisposable
         Assert.True(
             File.Exists(sentinel),
             $"the probe never reached its write loop (exit {child.ExitCode}). stderr: {child.StandardError.ReadToEnd()}");
-        Thread.Sleep(50);
+        await Task.Delay(50);
 
         await using var reopen = (IDatabase)_factory.Create(path, Password, false, cfg, SecurityConfig.Default);
         var count = Convert.ToInt64(Assert.Single(reopen.ExecuteQuery("SELECT COUNT(*) FROM t")).Values.First());
@@ -193,6 +193,7 @@ public sealed class KilledAutocommitWriterProbe
 
         await using var db = (IDatabase)factory.Create(path, "chaos-master-password-123", false, cfg, SecurityConfig.Default);
         File.WriteAllText(sentinel, "ready");
+        Assert.Equal("ready", File.ReadAllText(sentinel));
 
         // Keep an autocommit INSERT stream running long enough for the write-behind worker to overwrite the
         // table data block in place, then kill this process hard (the reporter's mid-write kill).
