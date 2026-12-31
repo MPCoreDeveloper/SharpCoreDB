@@ -54,7 +54,20 @@ internal static class SqlIdentifierScanner
     /// <param name="keyword">The keyword to match.</param>
     /// <param name="next">The index just past the keyword, or <c>0</c> when it does not match.</param>
     /// <returns><c>true</c> when the keyword was matched.</returns>
-    internal static bool TrySkipKeyword(ReadOnlySpan<char> text, int index, string keyword, out int next)
+    internal static bool TrySkipKeyword(ReadOnlySpan<char> text, int index, string keyword, out int next) =>
+        TrySkipKeyword(text, index, keyword.AsSpan(), out next);
+
+    /// <summary>
+    /// Span overload of <see cref="TrySkipKeyword(ReadOnlySpan{char}, int, string, out int)"/>, used by
+    /// <see cref="StartsWithKeywords(ReadOnlySpan{char}, ReadOnlySpan{char})"/> so keyword sequences can be matched
+    /// without allocating a word array.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="index">The index to start at (whitespace is skipped).</param>
+    /// <param name="keyword">The keyword to match.</param>
+    /// <param name="next">The index just past the keyword, or <c>0</c> when it does not match.</param>
+    /// <returns><c>true</c> when the keyword was matched.</returns>
+    internal static bool TrySkipKeyword(ReadOnlySpan<char> text, int index, ReadOnlySpan<char> keyword, out int next)
     {
         next = 0;
 
@@ -76,6 +89,35 @@ internal static class SqlIdentifierScanner
         }
 
         next = after;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> starts with the space-separated keyword sequence
+    /// <paramref name="keywords"/> (<c>"CREATE TABLE"</c>, <c>"CREATE UNIQUE INDEX"</c>, …). Any run of whitespace
+    /// between keywords and before the first one is equivalent to a single space, so
+    /// <c>CREATE  TABLE</c>, <c>CREATE\nTABLE</c> and <c>CREATE\tTABLE</c> all match; matching is case-insensitive
+    /// and each keyword must end at a word boundary.
+    /// </summary>
+    /// <param name="text">The statement text.</param>
+    /// <param name="keywords">The keywords separated by single spaces.</param>
+    /// <returns><c>true</c> when every keyword matched in order.</returns>
+    internal static bool StartsWithKeywords(ReadOnlySpan<char> text, ReadOnlySpan<char> keywords)
+    {
+        int cursor = 0;
+        var remaining = keywords;
+        while (!remaining.IsEmpty)
+        {
+            int space = remaining.IndexOf(' ');
+            var keyword = space < 0 ? remaining : remaining[..space];
+            if (!TrySkipKeyword(text, cursor, keyword, out cursor))
+            {
+                return false;
+            }
+
+            remaining = space < 0 ? ReadOnlySpan<char>.Empty : remaining[(space + 1)..];
+        }
+
         return true;
     }
 

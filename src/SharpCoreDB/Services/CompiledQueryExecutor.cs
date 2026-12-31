@@ -311,8 +311,8 @@ public class CompiledQueryExecutor
             results = results.Skip(plan.Offset.Value).ToList();
         }
 
-        // Apply LIMIT
-        if (plan.Limit.HasValue && plan.Limit.Value > 0)
+        // Apply LIMIT (0 is a real limit: SQLite's LIMIT 0 returns no rows)
+        if (plan.Limit.HasValue && plan.Limit.Value >= 0)
         {
             results = results.Take(plan.Limit.Value).ToList();
         }

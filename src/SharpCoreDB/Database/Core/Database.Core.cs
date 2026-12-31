@@ -925,9 +925,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     /// <param name="trimmedStart">The statement with its leading whitespace removed.</param>
     /// <returns>True if the statement changes the schema.</returns>
     internal static bool IsSchemaChangingStart(ReadOnlySpan<char> trimmedStart) =>
-        trimmedStart.StartsWith("CREATE ", StringComparison.OrdinalIgnoreCase)
-        || trimmedStart.StartsWith("ALTER ", StringComparison.OrdinalIgnoreCase)
-        || trimmedStart.StartsWith("DROP ", StringComparison.OrdinalIgnoreCase);
+        Services.SqlIdentifierScanner.TrySkipKeyword(trimmedStart, 0, "CREATE", out _)
+        || Services.SqlIdentifierScanner.TrySkipKeyword(trimmedStart, 0, "ALTER", out _)
+        || Services.SqlIdentifierScanner.TrySkipKeyword(trimmedStart, 0, "DROP", out _);
 
     /// <summary>
     /// Resolves the directory content key: the <c>.crypto</c> bootstrap (issue #767) when present (policy-validated,

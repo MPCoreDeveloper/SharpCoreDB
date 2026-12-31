@@ -71,6 +71,32 @@ public sealed class BinaryProtocolCommandTagTests : IAsyncLifetime
         Assert.Equal("UPDATE 2", tag);
     }
 
+    [Fact]
+    public async Task HandleQueryAsync_DdlWithWhitespaceBetweenKeywords_ShouldReportTheDdlTag()
+    {
+        // Issue #1166: the command tag matched only a literal single-space prefix, so whitespace DDL answered "OK".
+        var tags = await ConverseAsync(_fixture, async (stream, cancellationToken) =>
+        {
+            await StartAsync(stream, cancellationToken);
+
+            List<string> seen = [];
+            foreach (var sql in new[]
+            {
+                "CREATE  TABLE tags_ws_double (id INTEGER)",
+                "CREATE\nTABLE tags_ws_newline (id INTEGER)",
+                "CREATE\tTABLE tags_ws_tab (id INTEGER)",
+                "DROP  TABLE tags_ws_tab",
+            })
+            {
+                seen.Add(Tag(await QueryAsync(stream, sql, cancellationToken)));
+            }
+
+            return seen;
+        });
+
+        Assert.Equal(["CREATE TABLE", "CREATE TABLE", "CREATE TABLE", "DROP TABLE"], tags);
+    }
+
     private static string Tag(List<BackendMessage> messages)
         => Encoding.UTF8.GetString(messages.Single(static m => m.Type == (byte)'C').Payload).TrimEnd('\0');
 }

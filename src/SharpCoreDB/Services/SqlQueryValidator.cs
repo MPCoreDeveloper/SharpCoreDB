@@ -222,9 +222,9 @@ public static class SqlQueryValidator
         var trimmed = sql.AsSpan().Trim();
 
         // CREATE TABLE and other DDL statements with literals are typically safe
-        if (trimmed.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("ALTER TABLE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(trimmed, "CREATE TABLE") ||
+            SqlIdentifierScanner.StartsWithKeywords(trimmed, "CREATE INDEX") ||
+            SqlIdentifierScanner.StartsWithKeywords(trimmed, "ALTER TABLE"))
         {
             return true;
         }

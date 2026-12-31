@@ -3392,6 +3392,17 @@ public partial class SqlParser
         // looked the column up by name found nothing. An unaliased COUNT(*) keeps `cnt`, which the EF Core provider
         // and the information_schema views rely on.
         var outputName = ExtractCountAlias(selectClause) ?? "cnt";
+
+        // Issue #1165: LIMIT/OFFSET apply to the one aggregate row too — LIMIT 0 returns no rows and an OFFSET past
+        // that row skips it. This shortcut used to ignore both clauses and always answer one row.
+        var limitIdx = IndexOfKeyword(parts, SqlConstants.LIMIT);
+        if (limitIdx > 0)
+        {
+            var (limit, offset) = ParseLimitClause(parts, limitIdx);
+            if (offset is > 0 || limit is 0)
+                return [];
+        }
+
         return [new Dictionary<string, object> { { outputName, (long)allRows.Count } }];
     }
 

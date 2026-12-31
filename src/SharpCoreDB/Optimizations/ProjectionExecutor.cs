@@ -273,7 +273,7 @@ public static class ProjectionExecutor
         if (offset.HasValue && offset.Value > 0)
             enumerable = enumerable.Skip(offset.Value);
 
-        if (limit.HasValue && limit.Value > 0)
+        if (limit.HasValue && limit.Value >= 0)
             enumerable = enumerable.Take(limit.Value);
 
         return enumerable.ToArray();

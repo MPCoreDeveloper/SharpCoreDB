@@ -1835,13 +1835,15 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // upper-cased copy of the whole statement on every single-file ExecuteSQL (144 B for a no-op).
         ReadOnlySpan<char> sqlSpan = sql.AsSpan().Trim();
 
-        if (sqlSpan.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase))
+        // Every prefix check below matches a keyword sequence, so any run of whitespace between the keywords —
+        // two spaces, a tab, a newline — routes the statement here exactly like a single space (issue #1166).
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE TABLE"))
         {
             ExecuteCreateTableInternal(sql);
             return;
         }
 
-        if (sqlSpan.StartsWith("DROP TABLE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "DROP TABLE"))
         {
             ExecuteDropTableInternal(sql);
             return;
@@ -1851,18 +1853,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // of the prefix (CREATE [UNIQUE] [NON]CLUSTERED INDEX, issue #931): without these, the statement fell through
         // to the DML path, whose parser accepted it and registered the index on a table object this path never
         // persisted — the index was gone after a reopen.
-        if (sqlSpan.StartsWith("CREATE UNIQUE INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE NONCLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE UNIQUE NONCLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE CLUSTERED INDEX", StringComparison.OrdinalIgnoreCase)
-            || sqlSpan.StartsWith("CREATE UNIQUE CLUSTERED INDEX", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE UNIQUE INDEX")
+            || SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE INDEX")
+            || SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE NONCLUSTERED INDEX")
+            || SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE UNIQUE NONCLUSTERED INDEX")
+            || SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE CLUSTERED INDEX")
+            || SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE UNIQUE CLUSTERED INDEX"))
         {
             ExecuteCreateIndexInternal(sql);
             return;
         }
 
-        if (sqlSpan.StartsWith("DROP INDEX", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "DROP INDEX"))
         {
             ExecuteDropIndexInternal(sql);
             return;
@@ -1871,7 +1873,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // Issue #957: CREATE JSON INDEX name ON table(column) FOR ('$.path') — the JSON path index. Single-file storage
         // has no index engine, so the declaration is recorded in the catalog block (as CREATE INDEX is), which is what
         // information_schema.indexes and the reopened handle report; the query scans.
-        if (sqlSpan.StartsWith("CREATE JSON INDEX", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "CREATE JSON INDEX"))
         {
             ExecuteCreateJsonIndexInternal(sql);
             return;
@@ -1885,7 +1887,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             return;
         }
 
-        if (sqlSpan.StartsWith("ALTER TABLE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "ALTER TABLE"))
         {
             ExecuteAlterTableInternal(sql);
             return;
@@ -1893,7 +1895,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // Issue #934: SQL Server's index maintenance statement — REBUILD/REORGANIZE are documented no-ops, DISABLE /
         // REENABLE / SET are refused by name and a missing table or index is refused (IndexMaintenanceSql).
-        if (sqlSpan.StartsWith("ALTER INDEX", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifierScanner.StartsWithKeywords(sqlSpan, "ALTER INDEX"))
         {
             ExecuteAlterIndexInternal(sql);
             return;
@@ -2054,7 +2056,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations"); a quoted name may hold spaces.
         var ifNotExistsRegex = new Regex(
-            @"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + SingleFileQualifiedNamePattern + @")\s*\((.*)\)",
+            @"CREATE\s+TABLE\s+(?<ifNotExists>IF\s+NOT\s+EXISTS\s+)?(?<name>" + SingleFileQualifiedNamePattern + @")\s*\((?<columnDefs>.*)\)",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
         var match = ifNotExistsRegex.Match(sql);
@@ -2063,14 +2065,14 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
         }
 
-        var tableName = UnquoteSingleFileIdentifier(match.Groups[1].Value);
+        var tableName = UnquoteSingleFileIdentifier(match.Groups["name"].Value);
 
         // IF NOT EXISTS: skip when the table already exists; without it a duplicate CREATE TABLE is an error,
         // the way SQLite answers "table t already exists". Replacing the catalog entry silently left the old
         // table's data block in place, so the new column metadata and the stored rows disagreed.
         if (_tables.ContainsKey(tableName))
         {
-            if (sql.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
+            if (match.Groups["ifNotExists"].Success)
             {
                 return;
             }
@@ -2078,7 +2080,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
-        var columnDefs = match.Groups[2].Value.Trim();
+        var columnDefs = match.Groups["columnDefs"].Value.Trim();
 
         var columns = new List<string>();
         var columnTypes = new List<DataType>();
@@ -2810,28 +2812,28 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// <returns><see langword="true"/> when the statement was a catalog statement and has been executed.</returns>
     private bool ExecuteCatalogDdl(ReadOnlySpan<char> trimmedSql, string sql)
     {
-        var isView = trimmedSql.StartsWith("CREATE VIEW", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("CREATE MATERIALIZED", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP VIEW", StringComparison.OrdinalIgnoreCase);
-        var isProcedure = trimmedSql.StartsWith("CREATE PROCEDURE", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP PROCEDURE", StringComparison.OrdinalIgnoreCase);
-        var isTrigger = trimmedSql.StartsWith("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP TRIGGER", StringComparison.OrdinalIgnoreCase);
+        var isView = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE VIEW")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE MATERIALIZED")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP VIEW");
+        var isProcedure = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE PROCEDURE")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP PROCEDURE");
+        var isTrigger = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE TRIGGER")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP TRIGGER");
 
         // A vector index is a catalog object too: the parser registers the definition on the table, and the catalog
         // block is what makes it survive this handle (single-file storage has no table-directory slot for it).
-        var isVectorIndex = trimmedSql.StartsWith("CREATE VECTOR", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP VECTOR", StringComparison.OrdinalIgnoreCase);
+        var isVectorIndex = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE VECTOR")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP VECTOR");
 
         // A sequence is a parser-registry object like a view: persisted to the catalog block straight after the
         // statement, so a reopened handle sees it and its current value.
-        var isSequence = trimmedSql.StartsWith("CREATE SEQUENCE", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP SEQUENCE", StringComparison.OrdinalIgnoreCase);
+        var isSequence = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE SEQUENCE")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP SEQUENCE");
 
         // A schema is the same kind of catalog object: persisted right after the statement so a reopened handle
         // lists it in information_schema.schemata.
-        var isSchema = trimmedSql.StartsWith("CREATE SCHEMA", StringComparison.OrdinalIgnoreCase)
-            || trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase);
+        var isSchema = SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "CREATE SCHEMA")
+            || SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP SCHEMA");
 
         if (!isView && !isProcedure && !isTrigger && !isVectorIndex && !isSequence && !isSchema)
         {
@@ -2843,7 +2845,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // own drop path, or the cascade would try to delete the .scdb file itself.
         // A schema only its tables implied (CREATE TABLE s.x without CREATE SCHEMA s, issue #874) is gone with them:
         // the parser has nothing left to drop and would report it missing.
-        bool droppedImpliedSchema = isSchema && trimmedSql.StartsWith("DROP SCHEMA", StringComparison.OrdinalIgnoreCase)
+        bool droppedImpliedSchema = isSchema && SqlIdentifierScanner.StartsWithKeywords(trimmedSql, "DROP SCHEMA")
             && DropSingleFileSchemaTables(sql);
 
         // Issue #974 follow-up (D1): a view statement inside an open transaction joins it. The parser owns the view
