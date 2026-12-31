@@ -124,6 +124,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     // Issue #675: exclusive, cross-process access to this file, held for as long as the provider is open.
     private readonly DatabaseFileLock _fileLock;
 
+    // #1168/#1171: one read-write provider per file in this process. A second writer would keep its own block
+    // cache, free-space map and registry and overwrite this one's blocks (checksum mismatch) or silently return
+    // stale counts; the cross-process lock is reference counted in-process and did not catch that.
+    private static readonly Lock InProcessWriterGate = new();
+    private static readonly Dictionary<string, int> InProcessWriters = new(StringComparer.Ordinal);
+    private string? _writerReservationKey;
+
     // AES-256-GCM encryption for the whole single-file database at rest. With the v2 key
     // model, a random per-file data-encryption-key (DEK) encrypts block data AND the metadata
     // regions including the block registry, the free space map, and the WAL when full encryption
@@ -691,40 +698,107 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         // Issue #930 follow-up: the second pass is the one after a 2.3.20 whole-file image turned out to be a fragment.
         // The first attempt put the image in place, found it incomplete block by block, rolled the original database
         // back and returned "nothing opened" — so the caller opens its database without ever seeing the rejected image.
-        var retryAllowed = true;
-        while (true)
+        // #1168/#1171: refuse a competing read-write handle in this process with a clear lock error before any
+        // file is touched; the cross-process lock is shared (reference counted) inside one process.
+        string? writerReservation = null;
+        if (!options.IsReadOnly)
         {
-            var fileLock = DatabaseFileLock.Acquire(
-                DatabaseFileLock.ForFile(filePath),
-                filePath,
-                mayCreate: !options.IsReadOnly);
-
-            SingleFileStorageProvider? provider;
-            try
+            if (!TryReserveInProcessWriter(filePath, out var reservationKey))
             {
-                provider = OpenLocked(filePath, options, fileLock);
+                throw new DatabaseInUseException(
+                    $"The database '{filePath}' is already open read-write in this process. SharpCoreDB allows one " +
+                    "writer per database at a time; close the existing handle before opening another one.");
             }
-            catch
+
+            writerReservation = reservationKey;
+        }
+
+        try
+        {
+            var retryAllowed = true;
+            while (true)
             {
-                // Nothing was opened, so the lock must not be left behind by this attempt.
+                var fileLock = DatabaseFileLock.Acquire(
+                    DatabaseFileLock.ForFile(filePath),
+                    filePath,
+                    mayCreate: !options.IsReadOnly);
+
+                SingleFileStorageProvider? provider;
+                try
+                {
+                    provider = OpenLocked(filePath, options, fileLock);
+                }
+                catch
+                {
+                    // Nothing was opened, so the lock must not be left behind by this attempt.
+                    fileLock.Dispose();
+                    throw;
+                }
+
+                if (provider is not null)
+                {
+                    provider._writerReservationKey = writerReservation;
+                    writerReservation = null;
+                    return provider;
+                }
+
+                // The image was a fragment: the database has been put back in its place, so this open starts over on it.
                 fileLock.Dispose();
-                throw;
-            }
+                if (!retryAllowed)
+                {
+                    throw new InvalidOperationException(
+                        $"The database '{filePath}' could not be opened: the transaction image beside it was rejected twice.");
+                }
 
-            if (provider is not null)
+                retryAllowed = false;
+            }
+        }
+        finally
+        {
+            if (writerReservation is not null)
             {
-                return provider;
+                ReleaseInProcessWriter(writerReservation);
             }
+        }
+    }
 
-            // The image was a fragment: the database has been put back in its place, so this open starts over on it.
-            fileLock.Dispose();
-            if (!retryAllowed)
+    /// <summary>The canonical key used for the in-process writer registry (case-insensitive on Windows/macOS).</summary>
+    private static string InProcessWriterKey(string filePath)
+    {
+        var full = Path.GetFullPath(filePath);
+        return OperatingSystem.IsLinux() ? full : full.ToLowerInvariant();
+    }
+
+    /// <summary>Reserves the single read-write slot for <paramref name="filePath"/> in this process.</summary>
+    private static bool TryReserveInProcessWriter(string filePath, out string key)
+    {
+        key = InProcessWriterKey(filePath);
+        lock (InProcessWriterGate)
+        {
+            if (InProcessWriters.ContainsKey(key))
             {
-                throw new InvalidOperationException(
-                    $"The database '{filePath}' could not be opened: the transaction image beside it was rejected twice.");
+                return false;
             }
 
-            retryAllowed = false;
+            InProcessWriters[key] = 1;
+            return true;
+        }
+    }
+
+    private static void ReleaseInProcessWriter(string key)
+    {
+        lock (InProcessWriterGate)
+        {
+            InProcessWriters.Remove(key);
+        }
+    }
+
+    private static bool HasLiveInProcessWriter(string filePath)
+    {
+        var key = InProcessWriterKey(filePath);
+        lock (InProcessWriterGate)
+        {
+            return InProcessWriters.ContainsKey(key);
         }
     }
 
@@ -738,8 +812,12 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     {
         // Issue #928/#930: a transaction that died with its process left its undo log beside the file. Replay it
         // before anything (header, registry, free-space map, table directory) is read, so the uncommitted transaction
-        // is undone as a whole.
-        TransactionUndoLog.Recover(filePath, options.IsReadOnly);
+        // is undone as a whole. A read-only reader opened beside a live in-process writer sees that writer's active
+        // undo log, which is not an unfinished dead transaction and must not be replayed or refused (#1169).
+        if (!(options.IsReadOnly && HasLiveInProcessWriter(filePath)))
+        {
+            TransactionUndoLog.Recover(filePath, options.IsReadOnly);
+        }
 
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
@@ -2394,6 +2472,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         {
             Volatile.Write(ref _hasPendingWrites, 0);
         }
+
+        // #1169: after a complete flush the on-disk data and registry agree, so the implicit undo log that protected
+        // every write since the previous consistent point has nothing left to undo. An explicit transaction keeps
+        // its log until Commit/Rollback. This is the very end of the flush: clearing earlier let a trailing write
+        // re-arm the log and the next open then undid a state that was already consistent.
+        ClearImplicitUndoIfIdle();
     }
 
     /// <summary>Flushes the block registry while it holds dirty entries — bounded passes, because a concurrent writer can add entries while a flush runs (issue #345).</summary>
@@ -2552,16 +2636,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// </summary>
     private void StartTransactionUndoLog()
     {
-        lock (_writeBatchLock)
-        {
-            DrainWriteQueueLocked();
-            _fileStream.Flush();
-        }
-
-        // A registry flush clears its dirty count before writing the snapshot. Wait for any such write and flush
-        // changes committed by the queue drain before recording the transaction's first pre-image. The registry gate
-        // is acquired before the write-batch lock, matching the flush's lock order.
-        _blockRegistry.FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+        // #1169: bring any uncommitted autocommit writes to a durable, self-consistent baseline before the explicit
+        // transaction resets the undo log. This also drains the queue and persists the registry + FSM + header.
+        FlushInternalAsync(CancellationToken.None, flushToDisk: true).GetAwaiter().GetResult();
 
         lock (_writeBatchLock)
         {
@@ -2595,9 +2672,51 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     /// <param name="data">The bytes to write.</param>
     private void WriteRangeLocked(long position, ReadOnlySpan<byte> data)
     {
+        EnsureImplicitUndoCaptureLocked();
         _undoLog?.CaptureRange(_fileStream.SafeFileHandle, _fileStream.Length, position, data);
         _fileStream.Position = position;
         _fileStream.Write(data);
+    }
+
+    /// <summary>
+    /// #1169: keeps an undo log capturing every write between two consistent flush points, so a process killed
+    /// mid-write leaves a log whose pre-images put the database back to the previous consistent state (committed
+    /// seed rows stay readable instead of hitting a checksum mismatch). An explicit transaction starts its own log
+    /// through <see cref="StartTransactionUndoLog"/>.
+    /// </summary>
+    private void EnsureImplicitUndoCaptureLocked()
+    {
+        if (_options.IsReadOnly || _undoLog is { IsCapturing: true })
+        {
+            return;
+        }
+
+        var pageSize = (int)(_header.PageSize > 0 ? _header.PageSize : ScdbFileHeader.DEFAULT_PAGE_SIZE);
+        if (_undoLog is null)
+        {
+            _undoLog = TransactionUndoLog.Open(_filePath, _fileStream.Length, pageSize);
+        }
+        else
+        {
+            _undoLog.Begin(_fileStream.Length, pageSize);
+        }
+    }
+
+    /// <summary>Drops the implicit undo log after a complete flush, unless an explicit transaction owns it.</summary>
+    private void ClearImplicitUndoIfIdle()
+    {
+        if (_isInTransaction)
+        {
+            return;
+        }
+
+        lock (_writeBatchLock)
+        {
+            if (!_isInTransaction)
+            {
+                _undoLog?.Clear();
+            }
+        }
     }
 
     /// <summary>
@@ -2804,7 +2923,13 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 _tableDirectoryManager?.Dispose();
                 // The undo log's handle is released here; an empty log (the last transaction committed or rolled back)
                 // is removed too, so a cleanly closed database leaves no log behind. A log that still holds entries is
-                // kept: an open transaction died with this handle and the next open has to undo it.
+                // kept: an open transaction died with this handle and the next open has to undo it. A clean close has
+                // already flushed the final state, so its implicit undo log has nothing left to undo (#1169).
+                if (!_isInTransaction)
+                {
+                    _undoLog?.Clear();
+                }
+
                 var undoLog = _undoLog;
                 _undoLog = null;
                 if (undoLog is not null)
@@ -2861,6 +2986,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // subsystem Dispose that throws cannot skip it and leave the database locked for the next Open
             // (observed as a DatabaseInUseException on an immediate reopen in a parallel test run, 2026-12-17).
             try { _fileLock?.Dispose(); } catch { /* best effort */ }
+            if (_writerReservationKey is { } reservationKey)
+            {
+                _writerReservationKey = null;
+                ReleaseInProcessWriter(reservationKey);
+            }
             _disposed = true;
         }
 

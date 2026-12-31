@@ -52,6 +52,14 @@ public partial class SqlParser
     /// </summary>
     private object? EvaluateLiteralSelectExpression(string expression)
     {
+        // Redundant nested parentheses around the whole expression do not change its value: SELECT (((((1)))))
+        // is 1, as SQLite answers (#1176).
+        expression = StripOuterParentheses(expression);
+        if (expression.Length == 0)
+        {
+            throw new SqlSyntaxException($"Cannot parse SQL statement: unsupported expression: {expression}", expression);
+        }
+
         // An aggregate here runs over the one row a SELECT without FROM has: a call that is the whole expression is
         // its value, and one inside an expression (count(*) + 1) is replaced by its value written as a literal.
         if (FoldSingleRowAggregates(expression, out var whole) is { } folded)
@@ -90,6 +98,54 @@ public partial class SqlParser
         }
 
         return ParseLiteralScalarValue(expression);
+    }
+
+    /// <summary>
+    /// Removes parentheses that wrap the whole expression, repeatedly: <c>((1))</c> becomes <c>1</c>. A parenthesis
+    /// that closes before the end (as in <c>(1) + (2)</c>) is left in place.
+    /// </summary>
+    /// <param name="expression">The expression text.</param>
+    /// <returns>The expression without redundant outer parentheses.</returns>
+    private static string StripOuterParentheses(string expression)
+    {
+        var text = expression.Trim();
+        while (text.Length >= 2 && text[0] == '(' && text[^1] == ')')
+        {
+            int depth = 0;
+            int closeOfFirst = -1;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c is '\'' or '"' or '`' or '[')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '(')
+                {
+                    depth++;
+                }
+                else if (c == ')')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        closeOfFirst = i;
+                        break;
+                    }
+                }
+            }
+
+            if (closeOfFirst != text.Length - 1)
+            {
+                break;
+            }
+
+            text = text[1..^1].Trim();
+        }
+
+        return text;
     }
 
     /// <summary>

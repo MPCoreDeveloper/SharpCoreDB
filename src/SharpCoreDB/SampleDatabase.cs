@@ -74,7 +74,7 @@ public static class SampleDatabase
     /// <param name="table">The table name.</param>
     /// <returns>The row count.</returns>
     private static long CountRows(IDatabase database, string table) =>
-        Convert.ToInt64(database.ExecuteQuery($"SELECT COUNT(*) FROM {table}")[0]["cnt"], CultureInfo.InvariantCulture);
+        Convert.ToInt64(database.ExecuteQuery($"SELECT COUNT(*) AS cnt FROM {table}")[0]["cnt"], CultureInfo.InvariantCulture);
 
     /// <summary>The objects the sample defines, in the order they are created.</summary>
     private static readonly string[] Objects =

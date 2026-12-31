@@ -91,6 +91,8 @@ public class ConnectionStringBuilder
             {
                 case "data source":
                 case "datasource":
+                case "path":
+                case "filename":
                     this.DataSource = value;
                     break;
                 case "password":

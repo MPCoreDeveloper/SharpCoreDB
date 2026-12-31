@@ -64,8 +64,8 @@ public sealed class SampleDatabaseTests : IDisposable
             var created = SampleDatabase.Seed(db);
 
             Assert.Equal(6, created.Count);
-            Assert.Equal(2L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM authors")[0]["cnt"]));
-            Assert.Equal(3L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM books")[0]["cnt"]));
+            Assert.Equal(2L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM authors")[0]["COUNT(*)"]));
+            Assert.Equal(3L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM books")[0]["COUNT(*)"]));
 
             var leGuin = db.ExecuteQuery("SELECT title FROM books WHERE author_id = 1 ORDER BY title");
             Assert.Equal(["The Dispossessed", "The Left Hand of Darkness"],
@@ -117,8 +117,8 @@ public sealed class SampleDatabaseTests : IDisposable
             SampleDatabase.Seed(db);
             SampleDatabase.Seed(db);
 
-            Assert.Equal(2L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM authors")[0]["cnt"]));
-            Assert.Equal(3L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM books")[0]["cnt"]));
+            Assert.Equal(2L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM authors")[0]["COUNT(*)"]));
+            Assert.Equal(3L, Convert.ToInt64(db.ExecuteQuery("SELECT COUNT(*) FROM books")[0]["COUNT(*)"]));
         }
         finally
         {

@@ -75,6 +75,9 @@ internal sealed class TransactionUndoLog : IDisposable
     /// <summary>True when the file holds nothing: the transaction committed or rolled back and left no undo work.</summary>
     internal bool IsEmpty => _stream.Length == 0;
 
+    /// <summary>True while new writes are being recorded as pre-images.</summary>
+    internal bool IsCapturing => _capturing;
+
     /// <summary>
     /// Opens the undo log for the database and starts the first transaction's log in it (issue #930, follow-up): the
     /// file is opened <b>once</b> per database handle and reused by every transaction, which is truncated to its header

@@ -131,12 +131,12 @@ public sealed class AggregateQueryTests : IDisposable
         {
             var row = Assert.Single(db.ExecuteQuery("SELECT SUM(aid), SUM(aid * 2), AVG(aid), COUNT(*), COUNT(v) AS n, MIN(v) FROM b"));
 
-            Assert.Equal(["sum", "SUM(aid * 2)", "avg", "cnt", "n", "min"], row.Keys);
-            Assert.Equal(10L, Assert.IsType<long>(row["sum"]));
+            Assert.Equal(["SUM(aid)", "SUM(aid * 2)", "AVG(aid)", "COUNT(*)", "n", "MIN(v)"], row.Keys);
+            Assert.Equal(10L, Assert.IsType<long>(row["SUM(aid)"]));
             Assert.Equal(20L, Assert.IsType<long>(row["SUM(aid * 2)"]));
-            Assert.Equal(2.0, Assert.IsType<double>(row["avg"]));
-            Assert.Equal(5L, Assert.IsType<long>(row["cnt"]));
-            Assert.Equal("GROUP BY", row["min"]);
+            Assert.Equal(2.0, Assert.IsType<double>(row["AVG(aid)"]));
+            Assert.Equal(5L, Assert.IsType<long>(row["COUNT(*)"]));
+            Assert.Equal("GROUP BY", row["MIN(v)"]);
         }
         finally
         {

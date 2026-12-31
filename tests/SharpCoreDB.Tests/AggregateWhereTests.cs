@@ -83,11 +83,11 @@ public sealed class AggregateWhereTests : IDisposable
     }
 
     [Theory]
-    [InlineData("SELECT SUM(amount) FROM notes WHERE id > 2", "sum", 70)]
-    [InlineData("SELECT MAX(amount) FROM notes WHERE id < 3", "max", 20)]
-    [InlineData("SELECT MIN(amount) FROM notes WHERE id > 2", "min", 30)]
-    [InlineData("SELECT COUNT(amount) FROM notes WHERE id > 1", "count", 3)]
-    [InlineData("SELECT AVG(amount) FROM notes WHERE id > 2", "avg", 35)]
+    [InlineData("SELECT SUM(amount) FROM notes WHERE id > 2", "SUM(amount)", 70)]
+    [InlineData("SELECT MAX(amount) FROM notes WHERE id < 3", "MAX(amount)", 20)]
+    [InlineData("SELECT MIN(amount) FROM notes WHERE id > 2", "MIN(amount)", 30)]
+    [InlineData("SELECT COUNT(amount) FROM notes WHERE id > 1", "COUNT(amount)", 3)]
+    [InlineData("SELECT AVG(amount) FROM notes WHERE id > 2", "AVG(amount)", 35)]
     public void Aggregate_WithoutGroupBy_UsesOnlyMatchingRows(string sql, string key, decimal expected)
     {
         var db = CreateNotes();
@@ -106,7 +106,7 @@ public sealed class AggregateWhereTests : IDisposable
 
         var row = Assert.Single(db.ExecuteQuery(sql), r => r["body"].ToString() == group);
 
-        Assert.Equal(expected, Convert.ToDecimal(row["sum"]));
+        Assert.Equal(expected, Convert.ToDecimal(row.Values.Skip(1).Single()));
     }
 
     [Fact]

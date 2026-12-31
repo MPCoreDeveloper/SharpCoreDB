@@ -209,7 +209,7 @@ public sealed class InformationSchemaTests : IDisposable
 
         var counted = db.ExecuteQuery("SELECT COUNT(*) FROM information_schema.tables");
         Assert.Single(counted);
-        Assert.Equal((long)expected, counted[0]["cnt"]);
+        Assert.Equal((long)expected, counted[0]["COUNT(*)"]);
 
         var aliased = db.ExecuteQuery("SELECT COUNT(*) AS table_count FROM information_schema.tables");
         Assert.Equal((long)expected, aliased[0]["table_count"]);

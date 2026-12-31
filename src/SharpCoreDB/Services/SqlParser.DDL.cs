@@ -74,9 +74,16 @@ public partial class SqlParser
         // token. The whitespace-split token cut a quoted name at its first space and registered the fragment as the
         // table name (or failed validation), so CREATE TABLE and every later statement disagreed about the name
         // (issue #778). IF NOT EXISTS is read by the same scan.
-        if (!TryReadDdlObjectName(sql, [SqlConstants.CREATE, SqlConstants.TABLE], ["IF", "NOT", ExistsKeyword], out var tableName, out bool ifNotExists))
+        if (!TryReadDdlObjectName(sql, [SqlConstants.CREATE, SqlConstants.TABLE], ["IF", "NOT", ExistsKeyword], out var tableName, out bool ifNotExists, out bool nameWasQuoted))
         {
             throw new InvalidOperationException($"Invalid CREATE TABLE syntax: {sql}");
+        }
+
+        // An unquoted reserved keyword is not an identifier: SQLite rejects CREATE TABLE order (x INT) with a
+        // syntax error and accepts the quoted form ("order"). (#1175)
+        if (!nameWasQuoted && SqlReservedKeywords.IsReserved(tableName))
+        {
+            throw new InvalidOperationException($"near \"{tableName}\": syntax error");
         }
 
         tableName = TableNameRules.Validate(tableName);
@@ -198,6 +205,7 @@ public partial class SqlParser
             }
         }
 
+        var seenColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < colDefs.Count; i++)
         {
             // A table constraint may carry a name (`CONSTRAINT pk_t PRIMARY KEY (a, b)`, as EF Core migrations write
@@ -248,6 +256,12 @@ public partial class SqlParser
             }
 
             var colName = ReadColumnName(def);
+
+            // SQLite rejects a duplicate column name in CREATE TABLE (#1173).
+            if (!seenColumns.Add(colName))
+            {
+                throw new InvalidOperationException($"duplicate column name: {colName}");
+            }
 
             // ✅ SQLite affinity: the whole declared type decides the column type, so a size argument
             // is stripped (VARCHAR(255) → VARCHAR) and multi-word types (DOUBLE PRECISION,
@@ -1015,8 +1029,12 @@ public partial class SqlParser
     /// <param name="end">The index just past the identifier token.</param>
     /// <returns><see langword="true"/> when a non-empty identifier was read.</returns>
     private static bool TryReadDdlIdentifier(ReadOnlySpan<char> text, int index, out string name, out int end)
+        => TryReadDdlIdentifier(text, index, out name, out end, out _);
+
+    private static bool TryReadDdlIdentifier(ReadOnlySpan<char> text, int index, out string name, out int end, out bool wasQuoted)
     {
         name = string.Empty;
+        wasQuoted = false;
         if (!SqlIdentifierScanner.TryReadIdentifier(text, index, out int start, out int tokenEnd))
         {
             end = 0;
@@ -1024,6 +1042,7 @@ public partial class SqlParser
         }
 
         end = tokenEnd;
+        wasQuoted = tokenEnd > start && text[start] is '"' or '[' or '`';
         name = SqlIdentifierScanner.IdentifierText(text[start..end]);
         return name.Length > 0;
     }
@@ -1042,9 +1061,14 @@ public partial class SqlParser
     /// <returns><see langword="true"/> when the keywords and a non-empty name were read.</returns>
     private static bool TryReadDdlObjectName(
         string sql, string[] leadingKeywords, string[]? optionalClause, out string name, out bool optionalClauseMatched)
+        => TryReadDdlObjectName(sql, leadingKeywords, optionalClause, out name, out optionalClauseMatched, out _);
+
+    private static bool TryReadDdlObjectName(
+        string sql, string[] leadingKeywords, string[]? optionalClause, out string name, out bool optionalClauseMatched, out bool wasQuoted)
     {
         name = string.Empty;
         optionalClauseMatched = false;
+        wasQuoted = false;
         var text = sql.AsSpan();
         int cursor = 0;
         foreach (var keyword in leadingKeywords)
@@ -1061,7 +1085,7 @@ public partial class SqlParser
             cursor = afterClause;
         }
 
-        return TryReadDdlIdentifier(text, cursor, out name, out _);
+        return TryReadDdlIdentifier(text, cursor, out name, out _, out wasQuoted);
     }
 
     /// <summary>Skips a sequence of keywords when all of them are present in turn; reports the index past the last.</summary>
