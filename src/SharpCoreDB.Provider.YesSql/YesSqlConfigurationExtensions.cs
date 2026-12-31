@@ -116,6 +116,10 @@ public static class SharpCoreDbConfigurationExtensions
             // last_insert_rowid(), double-quote identifiers
             config.SqlDialect = new SqliteDialect();
 
+            // SchemaBuilder delegates DDL generation to the command interpreter; without it
+            // InitializeAsync silently skips document table creation (issue #1220).
+            config.CommandInterpreter = new SqliteCommandInterpreter(config);
+
             config.TablePrefix = tablePrefix;
             config.IsolationLevel = isolationLevel;
         }

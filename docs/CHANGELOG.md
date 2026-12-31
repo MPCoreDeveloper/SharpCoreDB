@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **YesSql document table initialization (issue #1220):** `UseSharpCoreDB` now configures
+  `Configuration.CommandInterpreter = new SqliteCommandInterpreter(configuration)` alongside the SQLite dialect and
+  connection factory, so `store.InitializeAsync()` executes YesSql's DDL instead of silently skipping document table
+  creation and failing later with `no such table: orc_Document`. Pinned by `YesSqlProviderTests` covering document
+  save/query, map-index round-trip, reopen persistence, concurrent sessions and a manually assigned `SqliteDialect`.
 - **Functional SQL `UNWRAP ... AS alias DEFAULT` lost its default:** the row carried the alias column while
   defaults were written back to the source-column key, leaving `SafeEmail` empty when `Email` was null. The
   default now updates the alias key (keeping its casing) or falls back to the source column when the result has
