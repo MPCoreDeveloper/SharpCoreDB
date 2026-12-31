@@ -3118,57 +3118,62 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         // and catalog record stay until COMMIT: a ROLLBACK puts the table back, a COMMIT removes them.
         if (_isBatchUpdateActive)
         {
-            _tables.Remove(tableName);
-
-            // Issue #1097: remember the dropped table's directory and catalog entries: a CREATE of the same
-            // name in this transaction replaces them, and ROLLBACK has to put them back.
-            var droppedState = new DroppedSingleFileTable
-            {
-                Table = table,
-                DirectoryEntry = _tableDirectoryManager.GetTableMetadata(tableName),
-                CatalogEntry = _catalog.CaptureTableEntry(tableName),
-            };
-            _transactionDroppedTables[tableName] = droppedState;
-
-            Services.DdlTransactionLog.For(this).Record(
-                undo: () =>
-                {
-                    _tables[tableName] = table;
-                    if (droppedState.Recreated)
-                    {
-                        if (droppedState.DirectoryEntry is { } directoryEntry)
-                        {
-                            _tableDirectoryManager.RestoreTableMetadata(tableName, directoryEntry);
-                        }
-
-                        if (droppedState.CatalogEntry is { } catalogEntry)
-                        {
-                            _catalog.RestoreTableEntry(tableName, catalogEntry);
-                        }
-
-                        // In-process rollback restores what the undo actions write — persist the restored entries.
-                        _tableDirectoryManager.Flush();
-                        _catalog.Save();
-                    }
-                },
-                commit: () =>
-                {
-                    // Issue #1097: when the transaction re-created a table under the same name, the artifacts
-                    // belong to the new table now — deleting them here deleted the re-created table.
-                    if (droppedState.Recreated)
-                    {
-                        return;
-                    }
-
-                    this.DeleteSingleFileTableArtifacts(tableName);
-                });
+            DropTableInSingleFileTransaction(tableName, table);
             return;
         }
 
         table.FlushCache(); // Ensure pending data is flushed before removal
         _tables.Remove(tableName);
         this.DeleteSingleFileTableArtifacts(tableName);
-}
+    }
+
+    private void DropTableInSingleFileTransaction(string tableName, ITable table)
+    {
+        _tables.Remove(tableName);
+
+        // Issue #1097: remember the dropped table's directory and catalog entries: a CREATE of the same
+        // name in this transaction replaces them, and ROLLBACK has to put them back.
+        var droppedState = new DroppedSingleFileTable
+        {
+            Table = table,
+            DirectoryEntry = _tableDirectoryManager.GetTableMetadata(tableName),
+            CatalogEntry = _catalog.CaptureTableEntry(tableName),
+        };
+        _transactionDroppedTables[tableName] = droppedState;
+
+        Services.DdlTransactionLog.For(this).Record(
+            undo: () =>
+            {
+                _tables[tableName] = table;
+                if (droppedState.Recreated)
+                {
+                    if (droppedState.DirectoryEntry is { } directoryEntry)
+                    {
+                        _tableDirectoryManager.RestoreTableMetadata(tableName, directoryEntry);
+                    }
+
+                    if (droppedState.CatalogEntry is { } catalogEntry)
+                    {
+                        _catalog.RestoreTableEntry(tableName, catalogEntry);
+                    }
+
+                    // In-process rollback restores what the undo actions write — persist the restored entries.
+                    _tableDirectoryManager.Flush();
+                    _catalog.Save();
+                }
+            },
+            commit: () =>
+            {
+                // Issue #1097: when the transaction re-created a table under the same name, the artifacts
+                // belong to the new table now — deleting them here deleted the re-created table.
+                if (droppedState.Recreated)
+                {
+                    return;
+                }
+
+                this.DeleteSingleFileTableArtifacts(tableName);
+            });
+    }
 
     /// <summary>
     /// Executes <c>CREATE JSON INDEX [IF NOT EXISTS] name ON table(column) FOR ('$.path')</c> on single-file storage

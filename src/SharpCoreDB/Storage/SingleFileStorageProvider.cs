@@ -817,6 +817,18 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     }
 
     /// <summary>
+    /// #1169: replays an unfinished transaction's undo log before the file is read, except for a read-only reader
+    /// opened beside a live in-process writer (that log belongs to the live writer, not to a dead process).
+    /// </summary>
+    private static void RecoverUndoLogBeforeOpen(string filePath, DatabaseOptions options)
+    {
+        if (!options.IsReadOnly || !HasLiveInProcessWriter(filePath))
+        {
+            TransactionUndoLog.Recover(filePath, options.IsReadOnly);
+        }
+    }
+
+    /// <summary>
     /// Opens the provider for a caller that already holds the database lock; the returned provider owns it. Returns
     /// <see langword="null"/> when a 2.3.20 image beside the database turned out to be a fragment and was rolled back
     /// (issue #930 follow-up): the caller then retries on the database that is back in place.
@@ -824,14 +836,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private static SingleFileStorageProvider? OpenLocked(
         string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
     {
-        // Issue #928/#930: a transaction that died with its process left its undo log beside the file. Replay it
-        // before anything (header, registry, free-space map, table directory) is read, so the uncommitted transaction
-        // is undone as a whole. A read-only reader opened beside a live in-process writer sees that writer's active
-        // undo log, which is not an unfinished dead transaction and must not be replayed or refused (#1169).
-        if (!(options.IsReadOnly && HasLiveInProcessWriter(filePath)))
-        {
-            TransactionUndoLog.Recover(filePath, options.IsReadOnly);
-        }
+        RecoverUndoLogBeforeOpen(filePath, options);
 
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
         // by asking File.Exists first: that both races another process (the file can appear between the check and the
