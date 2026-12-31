@@ -2056,7 +2056,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
         // ✅ Support IF NOT EXISTS and quoted table names (e.g. "__SharpMigrations"); a quoted name may hold spaces.
         var ifNotExistsRegex = new Regex(
-            @"CREATE\s+TABLE\s+(?<ifNotExists>IF\s+NOT\s+EXISTS\s+)?(?<name>" + SingleFileQualifiedNamePattern + @")\s*\((?<columns>.*)\)",
+            @"CREATE\s+TABLE\s+(?<ifNotExists>IF\s+NOT\s+EXISTS\s+)?(?<name>" + SingleFileQualifiedNamePattern + @")\s*\((?<columnDefs>.*)\)",
             RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
 
         var match = ifNotExistsRegex.Match(sql);
@@ -2080,7 +2080,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             throw new InvalidOperationException($"Table '{tableName}' already exists.");
         }
 
-        var columnDefs = match.Groups["columns"].Value.Trim();
+        var columnDefs = match.Groups["columnDefs"].Value.Trim();
 
         var columns = new List<string>();
         var columnTypes = new List<DataType>();
