@@ -65,6 +65,13 @@ public sealed class Error : IEquatable<Error>
             ? $"{Message} ({Exception.GetType().Name})"
             : Message;
 
+    /// <summary>Returns true when both errors carry the same message.</summary>
+    public static bool operator ==(Error? left, Error? right) =>
+        ReferenceEquals(left, right) || (left is not null && left.Equals(right));
+
+    /// <summary>Returns true when the errors differ.</summary>
+    public static bool operator !=(Error? left, Error? right) => !(left == right);
+
     /// <summary>
     /// Implicit conversion from <see cref="string"/> to <see cref="Error"/>.
     /// </summary>

@@ -172,6 +172,21 @@ public sealed class DistributedShardOperationsTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task CreateShardAsync_WithInvalidConnectionString_ThrowsBeforeCreatingArtifacts()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var shardManager = new ShardManager();
+        var shardOperations = CreateShardOperations(shardManager);
+        var bogusPath = Path.Combine(_testRoot, "not a connection string");
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => shardOperations.CreateShardAsync("bad", bogusPath, isMaster: false, cancellationToken));
+
+        Assert.Null(shardManager.GetShard("bad"));
+        Assert.False(Directory.Exists(bogusPath));
+    }
+
     private static ShardOperations CreateShardOperations(ShardManager shardManager)
     {
         return new ShardOperations(shardManager, new ShardRouter(shardManager, new HashShardKey("TenantId")));

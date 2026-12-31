@@ -105,13 +105,21 @@ public class SharpCoreDbEventStoreTests
         Assert.Equal(7, snapshot.Value.Version);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SharpCoreDB.Interfaces.IDatabase> OpenDatabases = new();
+
     private static SharpCoreDbEventStore CreateStore(string databasePath)
     {
+        if (OpenDatabases.TryRemove(databasePath, out var previous))
+        {
+            (previous as IDisposable)?.Dispose();
+        }
+
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var serviceProvider = services.BuildServiceProvider();
         var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
         var database = factory.Create(databasePath, "event-store-test-password");
+        OpenDatabases[databasePath] = database;
 
         return new SharpCoreDbEventStore(database);
     }

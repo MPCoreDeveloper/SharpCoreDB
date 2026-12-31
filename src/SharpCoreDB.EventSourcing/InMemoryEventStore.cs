@@ -62,6 +62,8 @@ public sealed class InMemoryEventStore : IEventStore
         IEnumerable<EventAppendEntry> entries,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(entries);
+
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<IReadOnlyList<AppendResult>>(cancellationToken);
@@ -196,6 +198,16 @@ public sealed class InMemoryEventStore : IEventStore
         int limit = 1000,
         CancellationToken cancellationToken = default)
     {
+        if (fromGlobalSequence < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(fromGlobalSequence), "Global sequence numbers are 1-based.");
+        }
+
+        if (limit <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "Limit must be greater than zero.");
+        }
+
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<ReadResult>(cancellationToken);

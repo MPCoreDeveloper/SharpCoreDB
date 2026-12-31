@@ -7,6 +7,7 @@ namespace SharpCoreDB.CQRS;
 
 using Microsoft.Extensions.Logging;
 using SharpCoreDB.EventSourcing;
+using System.Security.Cryptography;
 
 /// <summary>
 /// Default <see cref="IOutboxEventPublisher"/> that converts <see cref="EventAppendEntry"/>
@@ -29,8 +30,9 @@ public sealed class OutboxEventPublisher(
         ArgumentException.ThrowIfNullOrWhiteSpace(aggregateId);
         ArgumentException.ThrowIfNullOrWhiteSpace(entry.EventType);
 
+        var payloadHash = Convert.ToHexString(SHA256.HashData(entry.Payload.Span));
         var message = new OutboxMessage(
-            MessageId: $"{aggregateId}-{entry.EventType}-{entry.TimestampUtc.Ticks}",
+            MessageId: $"{aggregateId}-{entry.EventType}-{entry.TimestampUtc.Ticks}-{payloadHash}",
             AggregateId: aggregateId,
             MessageType: entry.EventType,
             Payload: entry.Payload,

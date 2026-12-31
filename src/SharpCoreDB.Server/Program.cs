@@ -519,14 +519,18 @@ try
     var databaseRegistry = app.Services.GetRequiredService<DatabaseRegistry>();
     await databaseRegistry.InitializeAsync(app.Lifetime.ApplicationStopping);
 
+    var catalogRepository = app.Services.GetRequiredService<TenantCatalogRepository>();
+    var grantsRepository = app.Services.GetRequiredService<DatabaseGrantsRepository>();
+    var rowLevelPolicyRepository = app.Services.GetRequiredService<RowLevelPolicyRepository>();
+    await catalogRepository.InitializeCatalogAsync(app.Lifetime.ApplicationStopping);
+    await grantsRepository.InitializeGrantsSchemaAsync(app.Lifetime.ApplicationStopping);
+    await rowLevelPolicyRepository.InitializePolicySchemaAsync(app.Lifetime.ApplicationStopping);
+
+    // Kestrel binds the configured TLS gRPC/HTTPS endpoints; NetworkServer verifies that endpoint is listening
+    // before it reports Running (issue #1214) and starts the optional binary-protocol listener.
+    await app.StartAsync(app.Lifetime.ApplicationStopping);
     var networkServer = app.Services.GetRequiredService<NetworkServer>();
     await networkServer.StartAsync(app.Lifetime.ApplicationStopping);
-
-    _ = app.Services.GetRequiredService<TenantCatalogRepository>();
-    _ = app.Services.GetRequiredService<DatabaseGrantsRepository>();
-
-    // Only now do the HTTPS API, gRPC and WebSocket endpoints accept connections.
-    await app.StartAsync(app.Lifetime.ApplicationStopping);
 
     startupState.MarkReady();
     await app.WaitForShutdownAsync(app.Lifetime.ApplicationStopping);

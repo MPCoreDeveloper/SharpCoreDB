@@ -81,6 +81,19 @@ public sealed class PasswordHasherTests
         Assert.Throws<ArgumentNullException>(() => hasher.HashPassword(null!));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    public void VerifyHashedPassword_WithEmptyOrWhitespaceHash_ShouldReturnFalse(string? storedHash)
+    {
+        var hasher = CreateHasher();
+
+        var isValid = hasher.VerifyHashedPassword(storedHash!, "Password1!");
+
+        Assert.False(isValid);
+    }
+
     [Fact]
     public void VerifyHashedPassword_WithMalformedHash_ShouldReturnFalse()
     {

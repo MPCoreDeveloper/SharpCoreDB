@@ -51,6 +51,7 @@
     <PackageReference Include="FluentMigrator" />
     <PackageReference Include="FluentMigrator.Runner" />
     <PackageReference Include="FluentMigrator.Runner.Core" />
+    <PackageReference Include="FluentMigrator.Runner.SQLite" />
 
     <!-- Force latest safe identity stack (Azure.Identity, MSAL, IdentityModel) to eliminate
          deprecated/Legacy transitive packages coming from FluentMigrator and other deps.

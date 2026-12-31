@@ -41,7 +41,7 @@ This means SQLite-specific migration restrictions are enforced automatically for
 ```csharp
 services.AddSharpCoreDB();
 services.AddSingleton<DatabaseFactory>();
-services.AddSingleton<IDatabase>();
+services.AddSingleton<IDatabase>(database); // the open SharpCoreDB database migrations run against
 services.AddSharpCoreDBFluentMigrator();
 ```
 

@@ -491,10 +491,24 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
             var result = response.Result
                 ?? throw new InvalidOperationException("The server returned no verification result.");
 
+            if (!result.ChecksumVerified)
+            {
+                throw new BackupIntegrityException(
+                    $"Backup '{result.BackupId}' failed verification: the server could not verify its checksum.",
+                    new InvalidOperationException("Backup checksum verification failed."));
+            }
+
+            if (testRestore && !result.TestRestoreValidated)
+            {
+                throw new BackupIntegrityException(
+                    $"Backup '{result.BackupId}' failed verification: the test restore did not validate.",
+                    new InvalidOperationException("Backup test restore validation failed."));
+            }
+
             return new BackupVerificationOutcome(
                 result.Database,
                 result.BackupId,
-                BackupKindNames.Parse(result.Kind),
+                BackupKindNames.ParseForDisplay(result.Kind),
                 result.ChecksumPresent,
                 result.ChecksumVerified,
                 result.TestRestoreValidated)
@@ -536,7 +550,7 @@ public sealed class SharpCoreDBConnection : IAsyncDisposable
         return new BackupDescriptor(
             backup.Id,
             backup.Database,
-            BackupKindNames.Parse(rawKind),
+            BackupKindNames.ParseForDisplay(rawKind),
             backup.CreatedUtc?.ToDateTimeOffset() ?? DateTimeOffset.MinValue,
             backup.SizeBytes,
             backup.Path,

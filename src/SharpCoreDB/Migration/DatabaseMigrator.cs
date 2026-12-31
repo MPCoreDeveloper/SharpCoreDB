@@ -207,15 +207,60 @@ public static class DatabaseMigrator
         var factory = CreateFactory();
 
         var first = factory.Create(path1, password);
-        var second = factory.Create(path2, password);
         try
         {
-            Compare(first, second, path1, path2, result);
+            return ValidateAgainstOpenAsync(first, path1, path2, password, result, cancellationToken);
+        }
+        finally
+        {
+            (first as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Compares a database the caller already holds open against another database path, so validation works while
+    /// the source handle is open under the single-writer rule.
+    /// </summary>
+    /// <param name="first">Already-open source database.</param>
+    /// <param name="firstPath">Path backing <paramref name="first"/>.</param>
+    /// <param name="secondPath">Database path to compare against.</param>
+    /// <param name="password">Master password of the second database.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The comparison result.</returns>
+    public static Task<ValidationResult> ValidateAgainstOpenAsync(
+        IDatabase first,
+        string firstPath,
+        string secondPath,
+        string password,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentException.ThrowIfNullOrWhiteSpace(firstPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(secondPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(password);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return ValidateAgainstOpenAsync(first, firstPath, secondPath, password, new ValidationResult(), cancellationToken);
+    }
+
+    private static Task<ValidationResult> ValidateAgainstOpenAsync(
+        IDatabase first,
+        string firstPath,
+        string secondPath,
+        string password,
+        ValidationResult result,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var factory = CreateFactory();
+        var second = factory.Create(secondPath, password);
+        try
+        {
+            Compare(first, second, firstPath, secondPath, result);
         }
         finally
         {
             (second as IDisposable)?.Dispose();
-            (first as IDisposable)?.Dispose();
         }
 
         result.IsValid = result.Differences.Count == 0;

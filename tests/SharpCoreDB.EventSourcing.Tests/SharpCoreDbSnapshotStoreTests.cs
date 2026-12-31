@@ -145,14 +145,22 @@ public class SharpCoreDbSnapshotStoreTests
         Assert.Equal(7, loaded.Value.Version);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SharpCoreDB.Interfaces.IDatabase> OpenDatabases = new();
+
     private static SharpCoreDbSnapshotStore CreateStore(string? databasePath = null)
     {
         databasePath ??= GetTempDatabasePath();
+        if (OpenDatabases.TryRemove(databasePath, out var previous))
+        {
+            (previous as IDisposable)?.Dispose();
+        }
+
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var serviceProvider = services.BuildServiceProvider();
         var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
         var database = factory.Create(databasePath, "snapshot-store-test-password");
+        OpenDatabases[databasePath] = database;
 
         return new SharpCoreDbSnapshotStore(database);
     }

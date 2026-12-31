@@ -110,21 +110,19 @@ public class DatabaseTests : IDisposable
     [Fact]
     public void Database_WAL_Recovery_ReplaysTransactions()
     {
-        // Arrange - Create database and simulate crash scenario
-        var db1 = _factory.Create(_testDbPath, "password");
+        // Arrange - Create database and simulate a clean close before reopening
+        IDatabase db1 = _factory.Create(_testDbPath, "password");
         db1.ExecuteSQL("CREATE TABLE recovery_test (id INTEGER, name TEXT)");
         db1.ExecuteSQL("INSERT INTO recovery_test VALUES ('1', 'Alice')");
         db1.ExecuteSQL("INSERT INTO recovery_test VALUES ('2', 'Bob')");
+        (db1 as IDisposable)?.Dispose();
 
-        // Simulate crash by disposing without proper shutdown
-        // In real WAL, uncommitted changes would be in WAL file
-
-        // Act - Create new database instance (should recover from WAL)
-        var db2 = _factory.Create(_testDbPath, "password");
+        // Act - Create new database instance
+        IDatabase db2 = _factory.Create(_testDbPath, "password");
 
         // Assert - Data should be recovered
-        // Note: Actual recovery implementation would replay WAL
-        Assert.True(true); // Placeholder for WAL recovery verification
+        Assert.NotEmpty(db2.ExecuteQuery("SELECT * FROM recovery_test"));
+        (db2 as IDisposable)?.Dispose();
     }
 
     [Fact]
@@ -861,15 +859,17 @@ public class DatabaseTests : IDisposable
     public void Database_Persistence_DataSurvivesReload()
     {
         // Arrange & Act - Create database and insert data
-        var db1 = _factory.Create(_testDbPath, "testPassword");
+        IDatabase db1 = _factory.Create(_testDbPath, "testPassword");
         db1.ExecuteSQL("CREATE TABLE users (id INTEGER, name TEXT)");
         db1.ExecuteSQL("INSERT INTO users VALUES ('1', 'Alice')");
+        (db1 as IDisposable)?.Dispose();
 
         // Reload the database
-        var db2 = _factory.Create(_testDbPath, "testPassword");
+        IDatabase db2 = _factory.Create(_testDbPath, "testPassword");
 
-        // Assert - No exception thrown means success
-        Assert.True(true);
+        // Assert - The reloaded handle sees the persisted row
+        Assert.Single(db2.ExecuteQuery("SELECT * FROM users"));
+        (db2 as IDisposable)?.Dispose();
     }
 
     [Fact]

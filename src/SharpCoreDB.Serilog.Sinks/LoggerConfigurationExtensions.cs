@@ -117,7 +117,7 @@ public static class LoggerConfigurationExtensions
 
         var database = factory.Create(path, password, isReadOnly: false, config: config);
 
-        return SharpCoreDB(
+        return SharpCoreDBWithOwnership(
             loggerSinkConfiguration,
             database,
             tableName,
@@ -125,7 +125,32 @@ public static class LoggerConfigurationExtensions
             batchPostingLimit,
             period,
             autoCreateTable,
-            storageEngine);
+            storageEngine,
+            ownsDatabase: true);
+    }
+
+    private static LoggerConfiguration SharpCoreDBWithOwnership(
+        LoggerSinkConfiguration loggerSinkConfiguration,
+        IDatabase database,
+        string tableName,
+        LogEventLevel restrictedToMinimumLevel,
+        int batchPostingLimit,
+        TimeSpan? period,
+        bool autoCreateTable,
+        string storageEngine,
+        bool ownsDatabase)
+    {
+        var actualPeriod = period ?? DefaultPeriod;
+        var sink = new SharpCoreDBSink(database, tableName, autoCreateTable, storageEngine, ownsDatabase);
+        var batchingOptions = new BatchingOptions
+        {
+            BatchSizeLimit = batchPostingLimit,
+            BufferingTimeLimit = actualPeriod,
+            EagerlyEmitFirstEvent = true,
+            QueueLimit = 10000
+        };
+
+        return loggerSinkConfiguration.Sink(sink, batchingOptions, restrictedToMinimumLevel);
     }
 
     /// <summary>

@@ -22,31 +22,18 @@ SharpCoreDB.Distributed extends SharpCoreDB with enterprise-scale distributed ca
 ## Quick Start
 
 ```csharp
-using SharpCoreDB.Distributed;
+using SharpCoreDB.Distributed.Sharding;
 
-// Configure sharding
-var shardConfig = new ShardConfiguration
-{
-    ShardCount = 4,
-    ShardKey = new HashShardKey("UserId"),
-    ReplicasPerShard = 2
-};
+// Register shards and route by a shard key
+var shardManager = new ShardManager();
+shardManager.RegisterShard("shard-1", "Path=shard1.scdb;Password=changeme", isMaster: true);
+shardManager.RegisterShard("shard-2", "Path=shard2.scdb;Password=changeme");
 
-var distributedDb = new DistributedDatabase(shardConfig);
+var router = new ShardRouter(shardManager, new HashShardKey("UserId"));
+var shardId = router.GetShardForValue(42);
 
-// Create distributed table
-await distributedDb.ExecuteAsync(@"
-    CREATE TABLE Users (
-        UserId INT PRIMARY KEY,
-        Name TEXT,
-        Email TEXT
-    ) SHARDED BY UserId
-");
-
-// Data is automatically distributed across shards
-await distributedDb.ExecuteAsync(
-    "INSERT INTO Users VALUES (1, 'Alice', 'alice@example.com')"
-);
+var operations = new ShardOperations(shardManager, router);
+await operations.CreateShardAsync("shard-1", "Path=shard1.scdb;Password=changeme", isMaster: true);
 ```
 
 ## Features

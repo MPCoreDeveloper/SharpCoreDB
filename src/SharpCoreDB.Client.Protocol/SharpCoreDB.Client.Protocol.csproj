@@ -34,8 +34,12 @@
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="All" />
 
-    <!-- Include .proto files (shared with server) -->
-    <Protobuf Include="..\SharpCoreDB.Server.Protocol\Protos\*.proto" GrpcServices="Client" Link="Protos\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Share the generated protocol types from Server.Protocol so referencing both assemblies does not produce
+         duplicate SharpCoreDB.Server.Protocol types (CS0433, issue #1210). -->
+    <ProjectReference Include="..\SharpCoreDB.Server.Protocol\SharpCoreDB.Server.Protocol.csproj" />
   </ItemGroup>
 
   <ItemGroup>

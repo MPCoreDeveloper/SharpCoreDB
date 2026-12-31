@@ -48,13 +48,15 @@ Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - P
 using Dotmim.Sync;
 using SharpCoreDB.Provider.Sync;
 
-var localProvider = new SharpCoreDBSyncProvider(localConnectionString);
+var localProvider = new SharpCoreDBSyncProvider(
+    localConnectionString,
+    new SyncProviderOptions { AutoProvisionScopeTables = true, EnableAutoTracking = true });
 var remoteProvider = new SqlSyncProvider(sqlConnectionString);
 
-var agent = new SyncAgent(localProvider, remoteProvider,
-    new string[] { "Users", "Orders", "Products" });
+var agent = new SyncAgent(localProvider, remoteProvider, new SyncOptions());
+var setup = new SyncSetup(new[] { "Users", "Orders", "Products" });
 
-var result = await agent.SynchronizeAsync();
+var result = await agent.SynchronizeAsync(setup);
 Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ```
 

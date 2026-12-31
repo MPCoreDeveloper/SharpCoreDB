@@ -48,6 +48,9 @@ public sealed class ShardOperations
         ArgumentException.ThrowIfNullOrWhiteSpace(shardId);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
+        // Validate before registering or touching the filesystem: an invalid string must not create artifacts.
+        _ = ParseShardConnectionString(connectionString);
+
         _shardManager.RegisterShard(shardId, connectionString, isMaster);
         _shardManager.UpdateShardStatus(shardId, ShardStatus.Synchronizing);
 
@@ -475,7 +478,9 @@ public sealed class ShardOperations
     {
         if (!connectionString.Contains('=', StringComparison.Ordinal))
         {
-            return new ShardConnectionOptions(connectionString, "default", false);
+            throw new ArgumentException(
+                "Shard connection string must be a key=value connection string such as 'Path=database.scdb;Password=...'.",
+                nameof(connectionString));
         }
 
         var builder = new DbConnectionStringBuilder { ConnectionString = connectionString };

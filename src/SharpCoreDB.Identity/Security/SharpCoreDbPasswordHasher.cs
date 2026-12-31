@@ -48,7 +48,11 @@ public sealed class SharpCoreDbPasswordHasher(SharpCoreIdentityOptions options)
     /// <returns><c>true</c> when the password is valid; otherwise <c>false</c>.</returns>
     public bool VerifyHashedPassword(string hashedPassword, string providedPassword)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(hashedPassword);
+        if (string.IsNullOrWhiteSpace(hashedPassword))
+        {
+            return false;
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(providedPassword);
 
         var parts = hashedPassword.Split('$');

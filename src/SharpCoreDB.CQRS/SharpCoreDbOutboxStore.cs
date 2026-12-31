@@ -21,8 +21,8 @@ public sealed class SharpCoreDbOutboxStore(
     OutboxRetryPolicyOptions? retryPolicy = null) : IOutboxStore
 {
     private readonly IDatabase _database = database ?? throw new ArgumentNullException(nameof(database));
-    private readonly string _tableName = ValidateTableName(tableName);
-    private readonly OutboxRetryPolicyOptions _retryPolicy = CreateRetryPolicy(retryPolicy);
+    private readonly string _tableName = OutboxRetryPolicyValidator.ValidateTableName(tableName);
+    private readonly OutboxRetryPolicyOptions _retryPolicy = OutboxRetryPolicyValidator.Validate(retryPolicy);
     private readonly Lock _lock = new();
 
     /// <inheritdoc />
@@ -320,47 +320,6 @@ public sealed class SharpCoreDbOutboxStore(
 
         // Rows in the table are always unpublished; IsPublished is false by definition.
         return new OutboxMessage(messageId, aggregateId, messageType, payload, createdAtUtc, false);
-    }
-
-    private static OutboxRetryPolicyOptions CreateRetryPolicy(OutboxRetryPolicyOptions? retryPolicy)
-    {
-        var options = retryPolicy ?? new OutboxRetryPolicyOptions();
-
-        if (options.BaseDelay <= TimeSpan.Zero)
-        {
-            throw new ArgumentException("OutboxRetryPolicyOptions.BaseDelay must be greater than zero.", nameof(retryPolicy));
-        }
-
-        if (options.MaxDelay <= TimeSpan.Zero)
-        {
-            throw new ArgumentException("OutboxRetryPolicyOptions.MaxDelay must be greater than zero.", nameof(retryPolicy));
-        }
-
-        if (options.MaxAttempts <= 0)
-        {
-            throw new ArgumentException("OutboxRetryPolicyOptions.MaxAttempts must be greater than zero.", nameof(retryPolicy));
-        }
-
-        options.DeadLetterTableName = ValidateTableName(options.DeadLetterTableName);
-        return options;
-    }
-
-    private static string ValidateTableName(string tableName)
-    {
-        if (string.IsNullOrWhiteSpace(tableName))
-        {
-            throw new ArgumentException("Table name cannot be null or whitespace.", nameof(tableName));
-        }
-
-        foreach (var character in tableName)
-        {
-            if (!char.IsLetterOrDigit(character) && character != '_')
-            {
-                throw new ArgumentException("Table name can only contain letters, digits, and underscore.", nameof(tableName));
-            }
-        }
-
-        return tableName;
     }
 
     private static string EscapeSqlLiteral(string value) => value.Replace("'", "''", StringComparison.Ordinal);

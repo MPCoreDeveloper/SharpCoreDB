@@ -326,6 +326,21 @@ public sealed class NetworkServer(
     {
         _logger.LogInformation("Initializing server components...");
 
+        // Status=Running must mean the gRPC endpoint accepts connections; fail fast when the host is not listening.
+        try
+        {
+            await EnsureGrpcEndpointListeningAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_lifecycleLock)
+            {
+                _isRunning = false;
+            }
+
+            throw;
+        }
+
         // Initialize database registry
         await _databaseRegistry.InitializeAsync(cancellationToken);
 
@@ -376,6 +391,45 @@ public sealed class NetworkServer(
         }
 
         _logger.LogInformation("Server components initialized successfully");
+    }
+
+    private async Task EnsureGrpcEndpointListeningAsync(CancellationToken cancellationToken)
+    {
+        if (!_config.EnableGrpc || _config.GrpcPort <= 0)
+        {
+            return;
+        }
+
+        var address = ResolveProbeAddress(_config.BindAddress);
+        try
+        {
+            using var probe = new TcpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            await probe.ConnectAsync(address, _config.GrpcPort, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException or IOException)
+        {
+            throw new InvalidOperationException(
+                $"The configured gRPC endpoint {_config.BindAddress}:{_config.GrpcPort} is not listening. " +
+                "Start the HTTPS gRPC host before starting the network server.", ex);
+        }
+    }
+
+    private static IPAddress ResolveProbeAddress(string bindAddress)
+    {
+        if (!IPAddress.TryParse(bindAddress, out var parsed) ||
+            parsed.Equals(IPAddress.Any))
+        {
+            return IPAddress.Loopback;
+        }
+
+        if (parsed.Equals(IPAddress.IPv6Any))
+        {
+            return IPAddress.IPv6Loopback;
+        }
+
+        return parsed;
     }
 
     /// <summary>

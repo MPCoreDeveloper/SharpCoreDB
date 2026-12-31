@@ -346,18 +346,20 @@ public sealed class AsyncDurabilityAppendTests : IDisposable
     public async Task Async_DropTable_ThenRecreate_KeepsOnlyNewRows()
     {
         var dir = NewDir("droptable");
-        await using var db = Open(dir, Buffered(atRest: false));
-        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
-        InsertRows(db, 1, 20);
-        Assert.Equal(20L, CountOf(db));
+        await using (var db = Open(dir, Buffered(atRest: false)))
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+            InsertRows(db, 1, 20);
+            Assert.Equal(20L, CountOf(db));
 
-        db.ExecuteSQL("DROP TABLE t");
-        db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
-        db.ExecuteSQL("INSERT INTO t VALUES (1, 'fresh')");
-        db.Flush();
+            db.ExecuteSQL("DROP TABLE t");
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+            db.ExecuteSQL("INSERT INTO t VALUES (1, 'fresh')");
+            db.Flush();
 
-        Assert.Equal(1L, CountOf(db));
-        Assert.Equal("fresh", db.ExecuteQuery("SELECT * FROM t WHERE id = 1")[0].Values.Last());
+            Assert.Equal(1L, CountOf(db));
+            Assert.Equal("fresh", db.ExecuteQuery("SELECT * FROM t WHERE id = 1")[0].Values.Last());
+        }
 
         await using var reopened = Open(dir, Buffered(atRest: false));
         Assert.Equal(1L, CountOf(reopened));

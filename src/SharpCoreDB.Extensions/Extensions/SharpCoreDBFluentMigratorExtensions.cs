@@ -87,6 +87,12 @@ public static class SharpCoreDBFluentMigratorExtensions
         builder.Services.TryAddScoped<SharpCoreDbProcessorFactory>();
         builder.Services.TryAddScoped<IMigrationProcessor>(sp => sp.GetRequiredService<SharpCoreDbProcessorFactory>().Create());
 
+        // Register the SQLite generator so the default sqlite generator id resolves (issue #1221).
+        builder.AddSQLite();
+        // AddSQLite also registers its own IMigrationProcessor; re-register SharpCoreDB's after it so both direct
+        // resolution (IMigrationProcessor) and the selecting processor accessor resolve the SharpCoreDB processor.
+        builder.Services.AddScoped<IMigrationProcessor>(sp => sp.GetRequiredService<SharpCoreDbProcessorFactory>().Create());
+
         builder.Services.PostConfigure<SelectingProcessorAccessorOptions>(options =>
         {
             options.ProcessorId = SharpCoreDbProcessorFactory.ProviderId;

@@ -119,6 +119,10 @@ public sealed class ReplicationManager : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(masterNodeId);
         ArgumentException.ThrowIfNullOrWhiteSpace(replicaNodeId);
+        if (string.Equals(masterNodeId, replicaNodeId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("A node cannot be a replica of itself.", nameof(replicaNodeId));
+        }
 
         var command = new ReplicationCommand
         {
@@ -161,6 +165,11 @@ public sealed class ReplicationManager : IAsyncDisposable
     public async Task PromoteReplicaAsync(string replicaNodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(replicaNodeId);
+
+        if (_shardManager.GetShard(replicaNodeId) is null)
+        {
+            throw new InvalidOperationException($"Replica '{replicaNodeId}' does not exist.");
+        }
 
         var command = new ReplicationCommand
         {

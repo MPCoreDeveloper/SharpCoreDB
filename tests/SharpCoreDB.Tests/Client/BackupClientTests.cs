@@ -199,10 +199,24 @@ public sealed class BackupClientTests
     [InlineData("FULL", BackupKind.Full)]
     [InlineData("incremental", BackupKind.Incremental)]
     [InlineData("differential", BackupKind.Differential)]
-    [InlineData("something-new", BackupKind.Full)]
     [InlineData(null, BackupKind.Full)]
-    public void BackupKindNames_Parse_MapsEveryWireValueWithoutThrowing(string? wire, BackupKind expected) =>
+    public void BackupKindNames_Parse_MapsKnownWireValues(string? wire, BackupKind expected) =>
         Assert.Equal(expected, BackupKindNames.Parse(wire));
+
+    [Fact]
+    public void BackupKindNames_Parse_WithUnknownKind_ThrowsArgumentException() =>
+        Assert.Throws<ArgumentException>(() => BackupKindNames.Parse("NotAKind"));
+
+    [Fact]
+    public async Task VerifyBackupAsync_WhenChecksumNotVerified_ThrowsBackupIntegrityException()
+    {
+        var invoker = new RecordingCallInvoker(accessToken: "token-abc", checksumVerified: false);
+        await using var connection = new SharpCoreDBConnection(ConnectionString, invoker);
+        await connection.OpenAsync();
+
+        await Assert.ThrowsAsync<BackupIntegrityException>(
+            () => connection.VerifyBackupAsync("full-1", testRestore: false));
+    }
 
     [Theory]
     [InlineData(BackupKind.Full, "full")]

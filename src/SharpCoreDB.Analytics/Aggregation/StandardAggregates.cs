@@ -6,17 +6,52 @@ namespace SharpCoreDB.Analytics.Aggregation;
 public sealed class SumAggregate : IAggregateFunction
 {
     private decimal _sum = 0;
+    private double _doubleSum = 0;
+    private bool _usingDouble = false;
     private bool _hasValue = false;
-    
+
     public string FunctionName => "SUM";
-    
+
     public void Aggregate(object? value)
     {
         if (value is null) return;
-        
+
+        if (value is double doubleValue)
+        {
+            EnsureDoubleAccumulator();
+            _doubleSum += doubleValue;
+            _hasValue = true;
+            return;
+        }
+
+        if (value is float floatValue)
+        {
+            EnsureDoubleAccumulator();
+            _doubleSum += floatValue;
+            _hasValue = true;
+            return;
+        }
+
         try
         {
-            _sum += Convert.ToDecimal(value);
+            var decimalValue = Convert.ToDecimal(value);
+            if (_usingDouble)
+            {
+                _doubleSum += (double)decimalValue;
+            }
+            else
+            {
+                try
+                {
+                    _sum += decimalValue;
+                }
+                catch (OverflowException)
+                {
+                    EnsureDoubleAccumulator();
+                    _doubleSum += (double)decimalValue;
+                }
+            }
+
             _hasValue = true;
         }
         catch (InvalidCastException)
@@ -24,13 +59,24 @@ public sealed class SumAggregate : IAggregateFunction
             // Skip non-numeric values
         }
     }
-    
-    public object? GetResult() => _hasValue ? _sum : null;
-    
+
+    public object? GetResult() => !_hasValue ? null : _usingDouble ? _doubleSum : _sum;
+
     public void Reset()
     {
         _sum = 0;
+        _doubleSum = 0;
+        _usingDouble = false;
         _hasValue = false;
+    }
+
+    private void EnsureDoubleAccumulator()
+    {
+        if (!_usingDouble)
+        {
+            _doubleSum = (double)_sum;
+            _usingDouble = true;
+        }
     }
 }
 
@@ -62,17 +108,52 @@ public sealed class CountAggregate : IAggregateFunction
 public sealed class AverageAggregate : IAggregateFunction
 {
     private decimal _sum = 0;
+    private double _doubleSum = 0;
     private long _count = 0;
-    
+    private bool _usingDouble = false;
+
     public string FunctionName => "AVERAGE";
-    
+
     public void Aggregate(object? value)
     {
         if (value is null) return;
-        
+
+        if (value is double doubleValue)
+        {
+            EnsureDoubleAccumulator();
+            _doubleSum += doubleValue;
+            _count++;
+            return;
+        }
+
+        if (value is float floatValue)
+        {
+            EnsureDoubleAccumulator();
+            _doubleSum += floatValue;
+            _count++;
+            return;
+        }
+
         try
         {
-            _sum += Convert.ToDecimal(value);
+            var decimalValue = Convert.ToDecimal(value);
+            if (_usingDouble)
+            {
+                _doubleSum += (double)decimalValue;
+            }
+            else
+            {
+                try
+                {
+                    _sum += decimalValue;
+                }
+                catch (OverflowException)
+                {
+                    EnsureDoubleAccumulator();
+                    _doubleSum += (double)decimalValue;
+                }
+            }
+
             _count++;
         }
         catch (InvalidCastException)
@@ -80,13 +161,24 @@ public sealed class AverageAggregate : IAggregateFunction
             // Skip non-numeric values
         }
     }
-    
-    public object? GetResult() => _count > 0 ? _sum / _count : null;
-    
+
+    public object? GetResult() => _count == 0 ? null : _usingDouble ? _doubleSum / _count : _sum / _count;
+
     public void Reset()
     {
         _sum = 0;
+        _doubleSum = 0;
         _count = 0;
+        _usingDouble = false;
+    }
+
+    private void EnsureDoubleAccumulator()
+    {
+        if (!_usingDouble)
+        {
+            _doubleSum = (double)_sum;
+            _usingDouble = true;
+        }
     }
 }
 

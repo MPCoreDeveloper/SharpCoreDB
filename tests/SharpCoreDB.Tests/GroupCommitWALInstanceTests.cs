@@ -29,7 +29,7 @@ public class GroupCommitWALInstanceTests
     /// AFTER FIX: Should work without errors
     /// </summary>
     [Fact]
-    public void MultipleInstances_SamePath_NoConflict()
+    public void MultipleInstances_SamePath_SecondOpenIsRejected()
     {
         // Arrange
         var services = new ServiceCollection();
@@ -43,28 +43,21 @@ public class GroupCommitWALInstanceTests
             WalDurabilityMode = DurabilityMode.FullSync,
         };
 
-        // Act - Create three instances at same path (should NOT throw)
+        // Act - The first single-writer handle is allowed; a second one at the same path is rejected (#1201).
         var db1 = factory.Create(testDbPath, "pass1", false, config);
-        var db2 = factory.Create(testDbPath, "pass2", false, config);
-        var db3 = factory.Create(testDbPath, "pass3", false, config);
+        try
+        {
+            Assert.Throws<DatabaseInUseException>(() => factory.Create(testDbPath, "pass1", false, config));
+        }
+        finally
+        {
+            ((Database)db1).Dispose();
+        }
 
-        // Assert - All instances created successfully
-        Assert.NotNull(db1);
-        Assert.NotNull(db2);
-        Assert.NotNull(db3);
-
-        // Verify each has its own WAL file
-        var walFiles = Directory.GetFiles(testDbPath, "wal-*.log");
-        Assert.Equal(3, walFiles.Length);
-
-        // Cleanup
-        ((Database)db1).Dispose();
-        ((Database)db2).Dispose();
-        ((Database)db3).Dispose();
-
-        // Verify WAL files cleaned up
-        walFiles = Directory.GetFiles(testDbPath, "wal-*.log");
-        Assert.Empty(walFiles);
+        // WAL file cleaned up on dispose, so the next open succeeds.
+        Assert.Empty(Directory.GetFiles(testDbPath, "wal-*.log"));
+        var reopened = factory.Create(testDbPath, "pass1", false, config);
+        ((Database)reopened).Dispose();
     }
 
     /// <summary>
@@ -203,26 +196,29 @@ public class GroupCommitWALInstanceTests
         var factory = provider.GetRequiredService<DatabaseFactory>();
 
         var config = new DatabaseConfig { UseGroupCommitWal = true };
+        var paths = Enumerable.Range(1, 3).Select(i => Path.Combine(testDbPath, $"instance-{i}")).ToArray();
+        foreach (var path in paths)
+        {
+            Directory.CreateDirectory(path);
+        }
 
-        // Act - Create multiple instances
-        var db1 = (Database)factory.Create(testDbPath, "pass", false, config);
-        var db2 = (Database)factory.Create(testDbPath, "pass", false, config);
-        var db3 = (Database)factory.Create(testDbPath, "pass", false, config);
-
-        // Get WAL files
-        var walFiles = Directory.GetFiles(testDbPath, "wal-*.log");
-        
-        // Assert - Three unique WAL files
-        Assert.Equal(3, walFiles.Length);
-        
-        // Verify all filenames are different
-        var filenames = walFiles.Select(Path.GetFileName).ToHashSet();
-        Assert.Equal(3, filenames.Count);
-
-        // Cleanup
-        db1.Dispose();
-        db2.Dispose();
-        db3.Dispose();
+        // Act - Create multiple instances at separate paths (single-writer allows one handle per path)
+        var dbs = paths.Select(path => (Database)factory.Create(path, "pass", false, config)).ToArray();
+        try
+        {
+            // Assert - Three unique WAL files across the instances
+            var walFiles = paths.SelectMany(path => Directory.GetFiles(path, "wal-*.log")).ToArray();
+            Assert.Equal(3, walFiles.Length);
+            var filenames = walFiles.Select(Path.GetFileName).ToHashSet();
+            Assert.Equal(3, filenames.Count);
+        }
+        finally
+        {
+            foreach (var db in dbs)
+            {
+                db.Dispose();
+            }
+        }
     }
 
     /// <summary>
