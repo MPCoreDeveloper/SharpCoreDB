@@ -72,6 +72,18 @@ jobs:
         mapfile -t matches < <(printf '%s' "$pr_json" | jq -r --arg title "Release ${VERSION}" \
           '.[] | select(.title == $title) | [.number, .headRefOid, .mergeStateStatus] | @tsv')
 
+        if [ "${#matches[@]}" -eq 0 ]; then
+          # The release PR may already be merged ahead of the window; publish from its merge commit.
+          merge_sha="$(gh pr list --repo "$REPO" --base master --state merged --limit 100 \
+            --json title,mergeCommit | jq -r --arg title "Release ${VERSION}" \
+            '[.[] | select(.title == $title)][0].mergeCommit.oid // empty')"
+          if [ -n "$merge_sha" ]; then
+            echo "Release PR for ${VERSION} is already merged at ${merge_sha}; continuing with publishing."
+            echo "merge_sha=${merge_sha}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
+
         if [ "${#matches[@]}" -ne 1 ]; then
           echo "::error::Expected exactly one open PR titled 'Release ${VERSION}' targeting master; found ${#matches[@]}."
           exit 1
