@@ -54,6 +54,7 @@
     <ProjectReference Include="..\..\src\SharpCoreDB.Graph\SharpCoreDB.Graph.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.Graph.Advanced\SharpCoreDB.Graph.Advanced.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.VectorSearch\SharpCoreDB.VectorSearch.csproj" />
+    <ProjectReference Include="..\..\src\SharpCoreDB.Provider.YesSql\SharpCoreDB.Provider.YesSql.csproj" />
   </ItemGroup>
 
   <ItemGroup>
