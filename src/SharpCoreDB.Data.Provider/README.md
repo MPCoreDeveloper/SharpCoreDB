@@ -5,7 +5,7 @@
 
   **ADO.NET Data Provider for SharpCoreDB**
 
-  **Version:** 2.3.22
+  **Version:** 2.3.23
   **Status:** Production Ready
 
   [![NuGet Version](https://img.shields.io/nuget/v/SharpCoreDB.Data.Provider)](https://www.nuget.org/packages/SharpCoreDB.Data.Provider)
@@ -25,10 +25,10 @@ engine's `IDatabase` surface: `SqliteSyntaxOracleTests` compares every case thro
 SQLite on both storage layouts, and `FailedStatement_LeavesTheSameStateOnBothEngines` compares the state a refused
 statement leaves (issue #985). The provider's own tests live in `tests/SharpCoreDB.Tests`.
 
-## Patch updates in v2.3.22
+## Patch updates in v2.3.23
 
--  **Aligned package metadata and version references to the synchronized 2.3.22 release line.**
--  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
+-  **Aligned package metadata and version references to the synchronized 2.3.23 release line.**
+-  Inherits the core 2.3.23 changes: the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit.
 -  No public API removed and no breaking change from 2.3.16.
 
 -  **Full ADO.NET Compliance** - Standard interfaces
@@ -44,9 +44,9 @@ statement leaves (issue #985). The provider's own tests live in `tests/SharpCore
 
 ---
 
-## Changes in v2.3.22
+## Changes in v2.3.23
 
-- Package version standardized to `v2.3.22`
+- Package version standardized to `v2.3.23`
 - Documentation refreshed to align with current provider behavior
 - Inherits core metadata durability and parser reliability fixes
 
@@ -55,7 +55,7 @@ statement leaves (issue #985). The provider's own tests live in `tests/SharpCore
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Data.Provider --version 2.3.22
+dotnet add package SharpCoreDB.Data.Provider --version 2.3.23
 ```
 
 **Requirements:** .NET 11.0+
@@ -249,5 +249,5 @@ MIT License - See [LICENSE](../../LICENSE)
 
 ---
 
-**Last Updated:** April 26, 2026 | Version 2.3.22
+**Last Updated:** April 26, 2026 | Version 2.3.23
 

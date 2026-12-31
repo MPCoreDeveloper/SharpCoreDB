@@ -1,6 +1,6 @@
 # GraphRAG Basic Usage Tutorial
 
-**SharpCoreDB.Graph.Advanced v2.3.22**  
+**SharpCoreDB.Graph.Advanced v2.3.23**
 **Time to Complete:** 15 minutes  
 **Difficulty:** Beginner
 
@@ -32,9 +32,9 @@ cd GraphRagTutorial
 Add the required packages:
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.22
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.22
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.22
+dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.23
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.23
 ```
 
 ## Step 2: Basic Graph Analytics

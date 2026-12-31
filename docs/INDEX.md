@@ -1,6 +1,6 @@
 # SharpCoreDB Documentation Index
 
-**Status:** Active documentation set (`2.3.22` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
+**Status:** Active documentation set (`2.3.23` published — net11.0 / C# 15 on `master`; the v2.0 net10.0 stable line is parked on `release/v2.0`)
 
 ## 0. Manual (start here)
 
@@ -14,7 +14,7 @@ guide explaining when SharpCoreDB is fastest.
 - `manual/data-modeling.md` — types, ULID/rowid keys, constraints, collation
 - `manual/indexing.md` — hash, B-tree, expression, partial indexes
 - `manual/query.md` — SQL dialect, aggregates, set operations, joins, subqueries
-- `manual/performance.md` — ⭐ **Performance Guide** (current v2.3.22 provisional fair-PK status in §7.1/§7.14, historical v2.0/v2.1 reference, API ladder and examples)
+- `manual/performance.md` — ⭐ **Performance Guide** (current v2.3.23 provisional fair-PK status in §7.1/§7.14, historical v2.0/v2.1 reference, API ladder and examples)
 - `manual/simd-vector.md` — SIMD analytics, vector search, GraphRAG, time-series
 - `manual/server.md` — gRPC/REST server, security, multitenancy, observability
 - `manual/providers.md` — ADO.NET, EF Core, Dapper, linq2db, YesSql, Sync
@@ -23,7 +23,7 @@ guide explaining when SharpCoreDB is fastest.
 
 ## 0b. Release notes
 
-- `CHANGELOG.md` — **authoritative release history**; `[2.3.22]` (PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; SQL/JSON constructors, accessors, aggregates, path indexes and table-valued `json_each`/`json_tree`; EF Core 11 provider parity including JSON columns, vector mapping and migrations; persisted/configured DiskANN and vector-index maintenance; covering and filtered indexes; broader T-SQL and SQLite parity; single-file rollback and registry-flush race fixes #970), `[2.3.21]` (crash-atomic transactions on both layouts — the
+- `CHANGELOG.md` — **authoritative release history**; `[2.3.23]` (issue-care, reliability and documentation release: fixes #1181–#1184 and #1186–#1222 across Graph/GraphRAG/FullTextIndex, distributed 2PC and shard validation, backup snapshot re-keying and atomic copies, Serilog ownership, Functional SQL, analytics overflow, tokenizer/Error/password-hasher/truncation fixes, outbox ids/retries, directory single-writer enforcement, Provider.Sync metadata/crash recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator; plus the documentation audit), `[2.3.22]` (PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; SQL/JSON constructors, accessors, aggregates, path indexes and table-valued `json_each`/`json_tree`; EF Core 11 provider parity including JSON columns, vector mapping and migrations; persisted/configured DiskANN and vector-index maintenance; covering and filtered indexes; broader T-SQL and SQLite parity; single-file rollback and registry-flush race fixes #970), `[2.3.21]` (crash-atomic transactions on both layouts — the
 single-file page-level undo log `<db>.scdb.txn.bak`, the directory `batch.commit` journal with its end marker and the
 block-by-block verification of a 2.3.20 image (#930) — SQL Server's covering-index DDL `CREATE [UNIQUE]
 [NON]CLUSTERED INDEX … INCLUDE (…)` with `information_schema.indexes.included_columns` (#931), and `NULLS FIRST|LAST` /
@@ -62,14 +62,14 @@ and password change, single-file parity, the dependency policy and the projectio
   the v2.1 line below
 - `SCDMS.md` — **what the official studio consumes**, verified contract by contract (gRPC surface, capability ids,
   per-database `SingleWriter`/`MultiWriter` transaction modes)
-- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.22) and what is planned (v2.4 / v2.5)
+- `../ROADMAP.md` — **what shipped** (v1.x → 2.3.23) and what is planned (v2.4 / v2.5)
 - Per-release reports: the `CHANGELOG.md` sections are the canonical history (`[2.3.x]`, `[2.1.0]`, `[2.0.0.x]`); the
   four superseded `*_WHAT_CHANGED.md` reports were removed on 2026-12-15
 
 ## 1. Project Entry Points
 
 - `../README.md`
-- `../ROADMAP.md` — shipped vs planned (current line 2.3.22)
+- `../ROADMAP.md` — shipped vs planned (current line 2.3.23)
 - `../Examples/README.md` — runnable end-to-end samples (CQRS, in-memory and persistent EventSourcing, Functional facade, EF Core, FluentMigrator, multi-tenant server, CRUD web, GraphRAG AI assistant; the OrchardCore example lives in its own repository)
 - `README.md`
 - `FEATURE_MATRIX.md`
@@ -81,7 +81,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `CHANGELOG.md`
 - `CONTRIBUTING.md`
 - `UseCases.md`
-- `manual/README.md` — the v2.3.22 manual (see Section 0)
+- `manual/README.md` — the v2.3.23 manual (see Section 0)
 
 
 ## 2. Package Documentation (src)
@@ -148,7 +148,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `server/PER_SESSION_TRANSACTION_ISOLATION.md` — why true concurrent per-session transactions need a
   storage-engine change, and the B1/B2 options (tracked from #563)
 - `cqrs/README.md` — CQRS guide: commands/handlers, aggregate root, outbox retries/dead-letter, hosted worker
-- `cqrs/QUICKSTART.md` — fastest CQRS + outbox setup on v2.3.22
+- `cqrs/QUICKSTART.md` — fastest CQRS + outbox setup on v2.3.23
 - `cqrs/EVENT_SOURCING_CQRS_GUIDE.md` — event sourcing and CQRS worked examples: persistent `SharpCoreDbEventStore`, optimistic concurrency, snapshots, projections/checkpoints, upcasting, event-to-outbox bridge and server-mode placement
 - `cqrs/EXTERNAL_API_TRANSACTIONS.md` — external APIs without holding a transaction: the outbox pattern for embedded SharpCoreDB and server mode (sessions, transaction gate, MVCC, dispatcher placement, reconciliation)
 
@@ -202,7 +202,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `performance/CRUD_PARITY_FEASIBILITY_REVIEW.md` — read-only feasibility evidence against the plan (existing harness arms: SQL-free UPDATE already 1.30× SQLite encrypted, DELETE 0.83× with a 1.47× at-rest tax, second flush 0.0 ms)
 - `performance/SQL_UPDATE_PARITY_DEEP_DIVE.md` — deep dive on the two remaining levers for the literal-SQL UPDATE cell: (A) dropping the WHERE-literal string / B-tree span search, (B) parallel classification of large batches, (C) wrapper-pass streamlining — yields, design, risks, test plan
 
-## 7c. Lexical & hybrid search (v2.3.22)
+## 7c. Lexical & hybrid search (v2.3.23)
 
 - `../src/SharpCoreDB.Search/NuGet.README.md` — BM25 full-text index, classifying tokenizer, word-only stemmer
 - `../src/SharpCoreDB.HybridSearch/NuGet.README.md` — lexical + vector fused by reciprocal-rank fusion
@@ -239,7 +239,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `CHANGELOG.md` — full per-version change log (`[Unreleased]` on top; `[2.1.0]` and `[2.0.0.x]` for the older lines)
 - `manual/upgrade-and-downgrade.md` — compatibility matrix & downgrade policy
 - `benchmarks/default-config-pk.md` — default-config fair-PK benchmark + NoEncryptMode root cause
-- `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + current v2.3.22 provisional results (§7.1/§7.14)
+- `manual/performance.md` — ⭐ **Performance Guide**: when SharpCoreDB is fastest + current v2.3.23 provisional results (§7.1/§7.14)
 - `performance/DOCUMENTATION_AUDIT_2026-12-30.md` — documentation freshness audits: current performance status, updated labels/guides, deliberately historical snapshots, and the 2026-12-31 resolved-issue sweep addendum
 - `benchmarks/ARM64_X2_ELITE_2026-12-30.md` — ARM64 baseline and final §9 addendum (T025 regression fixed; final fair-PK status)
 - `performance/SPEC019_T025_RECORD_READ_CACHE.md` — T025 range invalidation/LRU + §5 follow-up fixing the per-record invalidation regression

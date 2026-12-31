@@ -1,6 +1,6 @@
 # SharpCoreDB.Functional — practical guide and worked examples
 
-**Scope:** SharpCoreDB 2.3.22, .NET 11 / C# 15, optional `SharpCoreDB.Functional` package.
+**Scope:** SharpCoreDB 2.3.23, .NET 11 / C# 15, optional `SharpCoreDB.Functional` package.
 
 `SharpCoreDB.Functional` is a thin functional facade over the normal `IDatabase` API. It does not replace the
 engine or add a second query language: it wraps row lookups in `Option<T>`, write results in `Fin<T>`, and
@@ -10,8 +10,8 @@ the type system instead of `null` checks and exception-driven control flow.
 ## 1. Install and open
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.22
-dotnet add package SharpCoreDB.Functional --version 2.3.22
+dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB.Functional --version 2.3.23
 ```
 
 ```csharp

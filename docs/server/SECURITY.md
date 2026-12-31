@@ -1,6 +1,6 @@
 # SharpCoreDB Server — Security Guide
 
-**Version:** 2.3.22  
+**Version:** 2.3.23
 **Policy:** HTTPS/TLS required. No plain HTTP endpoints.
 
 ---

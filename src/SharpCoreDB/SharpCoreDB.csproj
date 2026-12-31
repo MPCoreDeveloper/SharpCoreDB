@@ -52,7 +52,7 @@
     <Product>SharpCoreDB</Product>
     <Description>Encrypted, single-file SQL database for .NET 11: AES-256-GCM at rest, SQLite-like SQL and storage, ACID transactions, and no native SQLCipher binaries. Optional providers, gRPC server and PostgreSQL-wire endpoints.</Description>
     <Copyright>Copyright (c) 2026 MPCoreDeveloper</Copyright>
-    <PackageReleaseNotes>v2.3.22 (2026-12-29): security, SQL/JSON, EF Core 11 and parity release. PostgreSQL wire now enforces TLS and password authentication (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256, RBAC/database grants and row-level-security-safe catalog routing (GHSA-xxm7-gph5-rvqp); single-file rollback and registry-race fixes (#970). SQL/JSON constructors, accessors, aggregates, JSON path indexes and table-valued functions; EF Core 11 provider parity including JSON columns, vector support, ordered string aggregation and migrations; DiskANN persistence/configuration and vector-index maintenance; covering and filtered indexes; broader T-SQL and SQLite-parity fixes. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.3.23 (2027-01-01): issue-care, reliability and documentation release. Fixes issues #1181-#1184 and #1186-#1222: Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC prepare/commit and shard validation, backup snapshot re-keying and atomic copies, Serilog database ownership, Functional SQL predicates, analytics floating-point/overflow aggregates, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator. Full notes: https://github.com/MPCoreDeveloper/SharpCoreDB/blob/master/docs/CHANGELOG.md</PackageReleaseNotes>
     <PackageTags>database;embedded;encryption;sql;sqlite;aes-gcm;single-file;net11;csharp15;acid;wal</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/MPCoreDeveloper/SharpCoreDB</PackageProjectUrl>
@@ -71,7 +71,7 @@
          public API against the previous published package and fails on a breaking change. Start on the
          core package only; roll out to the other shipping packages once this proves stable. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.3.21</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.3.22</PackageValidationBaselineVersion>
     
     <!-- Platform-specific optimizations -->
     <Optimize>true</Optimize>

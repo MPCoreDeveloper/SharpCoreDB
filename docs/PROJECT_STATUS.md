@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.22 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.22 release on the main branch · ✅ #1168–#1222 issue sweep merged (PR #1225) · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** December 31, 2026
+**Version:** 2.3.23 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.23 release (2027-01-01) · ✅ all 38 issues #1181–#1222 closed (PR #1225) · ✅ documentation audit merged (PR #1226) · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** January 1, 2027
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -21,20 +21,22 @@ registry now resolves exact names from its untainted entries, with the same ordi
 change (`src/SharpCoreDB.Server.Core/DatabaseRegistry.cs`, PR #1111). Earlier, 2.3.12 had cleared four real security
 sinks — see [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) › *State 2026-12-29* and *State 2026-12-12*.
 
-**Unreleased fix sweep (2026-12-31, PR #1225, merged `632d62ce`).** Issues #1181–#1222 are fixed, regression-tested
-and closed: Graph edge-table traversal and GraphRAG validation/idempotent init; FullTextIndex duplicate ids; distributed
-2PC prepare/commit, replica/shard validation; embedded backup snapshot re-keying/counts and atomic temporary-target
-copies; Serilog sink database ownership; Functional SQL `IS SOME`/`IS NONE`/`MATCH` rewrites; Analytics `SUM`/`AVG`
-floating-point and overflow handling; tokenizer scientific/dotted/slash tokens; `Error` equality operators; password
-hasher empty-hash handling; single-file truncation detection on open; outbox payload-hash ids and shared retry-policy
-validation; in-memory event-store validation; projection runtime names; directory single-writer enforcement;
-Provider.Sync metadata type/primary-key mapping and killed-sync recovery; README quick-start corrections; protocol
-deduplication; backup client integrity/kind parsing; `NetworkServer` gRPC-port startup guard; ADO.NET factory
-registration; EF Core concurrency-token predicates and zero-row concurrency exceptions; FluentMigrator SQLite generator
-registration. All 38 issues are closed and CI (Windows/macOS/Ubuntu Build and Test, Coverage, Locale, Server
-Compatibility Smoke, CodeQL, Codecov patch) and SonarCloud are green — see [`CHANGELOG.md`](CHANGELOG.md) › `[Unreleased]`.
+**2.3.23 release (2027-01-01, scheduled release PR + PR #1225 fix sweep + PR #1226 documentation audit).**
+Issues #1181–#1222 are fixed, regression-tested and closed: Graph edge-table traversal and GraphRAG
+validation/idempotent init; FullTextIndex duplicate ids; distributed 2PC prepare/commit, replica/shard validation;
+embedded backup snapshot re-keying/counts and atomic temporary-target copies; Serilog sink database ownership;
+Functional SQL `IS SOME`/`IS NONE`/`MATCH` rewrites; Analytics `SUM`/`AVG` floating-point and overflow handling;
+tokenizer scientific/dotted/slash tokens; `Error` equality operators; password hasher empty-hash handling; single-file
+truncation detection on open; outbox payload-hash ids and shared retry-policy validation; in-memory event-store
+validation; projection runtime names; directory single-writer enforcement; Provider.Sync metadata type/primary-key
+mapping and killed-sync recovery; README quick-start corrections; protocol deduplication; backup client
+integrity/kind parsing; `NetworkServer` gRPC-port startup guard; ADO.NET factory registration; EF Core
+concurrency-token predicates and zero-row concurrency exceptions; FluentMigrator SQLite generator registration. The
+documentation audit updated active docs, package READMEs and examples so resolved behaviour no longer appears as a
+current shortcoming. All 38 issues are closed and CI (Windows/macOS/Ubuntu Build and Test, Coverage, Locale, Server
+Compatibility Smoke, CodeQL, Codecov patch) and SonarCloud are green — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.23]`.
 
-The **current release is `2.3.22` (2026-12-29)** — **PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity**.
+The **previous release was `2.3.22` (2026-12-29)** — **PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity**.
 PostgreSQL-wire sessions now require TLS and password authentication (GHSA-7fhm-ff59-2gx2) and support
 SCRAM-SHA-256; role/tenant/database-grant authorization and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp),
 and single-file wire `ROLLBACK` discards writes and DDL. SQL/JSON ships constructors, accessors, aggregates, path
@@ -444,7 +446,7 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 - ✅ `#122` Runtime tenant database provisioning APIs (gRPC + REST) — completed and closed.
 - ✅ `#121` Tenant catalog in master database for SaaS lifecycle metadata — completed and closed.
 
-## Roadmap / TODO (v2.3.22)
+## Roadmap / TODO (v2.3.23)
 
 - [x] **Close UPDATE/DELETE gap vs SQLite — delivered by Spec 019 epic #1116** (v2.3.22 provisional
   fair-PK product-default encrypted arm: INSERT **1.14x**, READ **1.04x**, UPDATE **1.09x**, DELETE **1.79x**

@@ -1,6 +1,6 @@
 # SharpCoreDB.Graph.Advanced API Reference
 
-**Version:** 2.3.22 (guide lineage: Phase 12 complete)  
+**Version:** 2.3.23 (guide lineage: Phase 12 complete)
 **Target Framework:** .NET 11  
 **Language:** C# 15
 

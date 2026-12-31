@@ -1,4 +1,4 @@
-# SharpCoreDB.CQRS Guide (v2.3.22)
+# SharpCoreDB.CQRS Guide (v2.3.23)
 
 This guide documents the optional `SharpCoreDB.CQRS` package and how to use it with SharpCoreDB Event Sourcing.
 
@@ -21,9 +21,9 @@ At a package level, `SharpCoreDB.CQRS` is responsible for:
 
 `SharpCoreDB.CQRS` does not persist event streams and it does not execute projections. Those responsibilities stay in `SharpCoreDB.EventSourcing` and `SharpCoreDB.Projections`.
 
-## v2.3.22 Highlights
+## v2.3.23 Highlights
 
-The `2.3.22` synchronized release aligns the CQRS package and documentation with the current .NET 11 / C# 15 line. The shipped surface includes persistent outbox storage, retry and dead-letter metadata, the hosted outbox worker, the aggregate-to-outbox bridge, and the event-sourcing companion packages (`SharpCoreDB.EventSourcing`, `SharpCoreDB.Projections`). Historical `v1.9.5` release notes remain in the changelog.
+The `2.3.23` synchronized release aligns the CQRS package and documentation with the current .NET 11 / C# 15 line. The shipped surface includes persistent outbox storage, retry and dead-letter metadata, the hosted outbox worker, the aggregate-to-outbox bridge, and the event-sourcing companion packages (`SharpCoreDB.EventSourcing`, `SharpCoreDB.Projections`). Historical `v1.9.5` release notes remain in the changelog.
 
 ## Quickstart
 
@@ -56,7 +56,7 @@ Non-goals:
 ## 2. Installation
 
 ```bash
-dotnet add package SharpCoreDB.CQRS --version 2.3.22
+dotnet add package SharpCoreDB.CQRS --version 2.3.23
 ```
 
 ---

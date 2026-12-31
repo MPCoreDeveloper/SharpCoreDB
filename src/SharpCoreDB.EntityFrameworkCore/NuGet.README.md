@@ -1,6 +1,6 @@
-# SharpCoreDB.EntityFrameworkCore 2.3.22
+# SharpCoreDB.EntityFrameworkCore 2.3.23
 
-> Current package version **2.3.22**; the release notes below describe the version they name.
+> Current package version **2.3.23**; the release notes below describe the version they name.
 **Entity Framework Core Provider for SharpCoreDB**
 
 Full EF Core integration with SharpCoreDB's encryption and performance for modern .NET applications.
@@ -11,14 +11,14 @@ Full EF Core integration with SharpCoreDB's encryption and performance for moder
 - Root cause was missing Guid normalization during INSERT parameter binding (now aligned with DateTime handling).
 - The recommended pattern now works reliably with Guid primary keys and foreign keys.
 
-## Patch updates in v2.3.22
+## Patch updates in v2.3.23
 
--  **EF Core 11 provider parity in 2.3.22** - JSON columns (`ToJson`) and SQL/JSON translations (`JsonPathExists`, `JsonContains`), vector mapping (`float[]`/VECTOR, `HasVectorIndex`, `VectorDistance`, `VectorSearch`/`WithApproximate`), temporal period properties, complex types, ordered string aggregation (`LISTAGG`), the full migrations generator and type/member translation parity (#944-#950, #1035, #1078-#1079, #1082).
--  Aligned package metadata and version references to the synchronized 2.3.22 release line.
+-  **EF Core concurrency tokens and native Guid navigation in 2.3.23** - `IsConcurrencyToken`/`[ConcurrencyCheck]` values join the `UPDATE`/`DELETE` predicate and zero affected rows raise `DbUpdateConcurrencyException` (#1219); Guid-key `Include`, filtered navigation `Any()` and `AsSplitQuery()` work natively.
+-  Aligned package metadata and version references to the synchronized 2.3.23 release line.
 
 ## Features
 
--  Inherits the engine changes of SharpCoreDB v2.3.22
+-  Inherits the engine changes of SharpCoreDB v2.3.23
 -  Entity Framework Core integration
 -  Enterprise distributed features support
 -  Zero breaking changes
@@ -61,12 +61,12 @@ var users = await context.Users.Where(u => u.IsActive).ToListAsync();
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.22
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.23
 ```
 
-**Requires:** SharpCoreDB v2.3.22+, EntityFrameworkCore v8.0+
+**Requires:** SharpCoreDB v2.3.23+, EntityFrameworkCore v8.0+
 
 ---
 
-**Version:** 2.3.22 | **Status:**  Production Ready
+**Version:** 2.3.23 | **Status:**  Production Ready
 

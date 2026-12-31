@@ -51,8 +51,8 @@ multi-file layout (`DirectoryStorageProvider`). Both are first-class in the 2.1 
 ## 📊 Performance
 
 The format is what makes the measured numbers possible, and the measured numbers live in one place:
-[`../manual/performance.md`](../manual/performance.md) §7.1/§7.14 (current v2.3.22 status) and
-[`../BENCHMARK_RESULTS.md`](../BENCHMARK_RESULTS.md) (dated historical reports). The current v2.3.22
+[`../manual/performance.md`](../manual/performance.md) §7.1/§7.14 (current v2.3.23 status) and
+[`../BENCHMARK_RESULTS.md`](../BENCHMARK_RESULTS.md) (dated historical reports). The current v2.3.23
 publication reports, on the product-default encrypted fair-`INTEGER PRIMARY KEY` arm (`--pk-default`) and
 against SQLite in the same run (NOISY ARM64 box, warm-up + median of three 16-rep runs, provisional):
 

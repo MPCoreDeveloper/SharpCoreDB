@@ -246,7 +246,7 @@ dotnet run
 ## 📋 Requirements
 
 - **.NET 11** or higher (C# 15)
-- **SharpCoreDB** 2.3.22 (current synchronized package line)
+- **SharpCoreDB** 2.3.23 (current synchronized package line)
 - **Dotmim.Sync** v1.3.0+ (for the `sync/` examples only)
 - Database-specific providers (SQL Server, PostgreSQL, etc., for the sync examples)
 

@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.22 · 2026-12-31 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.23 · 2027-01-01 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -205,6 +205,13 @@ durability suite under concurrent writes (#913), advisory locks including shared
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.23 - issue sweep and documentation audit (2027-01-01)
+
+- **Issues #1181–#1184, #1186–#1222** Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC prepare/commit and shard validation, backup snapshot re-keying/counts and atomic temporary-target copies, Serilog sink ownership, Functional SQL predicates, analytics floating-point/overflow handling, tokenizer fixes, `Error` equality, password-hasher empty-hash handling, single-file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, `NetworkServer` gRPC-port startup guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator.
+- **Documentation** Active docs, package READMEs and examples audited so resolved behaviour no longer appears as a current shortcoming; historical records stay dated.
+
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) - `[2.3.23]`.
 
 ### v2.3.22 - PostgreSQL-wire security, SQL/JSON, EF Core 11 and parity (2026-12-29)
 
@@ -536,9 +543,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.22)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.23)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.22**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.23**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

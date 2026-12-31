@@ -1,11 +1,11 @@
 # SharpCoreDB NuGet Package
 
-This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.22 line).
+This package is part of SharpCoreDB, a high-performance embedded database for .NET 11 (`net11.0`, the 2.3.23 line).
 
-## What's New in v2.3.22
+## What's New in v2.3.23
 
-- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults and Dapper/health-check wiring (unchanged in 2.3.22).
-- Inherits the 2.3.22 engine improvements (PostgreSQL-wire security, SQL/JSON, EF Core 11 parity, DiskANN/vector indexing, covering and filtered indexes and single-file rollback race fixes).
+- **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` now registers the SQLite SQL generator and SharpCoreDB migration processor automatically (#1221); Dapper/health-check wiring is unchanged.
+- Inherits the 2.3.23 engine improvements (the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit).
 - Zero breaking changes.
 
 ## Documentation
@@ -16,15 +16,15 @@ For full documentation, see: https://github.com/MPCoreDeveloper/SharpCoreDB/blob
 
 See the main repository for usage examples.
 
-# SharpCoreDB.Extensions 2.3.22
+# SharpCoreDB.Extensions 2.3.23
 **Dapper Integration and ASP.NET Core Extensions**
 
 Dapper ORM integration and ASP.NET Core health check extensions for SharpCoreDB.
 
-##  What's New in v2.3.22
+##  What's New in v2.3.23
 
--  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` keeps its SQLite-compatible generator/processor defaults (unchanged in 2.3.22)
--  Inherits the 2.3.22 engine improvements (PostgreSQL-wire security, SQL/JSON, EF Core 11 parity, DiskANN/vector indexing, covering and filtered indexes and single-file rollback race fixes).
+-  **FluentMigrator**: `AddSharpCoreDBFluentMigrator()` now registers the SQLite SQL generator and SharpCoreDB migration processor automatically (#1221), so no separate `AddSQLite()` call is required.
+-  Inherits the 2.3.23 engine improvements (the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit).
 -  `Microsoft.Extensions.Logging.Abstractions` updated to 10.0.7
 -  Zero breaking changes
 
@@ -80,12 +80,12 @@ var userId = connection.QuerySingle<int>(
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Extensions --version 2.3.22
+dotnet add package SharpCoreDB.Extensions --version 2.3.23
 ```
 
-**Requires:** SharpCoreDB v2.3.22+
+**Requires:** SharpCoreDB v2.3.23+
 
 ---
 
-**Version:** 2.3.22 | **Status:**  Production Ready
+**Version:** 2.3.23 | **Status:**  Production Ready
 
