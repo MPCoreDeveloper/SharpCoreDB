@@ -222,18 +222,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
 
         try
         {
-        if (storageProvider is null)
-        {
-            if (!isReadOnly && this.config.ConcurrencyMode != ConcurrencyMode.MultiWriter)
-            {
-                ReserveDirectoryWriterSlot();
-            }
-
-            _databaseFileLock = DatabaseFileLock.Acquire(
-                DatabaseFileLock.ForDirectory(_dbPath),
-                _dbPath,
-                mayCreate: !isReadOnly);
-        }
+        AcquireDirectoryFileLock(isReadOnly, storageProvider);
 
         var crypto = services.GetRequiredService<ICryptoService>();
         
@@ -1409,6 +1398,24 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         _databaseFileLock = null;
 
         ReleaseDirectoryWriterReservation();
+    }
+
+    private void AcquireDirectoryFileLock(bool isReadOnly, IStorageProvider? storageProvider)
+    {
+        if (storageProvider is not null)
+        {
+            return;
+        }
+
+        if (!isReadOnly && this.config.ConcurrencyMode != ConcurrencyMode.MultiWriter)
+        {
+            ReserveDirectoryWriterSlot();
+        }
+
+        _databaseFileLock = DatabaseFileLock.Acquire(
+            DatabaseFileLock.ForDirectory(_dbPath),
+            _dbPath,
+            mayCreate: !isReadOnly);
     }
 
     private void ReleaseDirectoryWriterReservation()
