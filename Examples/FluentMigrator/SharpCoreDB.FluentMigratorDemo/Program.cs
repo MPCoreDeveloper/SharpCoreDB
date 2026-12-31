@@ -41,11 +41,10 @@ container.AddSingleton(database);
 container.AddSharpCoreDB();
 
 // Register FluentMigrator with the SharpCoreDB processor.
-// AddSQLite() registers the SQLite SQL generator that SharpCoreDB uses internally.
-// Migrations are discovered from this assembly automatically.
+// AddSharpCoreDBFluentMigrator registers the SQLite SQL generator and SQLite-compatible
+// processor defaults automatically (#1221). Migrations are discovered from this assembly.
 container.AddSharpCoreDBFluentMigrator(runner =>
-    runner.AddSQLite()
-          .ScanIn(typeof(M001_InitialSchema).Assembly).For.Migrations());
+    runner.ScanIn(typeof(M001_InitialSchema).Assembly).For.Migrations());
 
 // Add console logging so migration progress is visible
 container.AddLogging(logging =>

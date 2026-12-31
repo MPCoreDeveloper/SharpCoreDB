@@ -167,10 +167,15 @@ writes both clauses exactly as declared — `total DECIMAL GENERATED ALWAYS AS (
 
 ## 9.8 Transactions
 
-`rpc BeginTransaction` opens a **real** storage transaction on the shared engine — `CommitTransaction` persists
-it and `RollbackTransaction` discards it — so a client's statements run inside it instead of autocommitting
-(#560). Only one storage transaction can be open per database at a time; a second `BeginTransaction` answers
-`FAILED_PRECONDITION`.
+`rpc BeginTransaction` opens a session transaction; `CommitTransaction` persists it and `RollbackTransaction`
+discards it. The concurrency model depends on the hosted database's `ConcurrencyMode`:
+
+- **`SingleWriter` (default)** — begin is logical, so two sessions can begin at the same time. The first write takes
+  the per-database `DatabaseTransactionGate` and opens the single storage transaction; other statements wait for it
+  (bounded, 10 s) and then fail with `TransactionBusy` / SQLSTATE `55P03`. This is the #564 slice-1 model.
+- **`MultiWriter`** (directory layout only) — tables live on the MVCC store; each session's transaction is its own
+  `IMvccTransaction` with snapshot reads and per-row first-committer-wins conflicts (`40001`, gRPC `Aborted`). Sessions
+  run concurrently without taking the single-writer gate.
 
 A transaction never outlives its session. `SessionManager.RemoveSessionAsync` rolls an active transaction back
 before dropping the session, so **every** removal path behaves the same: the explicit `Disconnect` RPC, the
@@ -179,7 +184,7 @@ that disappears without `Disconnect` (crash, killed process, dropped network) th
 database in batch mode and block the next client's `BeginTransaction` with *"Batch update already active."*
 (#563). The recovery bound for a vanished client is the 30-minute session timeout.
 
-> Per-session concurrency — two sessions holding independent transactions at the same time — needs a
-> storage-engine change (the buffer and WAL are single-transaction today). The options and trade-offs are in
-> [`PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md).
+For the full transaction API, gate behaviour, PostgreSQL-wire mapping and placement guidance see
+[`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](../cqrs/EXTERNAL_API_TRANSACTIONS.md) §4 and
+[`PER_SESSION_TRANSACTION_ISOLATION.md`](../server/PER_SESSION_TRANSACTION_ISOLATION.md).
 

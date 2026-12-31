@@ -460,9 +460,10 @@ which is why it is `admin` only.
 - `activeQueries` is **live**: an entry exists only while the call is executing (recorded around the engine call, removed
   when it returns), so an idle server returns an empty list.
 - `sqlPreview` is truncated to 160 characters and flattened to one line — never the whole statement.
-- `transactionConflicts` is this engine's only "lock wait": one storage transaction per database (#560), so a second
-  `BeginTransaction` is **refused** rather than queued. The list keeps the last 50 refusals, in memory only — a durable
-  trail is the audit stream (#576).
+- `transactionConflicts` records a write that waited on another open transaction in `SingleWriter` mode until the
+  per-database gate timed out (10 s → `TransactionBusy` / SQLSTATE `55P03`); in `MultiWriter` mode a concurrent
+  same-row write fails immediately with an MVCC conflict (`MvccWriteConflictException` / `40001`). The list keeps the
+  last 50 conflicts, in memory only — a durable trail is the audit stream (#576).
 - `blockedBySession` is filled only when the holder can be identified; it is empty rather than guessed.
 - Covered by `ManagementActivityTests`. There is **no gRPC counterpart yet**; every RPC that exists is listed in
   [`GRPC_CAPABILITY_MATRIX.md`](GRPC_CAPABILITY_MATRIX.md).

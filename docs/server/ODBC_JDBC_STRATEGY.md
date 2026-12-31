@@ -148,7 +148,7 @@ The following binary protocol features are required for driver compatibility:
 | `COPY` protocol | ⚠️ Partial | Basic COPY supported |
 | Cursor support | ⚠️ Partial | Forward-only |
 | Large objects (lo_*) | ❌ Not planned | Not in roadmap |
-| `LISTEN/NOTIFY` | ❌ Not planned | Event sourcing covers use case |
+| `LISTEN/NOTIFY` | ✅ Implemented | PostgreSQL-wire `LISTEN`/`UNLISTEN`/`NOTIFY`/`pg_notify` with transactional delivery (issue #915, 2.3.18) |
 
 ### Performance Impact
 

@@ -524,9 +524,10 @@ var db = new Database(
 
 ### Access Control
 
-Single-file mode has **no in-database user management**: `CreateUser` / `Login` on
-`DatabaseExtensions` throw `NotSupportedException` ("User management is not supported in single-file
-mode"). Access control therefore sits at the process and deployment boundary:
+Single-file mode supports the same in-database user store as directory mode: `CreateUser`, `Login`,
+`UserExists`, `GetUsers`, `DeleteUser` and `ChangeUserPassword` work on both layouts. In a `.scdb` file the store lives
+in the encrypted `sys:users` block and travels with a migration (see [`docs/manual/database.md`](../manual/database.md) ›
+*Database users*). For deployments that also need process and network boundaries:
 
 - the encryption key comes from the master password, so whoever holds the password holds the data
 - file-system ACLs on the `.scdb` file are the access control for local deployments
@@ -602,7 +603,8 @@ Console.WriteLine($"1000 inserts: {sw.ElapsedMilliseconds}ms");
 
 ### DON'T ❌
 
-1. **Don't** open multiple Database instances for same file
+1. **Don't** open multiple read-write Database instances for same file: the second handle is rejected with
+   `DatabaseInUseException` (close the first handle before reopening; read-only readers can coexist with a writer)
 2. **Don't** drop to `DurabilityMode.Async` unless losing the last commits is acceptable to you
 3. **Don't** skip backups before maintenance
 4. **Don't** use string concatenation for SQL (SQL injection)

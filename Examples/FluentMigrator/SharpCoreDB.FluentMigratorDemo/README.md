@@ -36,9 +36,10 @@ dotnet run --project Examples/FluentMigrator/SharpCoreDB.FluentMigratorDemo
 services.AddSingleton(database);           // IDatabase — embedded single-file
 services.AddSharpCoreDB();
 
+// AddSharpCoreDBFluentMigrator registers the SQLite generator and SQLite-compatible processor defaults
+// automatically (#1221); no explicit AddSQLite() call is required.
 services.AddSharpCoreDBFluentMigrator(runner =>
-    runner.AddSQLite()                     // registers the SQLite SQL generator (required)
-          .ScanIn(typeof(MyMigration).Assembly).For.Migrations());
+    runner.ScanIn(typeof(MyMigration).Assembly).For.Migrations());
 ```
 
 Then resolve and run:

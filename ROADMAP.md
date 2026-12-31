@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.22 · 2026-12-29 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.22 · 2026-12-31 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -27,38 +27,33 @@
 ## Server Mode: Scope and Direction
 
 **Server mode targets (A):** `SharpCoreDB.Server` hosts one or more databases for .NET applications that have
-outgrown a single process — a few services, modest write concurrency — with the security and operations story
-around them (TLS, RBAC, tenants, backups, metrics). It is **not** a drop-in for concurrent-write PostgreSQL
-workloads (B); the concurrency paragraph below says why.
+outgrown a single process — a few services, overlapping write transactions and optional multi-writer databases — with
+the security and operations story around them (TLS, RBAC, tenants, backups, metrics). The shape is a deliberately
+**optional RDBMS**, Firebird-style: the same engine, the same database file and the same SQL, embedded in your process
+or served over the network — with SQL Server's operating furniture (`master`, `model`, `msdb`, `tempdb`, logins,
+roles, grants, backups). `Server:Databases` is a list: each hosted database is its own `DatabaseInstance` with its own
+engine and its own concurrency mode, next to the system databases and the per-tenant databases a tenant gets
+provisioned with.
 
-The shape is a deliberately **optional RDBMS**, Firebird-style: the same engine, the same database file and the
-same SQL, embedded in your process or served over the network — with SQL Server's operating furniture
-(`master`, `model`, `msdb`, `tempdb`, logins, roles, grants, backups). `Server:Databases` is a list: each hosted
-database is its own `DatabaseInstance` with its own engine and its own transaction gate, next to the system
-databases and the per-tenant databases a tenant gets provisioned with.
+**What that means for concurrency:**
 
-**What that means for concurrency (read before choosing server mode):**
+- Writes serialize **per database** in the default `SingleWriter` mode: two databases on one server write in parallel.
+  Within one `SingleWriter` database there is one open storage transaction: `BeginTransaction` is logical (two sessions
+  can begin concurrently), the first write takes `DatabaseTransactionGate`, and every other statement waits for it to
+  commit or roll back (bounded 10 s, then `TransactionBusy` / SQLSTATE `55P03`). See
+  [`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](docs/cqrs/EXTERNAL_API_TRANSACTIONS.md) §4.4.
+- `ConcurrencyMode.MultiWriter` (directory layout only) puts tables on the MVCC store: each session's transaction is
+  its own `IMvccTransaction`, reads use a pinned snapshot, and overlapping writers are resolved with per-row
+  first-committer-wins conflicts (`MvccWriteConflictException`, gRPC `Aborted`, SQLSTATE `40001`). Multiple databases
+  on one server can each choose their own mode.
+- For workloads needing PostgreSQL's wider ecosystem (extensions, tooling, replication products), PostgreSQL remains
+  the right choice; for embedded-to-network .NET deployments with optional multi-writer databases, SharpCoreDB server
+  supports both modes.
 
-- Writes serialize **per database**, not per server: two databases on one server write in parallel; two sessions
-  writing the same database do not.
-- Within one database there is one open storage transaction: the first write of a transaction takes
-  `DatabaseTransactionGate` and every other statement — reads included, transactional or not — waits for it to
-  commit or roll back (slice 1 of #564, `docs/server/PER_SESSION_TRANSACTION_ISOLATION.md`).
-- A per-session buffered overlay (#613, slice 2) shortens that window but still serializes commit. Truly parallel
-  write transactions (goal B) need a concurrent / MVCC storage engine and are a research item, not a release
-  target.
-- If your workload needs parallel writers inside one database today — an outbox, a job queue, shared-table
-  multi-tenancy — PostgreSQL is the right choice.
-
-**Tracked follow-ups from discussion [#907](https://github.com/MPCoreDeveloper/SharpCoreDB/discussions/907):**
-
-| Issue | Priority | What |
-|---|---|---|
-| [#912](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/912) | p2 | `NoticeResponse` when a row-locking clause (`FOR UPDATE`, `SKIP LOCKED`, …) is dropped |
-| [#913](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/913) | p2 | Published kill -9 / restart durability suite under concurrent writes |
-| [#914](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/914) | p3 | Advisory locks: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` first, session-scoped later |
-| [#915](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/915) | p3 | `LISTEN` / `NOTIFY` — scoped design (same-server sessions, transactional delivery) |
-| [#916](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/916) | p3 | RLS policies through SQL (`CREATE POLICY`) — design: model, scope and migration story |
+**Follow-ups from discussion [#907](https://github.com/MPCoreDeveloper/SharpCoreDB/discussions/907)** — all
+delivered in 2.3.18: `NoticeResponse` for dropped row-locking clauses (#912), the published kill -9 / restart
+durability suite under concurrent writes (#913), advisory locks including shared variants and `pg_advisory_unlock_all`
+(#914, #920), `LISTEN`/`NOTIFY` with transactional delivery (#915), and SQL RLS policies via `CREATE POLICY` (#916).
 
 ---
 
@@ -462,9 +457,11 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   backups with retention (#572, #612).
 - ✅ **Operate surface** — live activity (`GetActivity`, #573), `EXPLAIN` (`Explain`, #569), the security-audit stream
   (`GetSecurityAudit`, #576), the capability contract (`GrpcCapabilityContract`, #575), queryable views (#570),
-  constraint/DDL metadata and per-session transactions (#564 slice 1 + the buffered overlay).
-- ✅ **Studio parity** — all 32 gRPC RPCs implemented, and SCDMS's capability ids verified one by one; the two
-  standing limits are documented (one storage transaction per database, #564; the stale `AssemblyVersion`).
+  constraint/DDL metadata and per-session transactions (#564 slice 1 + the buffered overlay #613), extended by
+  `MultiWriter` MVCC server transactions (#917).
+- ✅ **Studio parity** — all 32 gRPC RPCs implemented, and SCDMS's capability ids verified one by one; per-session
+  transactions are documented in [`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](docs/cqrs/EXTERNAL_API_TRANSACTIONS.md) §4.4
+  (`SingleWriter` gate or `MultiWriter` MVCC), and the engine assembly identity carries its declared version.
 
 
 ### Vector and artifact round (2.2 – 2.3)

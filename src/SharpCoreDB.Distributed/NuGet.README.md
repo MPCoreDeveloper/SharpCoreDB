@@ -24,16 +24,16 @@ SharpCoreDB.Distributed extends SharpCoreDB with enterprise-scale distributed ca
 ```csharp
 using SharpCoreDB.Distributed.Sharding;
 
-// Register shards and route by a shard key
+// Create a shard through ShardOperations: it validates the connection string, registers the
+// shard, tests connectivity and initializes the database before marking the shard Online.
 var shardManager = new ShardManager();
-shardManager.RegisterShard("shard-1", "Path=shard1.scdb;Password=changeme", isMaster: true);
+var router = new ShardRouter(shardManager, new HashShardKey("UserId"));
+var operations = new ShardOperations(shardManager, router);
+
+await operations.CreateShardAsync("shard-1", "Path=shard1.scdb;Password=changeme", isMaster: true);
 shardManager.RegisterShard("shard-2", "Path=shard2.scdb;Password=changeme");
 
-var router = new ShardRouter(shardManager, new HashShardKey("UserId"));
 var shardId = router.GetShardForValue(42);
-
-var operations = new ShardOperations(shardManager, router);
-await operations.CreateShardAsync("shard-1", "Path=shard1.scdb;Password=changeme", isMaster: true);
 ```
 
 ## Features

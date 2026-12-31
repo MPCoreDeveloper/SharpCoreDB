@@ -26,8 +26,10 @@ compressed metadata. Ideal for portable/app-store scenarios.
 using var db = factory.Create(@"C:\data\appdb.scdb", masterPassword: "s3cret!");
 ```
 
-> **Limitation:** single-file mode supports a subset of SQL (no cross-file/multi-db queries).
-> See [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md).
+> Both layouts share the same `SqlParser` for DML and SELECT; the measured parity matrix and the remaining
+> layout-specific differences (for example, a `JOIN` against a view and the absence of physical secondary index
+> objects on `.scdb`) are recorded in
+> [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](../storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
 ### Columnar storage (per table)
 
@@ -220,9 +222,9 @@ cannot be replayed.
 
 | Situation | Behaviour |
 |---|---|
-| Two handles on a **directory** database, one process | Coherent: mutations are serialized per document and re-read inside the gate, so deleting a user through one handle is not undone by a write from the other |
-| Two handles on a **`.scdb`** file, one process | Manage users through **one** handle: a live second handle cannot see the first one's write at all (the provider's block registry is per instance — true for tables too) and picks the changes up when it is opened |
-| Two **processes** | Last-writer-wins on both layouts; coordinate outside the database (or give each its own database) |
+| Two read-write handles on a **directory** database, one process | Rejected with `DatabaseInUseException` in the default `SingleWriter` mode; with `ConcurrencyMode.MultiWriter` multiple handles can coexist and mutations are serialized per document and re-read inside the gate, so deleting a user through one handle is not undone by a write from the other |
+| Two read-write handles on a **`.scdb`** file, one process | Rejected with `DatabaseInUseException` (single-file is single-writer); manage users through one write handle. A read-only handle beside the writer sees committed changes |
+| Two **processes** | The cross-process lock allows one read-write writer at a time; the second process is refused with `DatabaseInUseException`. After the writer closes, a new open sees the committed document |
 
 > The user store is a **soft** authorization layer: it separates the applications and clients that share a database, not
 > people who already know the master password — anyone with it can decrypt the file.
@@ -251,7 +253,12 @@ after a reopen. Full syntax and boundaries:
 
 ## 3.5 Concurrency & threading model
 
-- Multiple concurrent readers are supported; writers are serialized per database
+- Multiple concurrent readers are supported, including read-only handles beside a writer
+- In the default `SingleWriter` mode, writers are serialized per database and a second read-write handle for a
+  directory database in the same process is rejected with `DatabaseInUseException` (a single-file second
+  read-write handle is rejected the same way); close the first handle before opening another
+- `ConcurrencyMode.MultiWriter` (directory layout only) puts tables on the MVCC store, allowing overlapping
+  writers with per-row first-committer-wins conflicts (`MvccWriteConflictException`) and snapshot readers
 - `ReadWriteLock` with upgradable semantics; the v2.0 `LookupPositionsUnsafe` fast path
   documents its write-lock contract explicitly
 - Use `db.Flush()` + `db.Dispose()` in proper order; dispose of `IDatabase` deterministically
@@ -307,8 +314,8 @@ Two modes, and the mode names the guarantee:
 
 | Mode | What it does | Guarantee |
 |------|--------------|-----------|
-| `BackupMode.LogicalCopy` (default) | Replays the schema as DDL, copies the rows with SQL and replays the catalogue (views, declared indexes, procedures, CHECK constraints, user store, auto-increment counters). Either layout, either direction, a different target password. | A new, portable, constraint-checked database. Cost is O(rows); needs both passwords. Works while the source is open. |
-| `BackupMode.Snapshot` | Copies the `.scdb` file verbatim, under an exclusive handle on the source. | Consistent by construction, and O(file). **Refused** while another handle has the database open, and **refused** for a directory database (there is no whole-database handle to serialize against, so a file copy could capture a write in progress). The refusal names the reason and points at `LogicalCopy`. |
+| `BackupMode.LogicalCopy` (default) | Replays the schema as DDL, copies the rows with SQL and replays the catalogue (views, declared indexes, procedures, CHECK constraints, user store, auto-increment counters). Either layout, either direction, a different target password. | A new, portable, constraint-checked database. Cost is O(rows); needs both passwords. Works while the source is open. Writes to a temporary sibling path and moves the target into place only when complete, so a failed or killed backup leaves no partial target (issue #1188). |
+| `BackupMode.Snapshot` | Copies the `.scdb` file verbatim under an exclusive handle on the source, re-keys the copy to `targetPassword` when it differs from `sourcePassword`, verifies the copy opens, and reports its table and row counts. | Consistent by construction, and O(file). **Refused** while another handle has the database open, and **refused** for a directory database (there is no whole-database handle to serialize against, so a file copy could capture a write in progress). The refusal names the reason and points at `LogicalCopy`. The copy is built at a temporary sibling path and moved into place only when complete (issues #1187, #1188). |
 
 A caller that already holds the database open does not need its path:
 `factory.CreateBackup(db, targetPath, targetPassword)` performs the same logical copy through the live handle.

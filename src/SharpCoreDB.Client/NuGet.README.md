@@ -21,7 +21,10 @@
   `RestoreBackupAsync` and `VerifyBackupAsync` ride the connection's own channel, TLS configuration and bearer token,
   with typed `BackupKind`/`BackupDescriptor`/`RestoreOutcome`/`BackupVerificationOutcome`, the differential `baseId`
   rule checked locally, one documented `BackupPermissionException` for the administrator-only refusal (issue #659) and
-  `BackupIntegrityException` when a backup fails its checksum/test-restore (audit #10).
+  `BackupIntegrityException` when a backup fails its checksum/test-restore (audit #10). `VerifyBackupAsync` throws
+  `BackupIntegrityException` when the server reports `ChecksumVerified=false` or `TestRestoreValidated=false` for a
+  requested test restore (#1212). `BackupKindNames.Parse` rejects unknown non-empty wire kinds with `ArgumentException`;
+  list responses keep an unknown wire kind in `RawKind` and display it as `Full` (#1213).
 
 ## Features
 

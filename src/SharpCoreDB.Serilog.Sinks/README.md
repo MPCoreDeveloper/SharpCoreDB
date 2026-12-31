@@ -5,7 +5,7 @@
 
   **High-Performance Serilog Sink for SharpCoreDB**
 
-  **Version: 1.9.1 (Phase 9.2)
+  **Version:** 2.3.22
   **Status:** Production Ready
 
   [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -34,6 +34,9 @@ Serilog sink package for `SharpCoreDB`.
 - Supports async logging pipelines
 - Can benefit from SharpCoreDB encryption at rest
 - Integrates with standard Serilog configuration flows
+- The path-based `WriteTo.SharpCoreDB(path: …, password: …)` overload owns its database and flushes/disposes it on
+  `Log.CloseAndFlush()`/dispose, so the log database reopens cleanly without a locked `*.txn.bak` (#1189; pinned by
+  `SerilogSinkReopenIssue1189Tests`)
 
 ## Changes in v2.3.22
 

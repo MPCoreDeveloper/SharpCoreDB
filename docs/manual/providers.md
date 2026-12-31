@@ -53,11 +53,19 @@ var columnsTable = conn.GetSchema("Columns", ["users"]);     // TABLE_NAME, COLU
 `GetSchema("Columns")` deliberately stays the **standard** ADO.NET shape — it does not carry key flags; read
 those from `IMetadataProvider` (route 1) or `PRAGMA table_info` (`pk` column, route 2).
 
+**Factory registration.** Loading `SharpCoreDB.Data.Provider` registers `SharpCoreDBProviderFactory.Instance` under
+the invariant name `SharpCoreDB` through a module initializer (#1218), so
+`DbProviderFactories.GetFactory("SharpCoreDB")` works without a manual `RegisterFactory` call;
+`AddSharpCoreDBDataProvider(...)` registers both `SharpCoreDB` and `SharpCoreDB.Data.Provider`.
+
 ## 10.2 EF Core provider (`SharpCoreDB.EntityFrameworkCore`)
 
 - Full `IQueryable` LINQ support, migrations, Guid/ULID keyed entities
-- Stable relationship materialization (two-query pattern) for navigation properties
-- 22/22 integration tests including end-to-end seed CRUD
+- Native `Include` + filtered navigation queries and `AsSplitQuery()` for Guid keys (the earlier two-query
+  workaround is optional; see [`Guid-Navigation-Support.md`](../efcore-provider/Guid-Navigation-Support.md))
+- Concurrency tokens (`IsConcurrencyToken()` / `[ConcurrencyCheck]`) are included in `UPDATE`/`DELETE` predicates
+  and a zero-row update/delete throws `DbUpdateConcurrencyException` (#1219)
+- 338/338 EF Core tests including end-to-end seed CRUD
 
 ```csharp
 services.AddDbContext<AppContext>(o =>

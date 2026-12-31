@@ -1,24 +1,24 @@
-# Guid Key + Navigation Support in SharpCoreDB.EntityFrameworkCore
+# Guid Key + Navigation Support in SharpCoreDB.EntityFrameworkCore (Resolved)
 
-**Status:** In Progress (Bug Identified)  
-**Priority:** High  
-**Target Version:** 1.10.0+  
-**Last Updated:** 2025-02-28
+**Status:** ✅ Resolved — native `Include` and navigation filters work with Guid keys
+**Last Updated:** 2026-12-31
 
 ---
 
 ## Overview
 
-This document tracks the effort to make the `SharpCoreDB.EntityFrameworkCore` provider fully support common and recommended EF Core patterns when entities use **Guid** (or other non-integer) primary keys, especially when combined with:
+This document records the resolution of Guid-key navigation support in the `SharpCoreDB.EntityFrameworkCore` provider.
+The provider supports the common EF Core patterns when entities use **Guid** (or other non-integer) primary keys,
+including:
 
 - `.Include(x => x.Navigation)`
 - `.Where(x => x.Navigation.Any(...))`
 - `.Contains<Guid>()` filters
 - Both normal `Include` and `AsSplitQuery()` strategies
 
-## Problem Statement
+## Historical problem (resolved)
 
-As of version 1.9.0, the following pattern fails or produces incorrect results when the principal entity uses a `Guid` primary key:
+In version 1.9.0 the following pattern could fail or produce incorrect results when the principal entity used a `Guid` primary key:
 
 ```csharp
 await dbContext.Companies
@@ -33,39 +33,30 @@ await dbContext.Companies
 - `FormatException` (e.g., trying to convert Title strings to Boolean)
 - `Where(...Any())` returning zero results even when data exists
 
-**Root Cause:**  
-Incomplete / fragile handling in `SharpCoreDBDataReader` and query result shaping when EF Core generates JOINs or split queries for navigation properties on Guid-keyed entities.
+**Root cause:** incomplete/fragile handling in `SharpCoreDBDataReader` and query result shaping when EF Core generated JOINs or split queries for navigation properties on Guid-keyed entities. It was a SharpCoreDB provider issue, not an EF Core bug.
 
-This is **not** a Microsoft EF Core bug — it is a limitation in our custom provider.
+## Current Status (resolved)
 
-## Current Status
-
-| Area                        | Status          | Notes |
-|----------------------------|-----------------|-------|
-| Basic CRUD with Guid keys  | ✅ Working     | `TestGuidEntity` tests pass |
-| Simple `Include` (no filter) | ⚠️ Partial    | Works in some cases, fragile |
-| `Include` + `Where(...Any())` | ❌ Broken     | Main issue reported |
-| `AsSplitQuery()` + Guid    | ❌ Broken     | Also affected |
-| `Contains<Guid>()`         | ⚠️ Unreliable | Can trigger ordinal errors |
-| Data Reader (`SharpCoreDBDataReader`) | 🔧 Being hardened | See plan below |
+| Area | Status | Notes |
+|---|---|---|
+| Basic CRUD with Guid keys | ✅ Working | `TestGuidEntity` tests pass |
+| Simple `Include` (no filter) | ✅ Working | Native Include materialization |
+| `Include` + `Where(...Any())` | ✅ Working | `GuidKeys_IdealIncludeAndAnyPattern_NowWorks` |
+| `AsSplitQuery()` + Guid | ✅ Working | `GuidKeys_IdealIncludeAndAnyPattern_AsSplitQuery_NowWorks` |
+| `Contains<Guid>()` | ✅ Working | Guid parameters normalized to `"D"` text |
+| Data Reader (`SharpCoreDBDataReader`) | ✅ Hardened | Defensive ordinal resolution and Guid materialization |
 
 ## Related Code & Tests
 
-- **Reproduction / Test Entities:**  
-  `tests/SharpCoreDB.EntityFrameworkCore.Tests/Integration/CompleteExampleIntegrationTests.cs`  
-  (`TestCompany`, `TestVacancy`, `TestCompanyVacancyDbContext`)
+- **Regression tests:** `tests/SharpCoreDB.EntityFrameworkCore.Tests/Integration/CompleteExampleIntegrationTests.cs`
+  (`TestCompany`, `TestVacancy`, `TestCompanyVacancyDbContext`, `GuidKeys_IdealIncludeAndAnyPattern_NowWorks`,
+  `GuidKeys_IdealIncludeAndAnyPattern_AsSplitQuery_NowWorks`)
+- **Reader tests:** `tests/SharpCoreDB.EntityFrameworkCore.Tests/Storage/SharpCoreDBDataReaderTests.cs`
+- **Concurrency tokens:** `tests/SharpCoreDB.EntityFrameworkCore.Tests/ConcurrencyTokenTests.cs`
+- **Seed data:** `tests/companies.vacancies.seed.json`
+- **Two-query helper (optional example):** `tests/SharpCoreDB.EntityFrameworkCore.Tests/Integration/CompanyVacancyRepository.cs`
 
-- **Recommended Workaround (current best practice):**  
-  `tests/SharpCoreDB.EntityFrameworkCore.Tests/Integration/CompanyVacancyRepository.cs`
-
-- **Seed Data Structure:**  
-  `tests/companies.vacancies.seed.json`
-
--  
-
-## Implementation Plan (Summary)
-
-The full detailed plan is registered in the repository planning system and mirrored in the GitHub issue.
+## Implementation Plan (delivered)
 
 ### High-Level Phases
 
@@ -89,51 +80,45 @@ The full detailed plan is registered in the repository planning system and mirro
    - Add more complex cases (filtered Includes, multiple navigations, deep graphs)
    - Run against real seed data
 
-5. **Phase 5 – Documentation & Release**
-   - Update EF Core provider README with supported patterns
-   - Add dedicated section on “Navigation Loading with Guid Keys”
-   - Remove or deprecate workarounds once fixed
+5. **Phase 5 – Documentation & Release** — completed: the EF Core provider README documents the supported patterns,
+   the dedicated Guid-key navigation section is in place, and the old workarounds are no longer required.
 
 ## Progress Log
 
 | Date       | Phase | Action | Status | Notes |
 |------------|-------|--------|--------|-------|
 | 2025-02-28 | -     | Bug reported + reproduction tests added | ✅ | `GetActiveWithVacanciesAsync_GuidKey_*` tests created |
-| 2025-02-28 | -     | Defensive improvements to reader | 🔧 | Partial – still hitting ordinal issues on complex Includes |
+| 2025-02-28 | -     | Defensive improvements to reader | ✅ | Initial hardening; completed by the native Guid/Include fixes listed below |
 | 2025-02-28 | -     | This tracking document created | ✅ | `docs/efcore-provider/Guid-Navigation-Support.md` |
 | 2025-02-28 | Phase 1 | Reader hardening + best-match ordinal logic | ✅ | No more hard crashes on Include |
 | 2025-02-28 | Root Cause | Identified in `BuildParameterDictionary` (missing Guid normalization) | ✅ | Guid FKs were not persisted as strings |
 | 2025-02-28 | Fix Applied | `Guid g => g.ToString("D")` normalization in EF Command | ✅ | Ideal pattern now works |
-| 2025-02-28 | Proper Fix | Guid mapped as text-backed with intent for ValueConverter | In Progress | Long-term architectural improvement |
+| 2025-02-28 | Proper Fix | Guid mapped as text-backed with ValueConverter support | ✅ Done | `GuidKeys_IdealIncludeAndAnyPattern_NowWorks` and `_AsSplitQuery_NowWorks` pass |
+| 2026-12-31 | Documentation audit | Resolved state recorded; stale workaround guidance removed | ✅ Done | This page now describes current behavior |
 
-## Workarounds (Until Fixed)
+## Supported patterns
 
-Use the pattern in `CompanyVacancyRepository.GetActiveWithVacanciesAsync()`:
+The native EF Core patterns work directly for Guid keys (`Include`, filtered navigation `Any()`, `Contains<Guid>()`
+and `AsSplitQuery()`). The separate-query helper in `CompanyVacancyRepository.GetActiveWithVacanciesAsync()` is a
+valid alternative when a caller explicitly prefers two separate queries.
 
-- Load companies + vacancies separately
-- Attach navigation in memory
-- Apply filter client-side
+## Acceptance Criteria (met)
 
-This is reliable today but not as elegant as the native EF Core pattern.
-
-## Acceptance Criteria
-
-- The ideal pattern shown in the **Problem Statement** returns correct results with Guid keys.
-- No more `Invalid column ordinal` or type conversion errors during Include materialization.
+- The ideal pattern returns correct results with Guid keys.
+- No `Invalid column ordinal` or type conversion errors during Include materialization.
 - Both `Include` and `AsSplitQuery()` paths are stable.
-- New tests using the clean one-liner pass in CI.
-- Workaround code can be simplified or removed.
+- Tests using the clean one-liner pass in CI.
+- The native one-liner is the supported route for Guid navigation queries.
 
 ## Related Issues / PRs
 
-- GitHub Issue: [To be linked after posting]
-- Plan: Registered in repository planning system (see `plan` tool output)
 - Test file: `CompleteExampleIntegrationTests.cs`
+- Also covered by the #1168–#1222 sweep (EF Core concurrency tokens, #1219), merged in PR #1225.
 
 ---
 
 **Owner:** SharpCoreDB Team  
-**Next Step:** Proceed to Phase 1 (Data Reader Hardening) once the GitHub issue is created and triaged.
+**Status:** Resolved and regression-tested
 
 ---
 

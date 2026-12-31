@@ -60,16 +60,21 @@ The SharpCoreDB Data Provider can be registered for use in:
 ### Option 1: Programmatic Registration (.NET 11+)
 **Note:** This registers the provider **only for your running application**. It is NOT available in SSMS or other tools.
 
-For modern .NET applications:
+**Automatic registration (since #1218):** loading the `SharpCoreDB.Data.Provider` assembly registers
+`SharpCoreDBProviderFactory.Instance` under the invariant name `SharpCoreDB` through a `[ModuleInitializer]`, so
+`DbProviderFactories.GetFactory("SharpCoreDB")` works without any manual call. Calling
+`services.AddSharpCoreDBDataProvider(...)` registers both `SharpCoreDB` and the `SharpCoreDB.Data.Provider` alias.
+
+If you want the legacy invariant name in a plain .NET application, register it manually:
 ```csharp
 using System.Data.Common;
 using SharpCoreDB.Data.Provider;
 
-// Register the provider
+// Optional: register the legacy alias; "SharpCoreDB" is already registered on assembly load.
 DbProviderFactories.RegisterFactory("SharpCoreDB.Data.Provider", SharpCoreDBProviderFactory.Instance);
 
-// Use the provider
-var factory = DbProviderFactories.GetFactory("SharpCoreDB.Data.Provider");
+// Use the automatically registered documented name
+var factory = DbProviderFactories.GetFactory("SharpCoreDB");
 using var connection = factory.CreateConnection();
 connection!.ConnectionString = "Path=C:\\data\\mydb.scdb;Password=secret";
 connection.Open();

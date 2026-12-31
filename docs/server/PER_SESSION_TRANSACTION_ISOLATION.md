@@ -1,6 +1,6 @@
-# Per-session transaction isolation — design note (tracked from #563)
+# Per-session transaction isolation — design note (historical, resolved)
 
-**Status:** Slice 1 implemented (logical begin + serialized write-transaction ownership) · **Tracked as [#564](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/564)** · Buffered read-through overlay deferred · **Multi-writer path (issue #917): `DatabaseInstanceConfiguration.ConcurrencyMode = MultiWriter` hosts the database on the MVCC store — a session's transaction is its own `IMvccTransaction` (`ClientSession.MvccTransaction`, driven by `Transactions/MvccSessionTransactions`), statements run inside `MvccContext.Use(...)`, a read at a pinned snapshot, and the gate is not taken at all; the gate model below is what a `SingleWriter` database still runs**
+**Status:** ✅ Resolved — issues #563, #564 and #613 are closed. Slice 1 (logical begin + serialized write-transaction ownership) and slice 2 (buffered read-through overlay) shipped, and `DatabaseInstanceConfiguration.ConcurrencyMode = MultiWriter` hosts the database on the MVCC store so each session's transaction is its own `IMvccTransaction` (`ClientSession.MvccTransaction`, driven by `Transactions/MvccSessionTransactions`), statements run inside `MvccContext.Use(...)`, reads use a pinned snapshot, and the single-writer gate is not taken. Current behaviour is documented in [`docs/cqrs/EXTERNAL_API_TRANSACTIONS.md`](../cqrs/EXTERNAL_API_TRANSACTIONS.md) §4.4 and [`docs/manual/server.md`](../manual/server.md) §9.8; the gate model below describes the `SingleWriter` path and remains the historical design record.
 
 ## Why this note exists
 

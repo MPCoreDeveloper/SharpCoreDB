@@ -147,13 +147,15 @@ using Dotmim.Sync.SqlServer;
 using SharpCoreDB.Provider.Sync;
 
 // Configure SharpCoreDB as the local provider
-var sharpcoredbProvider = new SharpCoreDBSyncProvider("Data Source=local.db");
+var sharpcoredbProvider = new SharpCoreDBSyncProvider(
+    "Data Source=local.db",
+    new SyncProviderOptions { AutoProvisionScopeTables = true, EnableAutoTracking = true });
 
 // Configure SQL Server as the remote provider
 var sqlServerProvider = new SqlSyncProvider("Server=mssql;Database=sync;Trusted_Connection=True;");
 
-// Create sync agent
-var agent = new SyncAgent(sharpcoredbProvider, sqlServerProvider);
+// Create sync agent (SyncOptions is required by Dotmim.Sync 1.3)
+var agent = new SyncAgent(sharpcoredbProvider, sqlServerProvider, new SyncOptions());
 
 // Define tables to sync
 var tables = new string[] { "Users", "Orders", "Products" };
@@ -172,12 +174,12 @@ Demonstrates synchronization with multiple database types:
 ```csharp
 // Sync with PostgreSQL
 var postgresProvider = new PostgreSqlSyncProvider("Server=postgres;Database=sync;User Id=user;Password=pass;");
-var pgAgent = new SyncAgent(sharpcoredbProvider, postgresProvider);
+var pgAgent = new SyncAgent(sharpcoredbProvider, postgresProvider, new SyncOptions());
 await pgAgent.SynchronizeAsync(tables);
 
 // Sync with MySQL
 var mysqlProvider = new MySqlSyncProvider("Server=mysql;Database=sync;Uid=user;Pwd=pass;");
-var mysqlAgent = new SyncAgent(sharpcoredbProvider, mysqlProvider);
+var mysqlAgent = new SyncAgent(sharpcoredbProvider, mysqlProvider, new SyncOptions());
 await mysqlAgent.SynchronizeAsync(tables);
 ```
 

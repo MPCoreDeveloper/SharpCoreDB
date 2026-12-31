@@ -1,15 +1,16 @@
-# SharpCoreDB Known Issues (found while building the ServiceMq.SharpCoreDb provider)
+# SharpCoreDB historical issue report (ServiceMq.SharpCoreDb provider)
 
-This document describes bugs and limitations found while building the `ServiceMq.SharpCoreDb`
-provider against **SharpCoreDB NuGet 1.9.3** (source checked out at
-`D:\repos\MPCoreDeveloper\SharpCoreDB`). The items are intended to be picked up in the
+This document is the historical record of bugs and limitations found while building the `ServiceMq.SharpCoreDb`
+provider against **SharpCoreDB NuGet 1.9.3**. Every item below is fixed or resolved by an explicit opt-in; no
+item from this report is an open known issue. Current work is tracked in the
 SharpCoreDB repository: <https://github.com/MPCoreDeveloper/SharpCoreDB/issues>
 
-> **Audit status (2026-10-10):** every item below was re-checked against the shipped **2.1.0** tree.
-> Five of the six are fixed in the engine (2–5) or resolved by a flip/opt-in (1, 6); each item carries
-> a `RESOLVED` / `STILL TRUE` note naming the file that proves it. The report is kept as the historical
-> record of a 1.9.3-era integration — an un-annotated sentence inside an item is that item's original
-> observation, not a claim about 2.1.0.
+> **Audit status (2026-12-31):** every item below was re-checked after the #1168–#1222 fix sweep.
+> Items 1–5 and 7–13 are fixed in the engine (or resolved by the documented opt-in); item 6 remains
+> an intentional default with its `UseSqliteIntegerAffinity` opt-in. Each item carries a `RESOLVED` /
+> `STILL TRUE` note naming the file that proves it. The report is kept as the historical record of a
+> 1.9.3-era integration — an un-annotated sentence inside an item is that item's original observation,
+> not a claim about the current engine.
 
 ---
 
@@ -573,7 +574,7 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 > Pinned by `SingleFileUniqueIndexTests` (9), `SingleFileUserStoreTests` (5), `IndexPersistenceTests` and the migration
 > suite — **13 of the 13 new cases failed with the `src` change stashed**.
 
-**Still open in this area, by design or for later work:**
+**Resolved design notes (current behavior):**
 
 - A logical copy carries each table's **key sequence** (2026-12-10), so a retired key stays retired; WAL frames are not
   carried and need not be — the target writes its own log, and only committed rows are replayed.
@@ -588,12 +589,14 @@ single-file cases in `PrimaryKeyUniquenessTests`.
 - `StorageFormatSwitcher.SwitchToScdbAsync`/`SwitchToDirectoryAsync` **do** convert when given both master passwords; the
   password-less overloads still refuse, because the switcher wraps an already-open provider and holds no password with which
   to open a second database. `ScdbMigrator` (also with both passwords) is the direct route.
-- Two handles each load the user store at open. **Directory storage is coherent across handles in one process**: a mutation
-  runs under a per-document gate and re-reads inside it, so a `DeleteUser`/`ChangeUserPassword` through one handle is not
-  undone by a write from another (pinned by `UserManagementTests`). A **single-file** handle cannot see another *live*
-  handle's write at all — the provider keeps its block registry per instance, tables included — so manage users through one
-  handle there; other handles pick the changes up when they open the file. Two **processes** are last-writer-wins on both
-  layouts.
+- The single-writer rule applies to the user store like every other write path: a second read-write handle in the same
+  process is rejected with `DatabaseInUseException` for a directory database (unless `ConcurrencyMode.MultiWriter` is
+  enabled) and for a single-file database (pinned by `DirectorySingleWriterIssue1201Tests` and
+  `StorageCorruptionIssue1168Tests`). Read-only handles can live beside a writer and see committed changes. In
+  `MultiWriter` mode, directory handles remain coherent through the per-document gate and re-read, so a
+  `DeleteUser`/`ChangeUserPassword` through one handle is not undone by a write from another (pinned by
+  `UserManagementTests`). Manage single-file users through one write handle; other handles see the changes when they
+  open the file.
 
 ---
 
