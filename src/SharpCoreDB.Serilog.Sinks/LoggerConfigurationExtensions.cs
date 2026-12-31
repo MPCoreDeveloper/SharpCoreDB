@@ -43,25 +43,16 @@ public static class LoggerConfigurationExtensions
         ArgumentNullException.ThrowIfNull(loggerSinkConfiguration);
         ArgumentNullException.ThrowIfNull(database);
 
-        var actualPeriod = period ?? DefaultPeriod;
-
-        var sink = new SharpCoreDBSink(
+        return SharpCoreDBWithOwnership(
+            loggerSinkConfiguration,
             database,
             tableName,
+            restrictedToMinimumLevel,
+            batchPostingLimit,
+            period,
             autoCreateTable,
-            storageEngine);
-
-        // Serilog 4.x batches natively (Serilog.Core.IBatchedLogEventSink + BatchingOptions), which is why the
-        // Serilog.Sinks.PeriodicBatching package this used to wrap is deprecated. Same options, one less dependency.
-        var batchingOptions = new BatchingOptions
-        {
-            BatchSizeLimit = batchPostingLimit,
-            BufferingTimeLimit = actualPeriod,
-            EagerlyEmitFirstEvent = true,
-            QueueLimit = 10000
-        };
-
-        return loggerSinkConfiguration.Sink(sink, batchingOptions, restrictedToMinimumLevel);
+            storageEngine,
+            ownsDatabase: false);
     }
 
     /// <summary>
