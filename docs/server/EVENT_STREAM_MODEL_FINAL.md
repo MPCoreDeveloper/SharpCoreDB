@@ -2,8 +2,8 @@
 ## Final Specification (Week 2 Lockdown)
 
 **Status:** Final Specification (Ready for Implementation)  
-**Locked Date:** 2026-03-03 (labels aligned to current v2.3.22)  
-**Applies to:** `SharpCoreDB.EventSourcing` v2.3.22 (contract introduced in v1.7.0)
+**Locked Date:** 2026-03-03 (labels aligned to current v2.3.23)
+**Applies to:** `SharpCoreDB.EventSourcing` v2.3.23 (contract introduced in v1.7.0)
 
 ---
 

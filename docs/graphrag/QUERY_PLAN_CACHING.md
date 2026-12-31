@@ -1,6 +1,6 @@
 # Query Plan Caching - Technical Guide
 
-**Version:** 2.3.22  
+**Version:** 2.3.23
 **Phase:** 5.2  
 **Status:** ✅ Core Implementation Complete  
 **Last reviewed:** 2026-12-30
@@ -500,6 +500,6 @@ cache.Clear();
 
 ---
 
-**Version:** 2.3.22  
+**Version:** 2.3.23
 **Date:** 2025-02-16  
 **Module:** SharpCoreDB.Graph.Caching

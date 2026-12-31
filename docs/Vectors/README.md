@@ -1,6 +1,6 @@
 # 🔍 SharpCoreDB Vector Search & Storage
 
-> **Status:** ✅ **PRODUCTION READY** — v2.3.22 (`master`, net11.0 / C# 15)
+> **Status:** ✅ **PRODUCTION READY** — v2.3.23 (`master`, net11.0 / C# 15)
 > **Module:** `SharpCoreDB.VectorSearch` (optional, separate NuGet)
 > **Features:** HNSW + DiskANN indexes, quantization, distance metrics, hybrid fusion, content-verified artifacts, GraphRAG integration paths
 > **Performance:** 50-100x faster than SQLite vector search
@@ -81,10 +81,10 @@ This is the foundation for:
 
 ```bash
 # Core database
-dotnet add package SharpCoreDB --version 2.3.22
+dotnet add package SharpCoreDB --version 2.3.23
 
 # Vector search extension
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.22
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.23
 ```
 
 ### 2. Register Vector Search
@@ -426,7 +426,7 @@ public class VectorRecommender
 
 ## Status & Roadmap
 
-### Current (shipped in SharpCoreDB v2.3.22) ✅
+### Current (shipped in SharpCoreDB v2.3.23) ✅
 - [x] HNSW index implementation
 - [x] Flat (brute-force) index
 - [x] Cosine, Euclidean, Dot Product, Hamming distances

@@ -1,6 +1,6 @@
 # 2. Feature Overview
 
-> Everything SharpCoreDB ships in v2.3.22, organized by area. Each item links to the deep-dive docs.
+> Everything SharpCoreDB ships in v2.3.23, organized by area. Each item links to the deep-dive docs.
 
 ---
 
@@ -92,7 +92,7 @@ See [Server Mode](server.md) and [`docs/server/README.md`](../server/README.md).
 
 See [Providers & Adapters](providers.md) and [Architecture Packages](ecosystem.md).
 
-## 2.9 Performance (v2.3.22 provisional fair-PK headline)
+## 2.9 Performance (v2.3.23 provisional fair-PK headline)
 
 Fair-PK comparative harness, product-default **encrypted** arm vs same-run SQLite, warm-up + median of three
 16-rep runs on a **NOISY ARM64 box** (paired medians, provisional; ranges and caveats in the

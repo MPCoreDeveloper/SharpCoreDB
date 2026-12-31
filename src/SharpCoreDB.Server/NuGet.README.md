@@ -1,6 +1,6 @@
-# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.22
+# SharpCoreDB.Server.Core / SharpCoreDB.Server.Protocol 2.3.23
 
-> Current package version **2.3.22**; the release notes below describe the version they name.
+> Current package version **2.3.23**; the release notes below describe the version they name.
 Network database server libraries for `SharpCoreDB` — the gRPC-first server that a database studio (SCDMS), an
 application or a service connects to.
 
@@ -12,7 +12,7 @@ application or a service connects to.
 
 ## What's new in 2.3.x (server side)
 
-- **2.3.22 — PostgreSQL-wire security and parity release.** TLS and password authentication are required on the wire (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256 is supported, RBAC/database grants and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp), single-file wire rollback discards writes and DDL, and partition-read catalog queries are answered; plus all inherited engine fixes. See `docs/CHANGELOG.md` › `[2.3.22]`.
+- **2.3.23 — PostgreSQL-wire security and parity release.** TLS and password authentication are required on the wire (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256 is supported, RBAC/database grants and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp), single-file wire rollback discards writes and DDL, and partition-read catalog queries are answered; plus all inherited engine fixes. See `docs/CHANGELOG.md` › `[2.3.23]`.
 - **2.3.18 — multi-writer sessions, row locks over the wire, and the PostgreSQL-wire feature set.** A database hosted
   with `ConcurrencyMode.MultiWriter` runs each session's transaction on the MVCC store (a write conflict answers
   retryable `40001`, gRPC `Aborted`); `SELECT … FOR UPDATE [NOWAIT | SKIP LOCKED]` locks rows rather than the
@@ -60,8 +60,8 @@ application or a service connects to.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.22
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.22
+dotnet add package SharpCoreDB.Server.Core --version 2.3.23
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.23
 ```
 
 ## Documentation

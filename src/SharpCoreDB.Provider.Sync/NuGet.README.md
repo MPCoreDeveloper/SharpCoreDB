@@ -1,15 +1,15 @@
-# SharpCoreDB.Provider.Sync 2.3.22
+# SharpCoreDB.Provider.Sync 2.3.23
 
-> Current package version **2.3.22**; the release notes below describe the version they name.
+> Current package version **2.3.23**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.
 
-## Patch updates in v2.3.22
+## Patch updates in v2.3.23
 
--  **No Dotmim.Sync provider change in 2.3.22** - the provider fixes that shipped in 2.3.18 (change tracking records changes again; a Sync database name given as a Windows path is read on Linux and macOS) stand.
--  Inherits the core 2.3.22 changes: PostgreSQL-wire TLS/password authentication, SCRAM-SHA-256, RBAC and database grants, RLS-safe catalog routing, SQL/JSON functions and indexes, EF Core 11 provider parity, DiskANN and vector-index improvements, covering and filtered indexes, broader T-SQL parity and the single-file rollback/registry-race fixes (#970).
--  Aligned package metadata and version references to the synchronized 2.3.22 release line.
+-  **Provider.Sync metadata and crash recovery in 2.3.23** - SQL columns map to CLR/`DbType` metadata and missing primary keys are completed (#1206, #1207); killed sync workers reopen with the Items schema intact (#1215). The 2.3.18 fixes (change tracking records changes again; a Windows Sync path is read on Linux and macOS) stand.
+-  Inherits the core 2.3.23 changes: the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit.
+-  Aligned package metadata and version references to the synchronized 2.3.23 release line.
 
 ## Features
 
@@ -69,12 +69,12 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.22
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.23
 ```
 
-**Requires:** SharpCoreDB v2.3.22+, Dotmim.Sync.Core v1.3.0+
+**Requires:** SharpCoreDB v2.3.23+, Dotmim.Sync.Core v1.3.0+
 
 ---
 
-**Version:** 2.3.22 | **Status:**  Production Ready | **Phase:** 10.1 Complete
+**Version:** 2.3.23 | **Status:**  Production Ready | **Phase:** 10.1 Complete
 

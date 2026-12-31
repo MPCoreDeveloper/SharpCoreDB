@@ -1,4 +1,4 @@
-# SharpCoreDB.CrudApp (v2.3.22)
+# SharpCoreDB.CrudApp (v2.3.23)
 
 `SharpCoreDB.CrudApp` is an ASP.NET Core MVC (.NET 11) showcase for:
 

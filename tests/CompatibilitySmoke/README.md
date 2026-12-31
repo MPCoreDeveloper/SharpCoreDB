@@ -1,7 +1,7 @@
 # SharpCoreDB Compatibility Smoke Tests
 
 **Location:** `tests/CompatibilitySmoke/`
-**Version:** 2.3.22
+**Version:** 2.3.23
 **Purpose:** Validate protocol handshake, simple query, and metadata discovery against a live SharpCoreDB Server instance.
 
 ---

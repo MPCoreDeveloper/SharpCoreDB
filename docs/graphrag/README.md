@@ -1,6 +1,6 @@
 # GraphRAG — Advanced Graph Analytics for SharpCoreDB
 
-**Status:** ✅ Production Ready — v2.3.22 (`master`, net11.0 / C# 15)
+**Status:** ✅ Production Ready — v2.3.23 (`master`, net11.0 / C# 15)
 **Primary package:** `SharpCoreDB.Graph.Advanced`
 **Companion packages:** `SharpCoreDB.Graph`, `SharpCoreDB.VectorSearch`
 
@@ -10,7 +10,7 @@
 
 GraphRAG in SharpCoreDB combines semantic vector retrieval with graph analytics for context-aware ranking and discovery.
 
-The current `v2.3.22` line is centered on these maintained building blocks:
+The current `v2.3.23` line is centered on these maintained building blocks:
 
 - `SharpCoreDB.Graph.Advanced` for graph-aware ranking, community detection, centrality metrics, subgraph analysis, SQL integration, caching, and profiling support.
 - `SharpCoreDB.Graph` for traversal, A* pathfinding, and graph query execution primitives.
@@ -49,9 +49,9 @@ For package-level mapping, see `../FEATURE_MATRIX.md`.
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.22
-dotnet add package SharpCoreDB.Graph --version 2.3.22
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.22
+dotnet add package SharpCoreDB.Graph.Advanced --version 2.3.23
+dotnet add package SharpCoreDB.Graph --version 2.3.23
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.23
 ```
 
 ```csharp

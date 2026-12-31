@@ -16,7 +16,7 @@ This directory contains examples demonstrating how to use @sharpcoredb/client to
 
 ## Changes in v2.3.21
 
-- Example docs aligned to the current `v2.3.22` server/client release line
+- Example docs aligned to the current `v2.3.23` server/client release line
 - References updated for gRPC-first server usage
 
 ## Prerequisites

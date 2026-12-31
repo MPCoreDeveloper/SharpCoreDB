@@ -1,6 +1,6 @@
 # SQLite Vector Search → SharpCoreDB Vector Database Migration Guide
 
-**Version:** 2.3.22  
+**Version:** 2.3.23
 **Last Updated:** 2026-12-30  
 **Status:** ✅ Production Ready  
 
@@ -135,7 +135,7 @@ Console.WriteLine($"Search: {stopwatch.ElapsedMilliseconds}ms");  // 2ms
 ### Step 1: Install SharpCoreDB
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.22
+dotnet add package SharpCoreDB --version 2.3.23
 dotnet add package SharpCoreDB.VectorSearch
 ```
 

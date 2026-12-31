@@ -1,6 +1,6 @@
 # 7. Performance Guide
 
-> **The headline:** SharpCoreDB v2.3.22 is the current *performance-first* release, on the .NET 11 /
+> **The headline:** SharpCoreDB v2.3.23 is the current *performance-first* release, on the .NET 11 /
 > C# 15 line. The v1.x gap (point reads/updates/deletes ~16–52x behind SQLite, because every update
 > appended a new row) is closed as an engine behaviour. On the latest provisional fair-PK run
 > (NOISY ARM64 box, 2026-12-30, warm-up + median of three 16-rep runs after the T025 cache-invalidation
@@ -17,7 +17,7 @@
 
 ---
 
-## 7.1 The current v2.3.22 numbers (provisional, NOISY box, 2026-12-30)
+## 7.1 The current v2.3.23 numbers (provisional, NOISY box, 2026-12-30)
 
 Harness: `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative` — `--pk-default` (the product posture:
 pure `DatabaseConfig` with the engine pinned to `AppendOnly`, encryption on, no harness flags),
@@ -30,7 +30,7 @@ reference drifts between sessions — ratios are the comparable part, never lone
 SharpCoreDB is ahead). The table gives the median of the three run-medians and the median of the
 per-run paired medians, with the range of those three per-run ratios:**
 
-| Operation (ops/s) | **SharpCoreDB v2.3.22 (default, encrypted)** | SQLite (same runs) | paired median ratio (3-run range) |
+| Operation (ops/s) | **SharpCoreDB v2.3.23 (default, encrypted)** | SQLite (same runs) | paired median ratio (3-run range) |
 |---|---:|---:|---:|
 | **INSERT** | **836,740** | 744,521 | **1,139x** (1,087–1,180) |
 | **READ** | **624,367** | 623,029 | **1,035x** (1,017–1,098) |
@@ -474,7 +474,7 @@ harness, and the two-run final ranges are recorded in §7.1.
 
 ## 7.10 Historical: v2.1 plan snapshot (superseded by §7.11–§7.14)
 
-> This table is the plan as written for the v2.1 line. Current v2.3.22 outcomes after the Spec 019 epic
+> This table is the plan as written for the v2.1 line. Current v2.3.23 outcomes after the Spec 019 epic
 > and the T025 follow-up are in §7.1, §7.11–§7.14 and `docs/performance/WORKLOG.md`.
 
 | Item | Expected win |

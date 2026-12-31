@@ -1,6 +1,6 @@
 # Calling external APIs without holding a transaction
 
-**Scope:** SharpCoreDB 2.3.22, embedded (in-process) and server mode.
+**Scope:** SharpCoreDB 2.3.23, embedded (in-process) and server mode.
 
 ## 1. The problem
 

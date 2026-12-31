@@ -1,6 +1,6 @@
 # Event sourcing and CQRS with SharpCoreDB: worked examples
 
-**Scope:** SharpCoreDB 2.3.22, embedded (in-process) plus server-mode integration notes.
+**Scope:** SharpCoreDB 2.3.23, embedded (in-process) plus server-mode integration notes.
 
 This is the companion to [Calling external APIs without holding a transaction](EXTERNAL_API_TRANSACTIONS.md).
 The outbox guide owns the external side effect. This guide owns the write history: append-only event
@@ -35,10 +35,10 @@ summarised in §2.
 ### 3.1 Install and open the stores
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.22
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.22
-dotnet add package SharpCoreDB.CQRS --version 2.3.22
-dotnet add package SharpCoreDB.Projections --version 2.3.22
+dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.23
+dotnet add package SharpCoreDB.CQRS --version 2.3.23
+dotnet add package SharpCoreDB.Projections --version 2.3.23
 ```
 
 ```csharp
@@ -525,7 +525,7 @@ projection checkpoints and hosted projection worker (database name, batch size, 
 sequence and checkpoint table come from the `Projections` configuration section). The command side and the outbox
 are still application-owned. Choose one of these placements:
 
-- **Dedicated embedded command service (recommended for most 2.3.22 deployments).** The command service owns
+- **Dedicated embedded command service (recommended for most 2.3.23 deployments).** The command service owns
   an embedded SharpCoreDB database (directory or `.scdb`) and runs `SharpCoreDbEventStore`,
   `SharpCoreDbProjectionCheckpointStore` and the outbox in-process; read APIs can be exposed over the server
   or served from projections written into a hosted database. The command handler keeps its transaction short:

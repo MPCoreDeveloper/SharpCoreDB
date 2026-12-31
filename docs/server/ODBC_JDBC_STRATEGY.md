@@ -1,7 +1,7 @@
-# SharpCoreDB ODBC/JDBC Driver Strategy & Feasibility (v2.3.22)
+# SharpCoreDB ODBC/JDBC Driver Strategy & Feasibility (v2.3.23)
 
-**Status:** Approved decision record (originally v1.7.0; labels aligned to the current 2.3.22 line)  
-**Version:** v2.3.22  
+**Status:** Approved decision record (originally v1.7.0; labels aligned to the current 2.3.23 line)
+**Version:** v2.3.23
 **Audience:** Engineering, Product, Enterprise customers
 
 ---

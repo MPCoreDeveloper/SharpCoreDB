@@ -1,4 +1,4 @@
-# Union Types in SharpCoreDB — Design Pass (historical v2.1 preview; shipped in current v2.3.22 line)
+# Union Types in SharpCoreDB — Design Pass (historical v2.1 preview; shipped in current v2.3.23 line)
 
 > Status: **IMPLEMENTED at .NET 11 GA** (2026-11-12) — the opt-in `SharpCoreDB.Unions` namespace ships in
 > `src/SharpCoreDB/Net11/Unions/UnionOutcomes.cs` with tests in

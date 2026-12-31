@@ -1,6 +1,6 @@
-# SharpCoreDB Feature Matrix (2.3.22)
+# SharpCoreDB Feature Matrix (2.3.23)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.22** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.23** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-30 on `master` (Release build, CI filter): core suite **10 966 / 0 failed / 1 skipped**
 > (coverage **65.48%** over five suites, floor 18%); Functional **99 / 0**; the other package suites as last measured:
@@ -10,6 +10,13 @@
 > **13 924 tests across the suites at their own measurement dates, 0 failed**;
 > `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated
 > package in `SharpCoreDB.sln`.
+> **2.3.23** is an issue-care, reliability and documentation release: issues #1181–#1184 and #1186–#1222 are fixed,
+> regression-tested and closed (Graph/GraphRAG/FullTextIndex, distributed 2PC and shard validation, backup snapshot
+> re-keying and atomic copies, Serilog ownership, Functional SQL, analytics overflow, tokenizer/Error/password-hasher/
+> truncation fixes, outbox ids/retries, directory single-writer enforcement, Provider.Sync metadata/crash recovery,
+> protocol deduplication, backup client integrity/kind parsing, `NetworkServer` gRPC-port guard, ADO.NET factory
+> auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator), and active documentation no
+> longer describes resolved behaviour as a shortcoming — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.23]`.
 > **2.3.22** is a security, SQL/JSON, EF Core 11 and parity release: PostgreSQL-wire TLS and password authentication,
 > SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing; JSON constructors, accessors, aggregates, path
 > indexes and table-valued functions; EF Core 11 provider parity (JSON columns, SQL/JSON translations, vector support,
@@ -101,13 +108,13 @@
 > enforced). The measured matrix, with the remaining known gap (`JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
-## Performance (v2.3.22 provisional fair-PK headline)
+## Performance (v2.3.23 provisional fair-PK headline)
 
 Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, warm-up + median of three
 16-rep runs on a **NOISY ARM64 box** (paired medians, provisional — see the caveats and ranges in the
 [Performance Guide](manual/performance.md) §7.1/§7.14):
 
-| Operation | SharpCoreDB v2.3.22 | Same-run SQLite | Paired ratio |
+| Operation | SharpCoreDB v2.3.23 | Same-run SQLite | Paired ratio |
 |-----------|--------------------:|----------------:|-------------:|
 | INSERT | 836,740 ops/s | 744,521 ops/s | **1.14x** |
 | READ | 624,367 ops/s | 623,029 ops/s | **1.04x** |
@@ -119,7 +126,7 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 > Spec 019 also delivered parameterized UPDATE ~470 → ~37k ops/s, parameterized DELETE ~3.4k → ~43.6k ops/s,
 > deleted-key point reads ~387 ms → ~2.4 ms and mixed 70R/20U/10D 0.0039x → 0.1687x SQLite provisionally.
 
-## Engine fast paths (current v2.3.22 line)
+## Engine fast paths (current v2.3.23 line)
 
 | Capability | Detail |
 |------------|--------|
@@ -242,11 +249,11 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 
 ## Quality and compatibility summary
 
-- **10 966 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-30) at 2.3.22
+- **10 966 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-30) at 2.3.23
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.22)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.23)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

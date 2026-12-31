@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-    <SharpCoreDBVersion>2.3.22</SharpCoreDBVersion>
+    <SharpCoreDBVersion>2.3.23</SharpCoreDBVersion>
     <!-- Issue #988: the version is written once. Every package project reads it; a project that sets
          <Version> itself (tests, tools: 2.1.0) keeps its own. -->
     <Version Condition="'$(Version)' == ''">$(SharpCoreDBVersion)</Version>

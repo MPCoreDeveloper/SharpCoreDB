@@ -1,6 +1,6 @@
 # SharpCoreDB 2.1.0 — .NET 11 / C# 15
 
-> Branch: `master` · Package version: `2.3.22` (the .NET 11 line was promoted at `2.1.0`; current release is `2.3.22`)
+> Branch: `master` · Package version: `2.3.23` (the .NET 11 line was promoted at `2.1.0`; current release is `2.3.23`)
 
 ## .NET 11 GA (2026-11-10) — what the GA upgrade changed on this line
 

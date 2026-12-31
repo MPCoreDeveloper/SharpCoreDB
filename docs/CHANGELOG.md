@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.23] - 2027-01-01
+
+An issue-care, reliability and documentation release on the .NET 11 / C# 15 line: issues #1181–#1184 and
+#1186–#1222 are fixed, regression-tested and closed, and the active documentation was audited so resolved
+behaviour no longer appears as a current shortcoming.
+
 ### Added (documentation and examples)
 
 - **CQRS + EventSourcing worked-examples guide:** `docs/cqrs/EVENT_SOURCING_CQRS_GUIDE.md` parallels
