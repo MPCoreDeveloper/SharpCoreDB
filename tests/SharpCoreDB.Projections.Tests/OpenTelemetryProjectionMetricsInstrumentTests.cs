@@ -15,6 +15,7 @@ using System.Diagnostics.Metrics;
 /// renamed, dropped, or given the wrong unit without a red test, which silently breaks every dashboard
 /// and alert built on these names.
 /// </summary>
+[Collection(ProjectionMetricsCollection.Name)]
 public sealed class OpenTelemetryProjectionMetricsInstrumentTests
 {
     private const string Projection = "OrdersProjection";

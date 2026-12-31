@@ -11,6 +11,7 @@ using SharpCoreDB.EventSourcing;
 /// <summary>
 /// Unit tests for projection dependency injection extensions.
 /// </summary>
+[Collection(ProjectionMetricsCollection.Name)]
 public class ProjectionServiceCollectionExtensionsTests
 {
     [Fact]
