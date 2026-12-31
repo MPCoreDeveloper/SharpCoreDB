@@ -367,7 +367,7 @@ public partial class GraphTraversalEngine
 
         foreach (var edge in edges)
         {
-            if (edge.TryGetValue("target", out var target) && target is long targetId)
+            if (TryGetNumericValue(edge, "target", out var targetId))
             {
                 neighbors.Add(targetId);
             }

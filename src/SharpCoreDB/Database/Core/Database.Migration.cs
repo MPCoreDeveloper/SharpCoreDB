@@ -110,7 +110,8 @@ public partial class Database
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        return await DatabaseMigrator.ValidateMigrationAsync(
+        return await DatabaseMigrator.ValidateAgainstOpenAsync(
+            this,
             _dbPath,
             otherDatabasePath,
             masterPassword,

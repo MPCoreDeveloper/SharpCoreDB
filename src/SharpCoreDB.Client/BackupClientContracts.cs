@@ -102,18 +102,42 @@ public sealed record BackupVerificationOutcome(
 public static class BackupKindNames
 {
     /// <summary>
-    /// Parses the wire spelling the server uses (<c>full</c> | <c>differential</c> | <c>incremental</c>). An unknown
-    /// value maps to <see cref="BackupKind.Full"/> instead of throwing, so a newer server cannot break an older
-    /// client's list; the caller keeps the original string in <see cref="BackupDescriptor.RawKind"/>.
+    /// Parses the wire spelling the server uses (<c>full</c> | <c>differential</c> | <c>incremental</c>).
+    /// An unknown non-empty value is rejected instead of silently being treated as <see cref="BackupKind.Full"/>
+    /// (issue #1213); callers that display a list from a newer server can preserve the raw value with
+    /// <see cref="BackupDescriptor.RawKind"/>.
     /// </summary>
     /// <param name="wireKind">The wire value, or <see langword="null"/>.</param>
     /// <returns>The typed kind.</returns>
-    public static BackupKind Parse(string? wireKind) => wireKind?.Trim().ToLowerInvariant() switch
+    /// <exception cref="ArgumentException">The value is not a known backup kind.</exception>
+    public static BackupKind Parse(string? wireKind)
     {
-        "incremental" => BackupKind.Incremental,
-        "differential" => BackupKind.Differential,
-        _ => BackupKind.Full,
-    };
+        if (string.IsNullOrWhiteSpace(wireKind))
+        {
+            return BackupKind.Full;
+        }
+
+        return wireKind.Trim().ToLowerInvariant() switch
+        {
+            "full" => BackupKind.Full,
+            "incremental" => BackupKind.Incremental,
+            "differential" => BackupKind.Differential,
+            _ => throw new ArgumentException($"Unknown backup kind '{wireKind}'.", nameof(wireKind)),
+        };
+    }
+
+    /// <summary>Parses a wire kind for display, falling back to Full for values this client does not know.</summary>
+    internal static BackupKind ParseForDisplay(string? wireKind)
+    {
+        try
+        {
+            return Parse(wireKind);
+        }
+        catch (ArgumentException)
+        {
+            return BackupKind.Full;
+        }
+    }
 
     /// <summary>Spells a typed kind the way the server expects it.</summary>
     /// <param name="kind">The typed kind.</param>

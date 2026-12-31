@@ -31,6 +31,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
+    <PackageReference Include="Serilog" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" >
       <PrivateAssets>all</PrivateAssets>
@@ -55,6 +56,7 @@
     <ProjectReference Include="..\..\src\SharpCoreDB.Graph.Advanced\SharpCoreDB.Graph.Advanced.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.VectorSearch\SharpCoreDB.VectorSearch.csproj" />
     <ProjectReference Include="..\..\src\SharpCoreDB.Provider.YesSql\SharpCoreDB.Provider.YesSql.csproj" />
+    <ProjectReference Include="..\..\src\SharpCoreDB.Serilog.Sinks\SharpCoreDB.Serilog.Sinks.csproj" />
   </ItemGroup>
 
   <ItemGroup>

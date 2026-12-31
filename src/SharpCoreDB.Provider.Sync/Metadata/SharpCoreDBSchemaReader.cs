@@ -59,11 +59,11 @@ public sealed class SharpCoreDBSchemaReader
             var syncCol = new SyncColumn(col.Name)
             {
                 OriginalTypeName = MapToSqlTypeName(col.DataType),
-                DataType = MapToSqlTypeName(col.DataType),
+                DataType = SharpCoreDBDbMetadata.MapSqlTypeToClrTypeName(col.DataType),
                 AllowDBNull = col.IsNullable,
                 Ordinal = col.Ordinal,
                 MaxLength = GetDefaultMaxLength(col.DataType),
-                DbType = (int)MapToDbType(col.DataType),
+                DbType = (int)SharpCoreDBDbMetadata.MapSqlTypeToDbType(col.DataType),
                 IsCompute = col.IsGenerated,
             };
 

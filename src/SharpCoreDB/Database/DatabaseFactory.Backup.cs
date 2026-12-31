@@ -122,7 +122,7 @@ public partial class DatabaseFactory
         {
             BackupMode.LogicalCopy => this.CreateLogicalBackup(
                 fullSource, sourcePassword, fullTarget, targetPassword, config, options),
-            BackupMode.Snapshot => CreateSnapshotBackup(fullSource, fullTarget),
+            BackupMode.Snapshot => this.CreateSnapshotBackup(fullSource, sourcePassword, fullTarget, targetPassword),
             _ => Failure($"Unknown backup mode '{mode}'. Use LogicalCopy or Snapshot."),
         };
     }
@@ -160,7 +160,7 @@ public partial class DatabaseFactory
         return this.CopyInto(source, fullTarget, targetPassword, config, options);
     }
 
-    /// <summary>Opens the source with the caller's password and copies it into a fresh target.</summary>
+    // Opens the source with the caller's password and copies it into a fresh target.
     private BackupResult CreateLogicalBackup(
         string sourcePath,
         string sourcePassword,
@@ -192,7 +192,7 @@ public partial class DatabaseFactory
         }
     }
 
-    /// <summary>Creates the target and replays the source into it, removing the target again on any failure.</summary>
+    // Creates the target and replays the source into it, removing the target again on any failure.
     private BackupResult CopyInto(
         IDatabase source,
         string targetPath,
@@ -201,33 +201,47 @@ public partial class DatabaseFactory
         DatabaseOptions? options)
     {
         IDatabase? target = null;
+        string? temporaryPath = null;
         try
         {
             var targetOptions = options ?? DetectStorageMode(targetPath, config);
             targetOptions.IsReadOnly = false;
-            target = this.CreateWithOptions(targetPath, targetPassword, targetOptions);
+            // Write to a sibling temporary path and move into place only after a complete copy: a killed backup must
+            // never leave a partial database at the final target (issue #1188).
+            temporaryPath = CreateTemporarySiblingPath(targetPath);
+            target = this.CreateWithOptions(temporaryPath, targetPassword, targetOptions);
 
             var statistics = LogicalDatabaseCopy.Copy(source, target);
+            (target as IDisposable)?.Dispose();
+            target = null;
+            MoveTargetIntoPlace(temporaryPath, targetPath);
+            temporaryPath = null;
             return new BackupResult(true, null, Path.GetFullPath(targetPath), statistics.Tables, statistics.Rows);
         }
         catch (Exception exception)
         {
-            // A failed backup modifies nothing: the half-written target is removed before the reason is returned.
             (target as IDisposable)?.Dispose();
             target = null;
+            if (temporaryPath is not null)
+            {
+                DeleteTarget(temporaryPath);
+            }
             DeleteTarget(targetPath);
             return Failure($"The backup failed and its target was removed: {exception.Message}");
         }
         finally
         {
             (target as IDisposable)?.Dispose();
+            if (temporaryPath is not null)
+            {
+                DeleteTarget(temporaryPath);
+            }
         }
     }
 
-    /// <summary>
-    /// Copies a <c>.scdb</c> file verbatim under an exclusive handle on the source, or refuses with the reason.
-    /// </summary>
-    private static BackupResult CreateSnapshotBackup(string sourcePath, string targetPath)
+    // Copies a .scdb file verbatim under an exclusive handle on the source, applies the requested target password,
+    // verifies the copy opens with it, and moves it into place only when complete (issues #1187, #1188).
+    private BackupResult CreateSnapshotBackup(string sourcePath, string sourcePassword, string targetPath, string targetPassword)
     {
         if (!IsSingleFilePath(sourcePath))
         {
@@ -262,7 +276,7 @@ public partial class DatabaseFactory
             return Failure($"The database file could not be read for a snapshot: {exception.Message}");
         }
 
-        var temporaryPath = targetPath + ".snapshot-" + Guid.NewGuid().ToString("N");
+        var temporaryPath = CreateTemporarySiblingPath(targetPath);
         using (exclusive)
         {
             try
@@ -273,8 +287,19 @@ public partial class DatabaseFactory
                     exclusive.CopyTo(destination);
                 }
 
-                File.Move(temporaryPath, targetPath);
-                return new BackupResult(true, null, Path.GetFullPath(targetPath), 0, 0);
+                if (!string.Equals(sourcePassword, targetPassword, StringComparison.Ordinal))
+                {
+                    var rotation = this.ChangePassword(temporaryPath, sourcePassword, targetPassword);
+                    if (!rotation.Success)
+                    {
+                        throw new InvalidOperationException(
+                            $"The snapshot could not be re-keyed with the target password: {rotation.ErrorMessage}");
+                    }
+                }
+
+                var (tables, rows) = CountTablesAndRows(temporaryPath, targetPassword);
+                MoveTargetIntoPlace(temporaryPath, targetPath);
+                return new BackupResult(true, null, Path.GetFullPath(targetPath), tables, rows);
             }
             catch (Exception exception)
             {
@@ -285,16 +310,64 @@ public partial class DatabaseFactory
         }
     }
 
+    private (int Tables, long Rows) CountTablesAndRows(string path, string password)
+    {
+        var openOptions = DatabaseOptions.CreateSingleFileDefault(enableEncryption: true);
+        openOptions.EncryptionPassword = password;
+        openOptions.AllowPlaintextFileWithPassword = true;
+        openOptions.IsReadOnly = true;
+        IDatabase? database = null;
+        try
+        {
+            database = this.CreateWithOptions(path, password, openOptions);
+            var tables = database.GetTables();
+            long rows = 0;
+            foreach (var table in tables)
+            {
+                var escaped = table.Name.Replace("\"", "\"\"", StringComparison.Ordinal);
+                var result = database.ExecuteQuery($"SELECT COUNT(*) FROM \"{escaped}\"", null);
+                if (result.Count > 0 && result[0].Count > 0)
+                {
+                    rows += Convert.ToInt64(result[0].Values.First(), System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+
+            return (tables.Count, rows);
+        }
+        finally
+        {
+            (database as IDisposable)?.Dispose();
+        }
+    }
+
+    private static string CreateTemporarySiblingPath(string targetPath)
+    {
+        var directory = Path.GetDirectoryName(targetPath) ?? ".";
+        var fileName = Path.GetFileName(targetPath);
+        var extension = Path.GetExtension(fileName);
+        var stem = extension.Length == 0 ? fileName : fileName[..^extension.Length];
+        return Path.Combine(directory, $"{stem}.partial-{Guid.NewGuid():N}{extension}");
+    }
+
+    private static void MoveTargetIntoPlace(string temporaryPath, string targetPath)
+    {
+        if (Directory.Exists(temporaryPath))
+        {
+            Directory.Move(temporaryPath, targetPath);
+        }
+        else
+        {
+            File.Move(temporaryPath, targetPath);
+        }
+    }
+
     private static BackupResult Failure(string reason) => new(false, reason, null, 0, 0);
 
-    /// <summary>True when the path is an existing database file or an existing directory.</summary>
+    // True when the path is an existing database file or an existing directory.
     private static bool ExistsAsDatabase(string path) =>
         File.Exists(path) || Directory.Exists(path);
 
-    /// <summary>
-    /// True when a backup may not be written there: an existing file or directory is never overwritten, so a failed or
-    /// mistaken backup cannot destroy what is already there.
-    /// </summary>
+    // True when a backup may not be written there: an existing file or directory is never overwritten.
     private static bool TargetExists(string path) =>
         File.Exists(path) || Directory.Exists(path);
 

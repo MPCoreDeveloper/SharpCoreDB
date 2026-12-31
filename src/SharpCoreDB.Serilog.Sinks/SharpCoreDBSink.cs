@@ -13,6 +13,7 @@ namespace SharpCoreDB.Serilog.Sinks;
 public sealed class SharpCoreDBSink : IBatchedLogEventSink, IDisposable
 {
     private readonly IDatabase _database;
+    private readonly bool _ownsDatabase;
     private readonly string _tableName;
     private readonly string _storageEngine;
     private readonly string _insertPrefix;
@@ -31,12 +32,14 @@ public sealed class SharpCoreDBSink : IBatchedLogEventSink, IDisposable
         IDatabase database,
         string tableName = "Logs",
         bool autoCreateTable = true,
-        string storageEngine = "AppendOnly")
+        string storageEngine = "AppendOnly",
+        bool ownsDatabase = false)
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
 
         _database = database;
+        _ownsDatabase = ownsDatabase;
         _tableName = tableName;
         _storageEngine = storageEngine ?? "AppendOnly";
 
@@ -233,5 +236,10 @@ public sealed class SharpCoreDBSink : IBatchedLogEventSink, IDisposable
         }
 
         _disposed = true;
+        if (_ownsDatabase)
+        {
+            _database.Flush();
+            (_database as IDisposable)?.Dispose();
+        }
     }
 }

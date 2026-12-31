@@ -19,6 +19,9 @@ public static class SharpCoreDBServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
 
         DbProviderFactories.RegisterFactory(
+            "SharpCoreDB",
+            SharpCoreDBProviderFactory.Instance);
+        DbProviderFactories.RegisterFactory(
             "SharpCoreDB.Data.Provider",
             SharpCoreDBProviderFactory.Instance);
 

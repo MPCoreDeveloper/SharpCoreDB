@@ -190,9 +190,57 @@ public sealed class SingleFileStorageProvider : IStorageProvider
         ReserveRegisteredPages();
         _walManager = new WalManager(this, header.WalOffset, header.WalLength, options.WalBufferSizePages);
         _tableDirectoryManager = new TableDirectoryManager(this, header.TableDirOffset, header.TableDirLength);
+        ValidateFileLayout();
 
         // ✅ C# 15: Start write-behind worker task (Task 1.3)
         _writeWorkerTask = Task.Run(ProcessWriteQueueAsync, _writeCts.Token);
+    }
+
+    /// <summary>
+    /// Issue #1198: rejects a file whose header regions or registered blocks reach past the end of the file, so a
+    /// truncated database fails loudly on open instead of reopening as an empty schema.
+    /// </summary>
+    private void ValidateFileLayout()
+    {
+        // A 2.3.20 whole-file image restored in place is verified block by block in ConfirmRestoredImage, which rolls
+        // the database back when the fragment is incomplete (issue #930). Do not reject it here before that verdict.
+        if (DatabaseFileLock.LockFileExists(TransactionUndoLog.RestoreBackupPath(_filePath)))
+        {
+            return;
+        }
+
+        long fileLength = _fileStream.Length;
+        ValidateRegion("WAL", _header.WalOffset, _header.WalLength, fileLength);
+        ValidateRegion("table directory", _header.TableDirOffset, _header.TableDirLength, fileLength);
+        ValidateRegion("block registry root", _header.RegistryRootOffset, _header.RegistryRootLength, fileLength);
+
+        foreach (var blockName in _blockRegistry.EnumerateBlockNames())
+        {
+            if (!_blockRegistry.TryGetBlock(blockName, out var entry) || entry.Length == 0)
+            {
+                continue;
+            }
+
+            if (entry.Offset > (ulong)fileLength || entry.Length > (ulong)fileLength - entry.Offset)
+            {
+                throw new ScdbCorruptionException(
+                    $"The database file is truncated: block '{blockName}' extends past the end of the file ({fileLength} bytes).",
+                    CorruptionSeverity.Critical,
+                    (long)entry.Offset,
+                    blockName);
+            }
+        }
+    }
+
+    private static void ValidateRegion(string regionName, ulong offset, ulong length, long fileLength)
+    {
+        if (offset > (ulong)fileLength || length > (ulong)fileLength - offset)
+        {
+            throw new ScdbCorruptionException(
+                $"The database file is truncated: the {regionName} region extends past the end of the file ({fileLength} bytes).",
+                CorruptionSeverity.Critical,
+                (long)offset);
+        }
     }
 
     /// <summary>

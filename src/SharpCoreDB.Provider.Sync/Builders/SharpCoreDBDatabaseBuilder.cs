@@ -101,7 +101,9 @@ public sealed class SharpCoreDBDatabaseBuilder : DbDatabaseBuilder
 
             var syncColumn = new SyncColumn(columnName)
             {
-                DataType = dataType,
+                OriginalTypeName = dataType,
+                DataType = SharpCoreDB.Provider.Sync.Metadata.SharpCoreDBDbMetadata.MapSqlTypeToClrTypeName(dataType),
+                DbType = (int)SharpCoreDB.Provider.Sync.Metadata.SharpCoreDBDbMetadata.MapSqlTypeToDbType(dataType),
                 AllowDBNull = !notNull,
                 IsCompute = computed.Contains(columnName),
             };
@@ -111,6 +113,14 @@ public sealed class SharpCoreDBDatabaseBuilder : DbDatabaseBuilder
             if (isPk)
             {
                 syncTable.PrimaryKeys.Add(columnName);
+            }
+        }
+
+        if (syncTable.PrimaryKeys.Count == 0 && connection is SharpCoreDB.Data.Provider.SharpCoreDBConnection sharpConnection)
+        {
+            foreach (var primaryKey in SharpCoreDB.Provider.Sync.Metadata.SharpCoreDBSchemaReader.GetPrimaryKeys(sharpConnection, tableName))
+            {
+                syncTable.PrimaryKeys.Add(primaryKey);
             }
         }
 

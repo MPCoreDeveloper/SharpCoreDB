@@ -203,6 +203,31 @@ public sealed class EmbeddedBackupTests : IDisposable
     }
 
     [Fact]
+    public void Snapshot_WithDifferentTargetPassword_RekeysAndReportsCounts()
+    {
+        var sourcePath = Path.Combine(this._root, "snap_rekey_src.scdb");
+        var source = OpenSingleFile(sourcePath, "pw");
+        source.ExecuteSQL("CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT)");
+        source.ExecuteSQL("INSERT INTO employees (id, name) VALUES (1, 'Ada')");
+        source.ExecuteSQL("INSERT INTO employees (id, name) VALUES (2, 'Linus')");
+        source.Flush();
+        (source as IDisposable)?.Dispose();
+        this._opened.Remove(source);
+
+        var targetPath = Path.Combine(this._root, "snap_rekey_copy.scdb");
+        var result = _factory.CreateBackup(sourcePath, "pw", targetPath, "bpw", BackupMode.Snapshot);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(1, result.TablesCopied);
+        Assert.Equal(2L, result.RowsCopied);
+
+        var copy = OpenSingleFile(targetPath, "bpw");
+        Assert.Equal(2, copy.ExecuteQuery("SELECT id FROM employees").Count);
+        Assert.ThrowsAny<Exception>(() => _factory.CreateWithOptions(
+            targetPath, "pw", DatabaseOptions.CreateSingleFileDefault(enableEncryption: true)));
+    }
+
+    [Fact]
     public void Snapshot_WhileTheDatabaseIsOpen_IsRefusedWithTheReason()
     {
         var sourcePath = Path.Combine(this._root, "snap_open.scdb");

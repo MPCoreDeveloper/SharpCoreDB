@@ -21,6 +21,29 @@ public class SumAggregateTests
     }
     
     [Fact]
+    public void Sum_WithNaNAndMaxValueDoubles_ShouldNotOverflowDecimal()
+    {
+        var sumNan = new SumAggregate();
+        sumNan.Aggregate(1.0);
+        sumNan.Aggregate(double.NaN);
+        Assert.True(double.IsNaN((double)sumNan.GetResult()!));
+
+        var sumMax = new SumAggregate();
+        sumMax.Aggregate(double.MaxValue);
+        sumMax.Aggregate(double.MaxValue);
+        Assert.Equal(double.PositiveInfinity, sumMax.GetResult());
+    }
+
+    [Fact]
+    public void Average_WithInfinity_ShouldReturnInfinity()
+    {
+        var average = new AverageAggregate();
+        average.Aggregate(double.PositiveInfinity);
+
+        Assert.Equal(double.PositiveInfinity, average.GetResult());
+    }
+
+    [Fact]
     public void Sum_WithNullValues_ShouldIgnoreNulls()
     {
         // Arrange

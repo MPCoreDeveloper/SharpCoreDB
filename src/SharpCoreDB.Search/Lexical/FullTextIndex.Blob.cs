@@ -16,7 +16,7 @@ namespace SharpCoreDB.Search.Lexical;
 /// </remarks>
 public sealed partial class FullTextIndex
 {
-    /// <summary>Exports the index as an ordered, deterministic snapshot.</summary>
+    // Exports the index as an ordered, deterministic snapshot (internal: not part of the public API).
     internal LexicalIndexSnapshot Snapshot()
     {
         var terms = new List<LexicalTermSnapshot>(_postings.Count);
@@ -53,7 +53,7 @@ public sealed partial class FullTextIndex
         return new LexicalIndexSnapshot(ids, lengths, _totalTerms, terms);
     }
 
-    /// <summary>Rebuilds an index from a snapshot produced by <see cref="Snapshot"/>.</summary>
+    // Rebuilds an index from a snapshot produced by Snapshot (internal: not part of the public API).
     internal static FullTextIndex FromSnapshot(LexicalIndexSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -82,15 +82,13 @@ public sealed partial class FullTextIndex
     }
 }
 
-/// <summary>One index's content in a fixed, serializable order.</summary>
+// Internal serialization shapes for LexicalIndexBlob.
 internal sealed record LexicalIndexSnapshot(
     long[] Ids,
     int[] Lengths,
     long TotalTerms,
     IReadOnlyList<LexicalTermSnapshot> Terms);
 
-/// <summary>One term and its postings, ordered by id.</summary>
 internal sealed record LexicalTermSnapshot(string Term, IReadOnlyList<LexicalPostingSnapshot> Postings);
 
-/// <summary>One posting: the document, its term frequency and the term's positions.</summary>
 internal readonly record struct LexicalPostingSnapshot(long Id, int Frequency, IReadOnlyList<int> Positions);

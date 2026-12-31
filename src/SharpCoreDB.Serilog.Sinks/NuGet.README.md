@@ -30,17 +30,18 @@ Efficient batch logging to SharpCoreDB with AES-256-GCM encryption and AppendOnl
 
 ```csharp
 using Serilog;
-using Serilog.Sinks.SharpCoreDB;
+using SharpCoreDB.Serilog.Sinks;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.SharpCoreDB(
-        databasePath: "logs.scdb",
+        path: "logs.scdb",
         password: "logpassword",
-        batchSize: 1000)
+        batchPostingLimit: 1000)
     .CreateLogger();
 
 Log.Information("Application started");
 Log.Error(ex, "An error occurred");
+Log.CloseAndFlush();
 ```
 
 ##  Documentation

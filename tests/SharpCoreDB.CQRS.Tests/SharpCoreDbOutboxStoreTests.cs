@@ -319,13 +319,22 @@ public class SharpCoreDbOutboxStoreTests
         return new SharpCoreDbOutboxStore(database, retryPolicy: retryPolicy);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SharpCoreDB.Interfaces.IDatabase> OpenDatabases = new();
+
     private static SharpCoreDB.Interfaces.IDatabase CreateDatabase(string databasePath)
     {
+        if (OpenDatabases.TryRemove(databasePath, out var previous))
+        {
+            (previous as IDisposable)?.Dispose();
+        }
+
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var serviceProvider = services.BuildServiceProvider();
         var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
-        return factory.Create(databasePath, "outbox-test-password");
+        var database = factory.Create(databasePath, "outbox-test-password");
+        OpenDatabases[databasePath] = database;
+        return database;
     }
 
     private static OutboxMessage MakeMessage(string id) =>

@@ -104,6 +104,8 @@ public sealed class FunctionalSqlSyntaxTests : IDisposable
         // Assert
         Assert.DoesNotContain("IS SOME", result.StandardSql);
         Assert.DoesNotContain("MATCH SOME", result.StandardSql);
+        Assert.Contains("WHERE", result.StandardSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Email IS NOT NULL", result.StandardSql);
         Assert.Single(result.SomeColumns);
         Assert.Equal("Email", result.SomeColumns[0]);
     }
@@ -121,6 +123,8 @@ public sealed class FunctionalSqlSyntaxTests : IDisposable
         // Assert
         Assert.DoesNotContain("IS NONE", result.StandardSql);
         Assert.DoesNotContain("MATCH NONE", result.StandardSql);
+        Assert.Contains("WHERE", result.StandardSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Email IS NULL", result.StandardSql);
         Assert.Single(result.NoneColumns);
         Assert.Equal("Email", result.NoneColumns[0]);
     }

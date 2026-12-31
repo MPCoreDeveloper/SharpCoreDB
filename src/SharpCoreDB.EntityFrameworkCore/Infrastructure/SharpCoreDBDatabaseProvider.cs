@@ -185,6 +185,9 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
                     whereClauses.Add($"{col} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
                 else if (entry.IsModified(prop))
                     setClauses.Add($"{col} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
+
+                if (!prop.IsPrimaryKey() && prop.IsConcurrencyToken)
+                    whereClauses.Add($"{col} = {FormatSqlValue(entry.GetOriginalValue(prop))}");
             }
 
             // Issue #1082: the JSON document of a complex type mapped with ToJson(). The whole document is rewritten
@@ -215,6 +218,7 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             }
 
             conn.DbInstance.ExecuteSQL(sql);
+            EnsureConcurrencyMatch(conn);
         }
         else if (state == EntityState.Deleted)
         {
@@ -223,6 +227,12 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             {
                 // ✅ FIX: Remove quotes from column names
                 whereClauses.Add($"{prop.GetColumnName()} = {FormatSqlValue(entry.GetCurrentValue(prop))}");
+            }
+
+            foreach (var prop in entry.EntityType.EnumerateFlattenedProperties().Cast<IProperty>())
+            {
+                if (!prop.IsPrimaryKey() && prop.IsConcurrencyToken)
+                    whereClauses.Add($"{prop.GetColumnName()} = {FormatSqlValue(entry.GetOriginalValue(prop))}");
             }
             if (whereClauses.Count == 0) return;
 
@@ -236,6 +246,17 @@ public class SharpCoreDBDatabaseProvider : RelationalDatabase
             }
 
             conn.DbInstance.ExecuteSQL(sql);
+            EnsureConcurrencyMatch(conn);
+        }
+    }
+
+    private static void EnsureConcurrencyMatch(SharpCoreDBConnection conn)
+    {
+        if (conn.DbInstance is not null && conn.DbInstance.GetLastChanges() == 0)
+        {
+            throw new DbUpdateConcurrencyException(
+                "The database operation was expected to affect 1 row(s), but actually affected 0 row(s); " +
+                "data may have been modified or deleted since entities were loaded.");
         }
     }
 

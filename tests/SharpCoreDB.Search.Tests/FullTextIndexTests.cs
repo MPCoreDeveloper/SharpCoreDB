@@ -16,6 +16,22 @@ public class FullTextIndexTests
         => Assert.False(string.IsNullOrWhiteSpace(LexicalAnalyzer.ContractVersion));
 
     [Fact]
+    public void Adding_the_same_document_id_twice_keeps_one_distinct_document_and_replaces_its_terms()
+    {
+        var index = new FullTextIndex();
+        index.Add(1, "same text");
+        index.Add(1, "same text");
+
+        Assert.Equal(1, index.DocumentCount);
+
+        index.Add(1, "replacement wording entirely");
+        Assert.Equal(1, index.DocumentCount);
+        Assert.Empty(index.Search("same", 5));
+        Assert.Equal(1, index.Search("replacement", 5).Single().Id);
+        Assert.Equal(3, index.AverageDocumentLength, 3);
+    }
+
+    [Fact]
     public void The_analyzer_drops_stop_words()
     {
         IReadOnlyList<string> terms = LexicalAnalyzer.Terms("The Continental Congress met in Philadelphia");

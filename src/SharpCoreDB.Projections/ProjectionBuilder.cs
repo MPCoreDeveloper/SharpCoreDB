@@ -38,9 +38,10 @@ public sealed class ProjectionBuilder
             throw new ArgumentException("Projection type must implement IProjection.", nameof(projectionType));
         }
 
+        var name = ResolveProjectionName(projectionType);
         lock (_lock)
         {
-            var descriptor = new ProjectionDescriptor(projectionType, projectionType.Name);
+            var descriptor = new ProjectionDescriptor(projectionType, name);
             if (!_descriptors.Contains(descriptor))
             {
                 _descriptors.Add(descriptor);
@@ -48,6 +49,24 @@ public sealed class ProjectionBuilder
         }
 
         return this;
+    }
+
+    private static string ResolveProjectionName(Type projectionType)
+    {
+        try
+        {
+            if (Activator.CreateInstance(projectionType, nonPublic: true) is IProjection projection &&
+                !string.IsNullOrWhiteSpace(projection.Name))
+            {
+                return projection.Name;
+            }
+        }
+        catch (MissingMethodException)
+        {
+            // Projections that need DI dependencies only register their type name at build time.
+        }
+
+        return projectionType.Name;
     }
 
     /// <summary>

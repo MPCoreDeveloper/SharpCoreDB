@@ -109,6 +109,30 @@ public sealed class SharpCoreDBDbMetadata
     };
 
     /// <summary>
+    /// Maps a raw SQLite/SharpCoreDB declared type name to the CLR type name Dotmim.Sync resolves for metadata (#1207).
+    /// </summary>
+    public static string MapSqlTypeToClrTypeName(string sqlTypeName)
+        => GetClrType(MapSqlTypeToDbType(sqlTypeName)).FullName ?? typeof(string).FullName!;
+
+    /// <summary>
+    /// Maps a raw SQLite/SharpCoreDB declared type name to a <see cref="DbType"/> for sync parameters (#1207).
+    /// </summary>
+    public static DbType MapSqlTypeToDbType(string sqlTypeName)
+        => sqlTypeName.Trim().ToUpperInvariant() switch
+        {
+            "INT" or "INT32" => DbType.Int32,
+            "LONG" or "INT64" or "BIGINT" or "INTEGER" => DbType.Int64,
+            "STRING" or "TEXT" or "NVARCHAR" or "VARCHAR" or "ULID" or "ROWREF" => DbType.String,
+            "DOUBLE" or "FLOAT" or "REAL" => DbType.Double,
+            "BLOB" or "BYTE[]" or "BINARY" or "VARBINARY" => DbType.Binary,
+            "BOOL" or "BOOLEAN" => DbType.Boolean,
+            "DECIMAL" => DbType.Decimal,
+            "GUID" or "UNIQUEIDENTIFIER" => DbType.Guid,
+            "DATETIME" or "DATETIME2" or "DATETIMEOFFSET" => DbType.DateTime,
+            _ => DbType.String,
+        };
+
+    /// <summary>
     /// Converts a SharpCoreDB DataType to SQL type string for DDL generation.
     /// </summary>
     /// <param name="dataType">SharpCoreDB DataType</param>

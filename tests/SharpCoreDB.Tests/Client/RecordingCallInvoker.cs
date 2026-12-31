@@ -14,7 +14,11 @@ namespace SharpCoreDB.Tests.Client;
 /// asserted without a server. <c>Method.FullName</c> keeps the wire form, e.g.
 /// <c>/sharpcoredb.v1.DatabaseService/Connect</c>.
 /// </summary>
-internal sealed class RecordingCallInvoker(string accessToken, bool failDisconnect = false, bool denyBackups = false) : CallInvoker
+internal sealed class RecordingCallInvoker(
+    string accessToken,
+    bool failDisconnect = false,
+    bool denyBackups = false,
+    bool checksumVerified = true) : CallInvoker
 {
     private const string OneRowAndOneValue = "SELECT id FROM t";
 
@@ -118,7 +122,7 @@ internal sealed class RecordingCallInvoker(string accessToken, bool failDisconne
                     BackupId = ((VerifyBackupRequest)(object)request!).BackupId,
                     Kind = "full",
                     ChecksumPresent = true,
-                    ChecksumVerified = true,
+                    ChecksumVerified = checksumVerified,
                     TestRestoreValidated = !((VerifyBackupRequest)(object)request!).SkipTestRestore,
                 },
             },

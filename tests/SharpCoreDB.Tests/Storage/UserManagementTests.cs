@@ -101,8 +101,9 @@ public sealed class UserManagementTests : IDisposable
         // account is a security problem, not a stale read), and a rotated password must not revert.
         var path = Path.Combine(_root, "two-handles");
 
-        var first = _factory.Create(path, "pw");
-        var second = _factory.Create(path, "pw");
+        var multiWriter = new DatabaseConfig { ConcurrencyMode = ConcurrencyMode.MultiWriter };
+        var first = _factory.Create(path, "pw", config: multiWriter);
+        var second = _factory.Create(path, "pw", config: multiWriter);
         try
         {
             first.CreateUser("alice", "secret");

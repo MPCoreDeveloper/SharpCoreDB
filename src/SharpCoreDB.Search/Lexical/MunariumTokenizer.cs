@@ -125,6 +125,23 @@ public static class MunariumTokenizer
             return i;
         }
 
+        // Dotted chains and slash joins of words: foo.bar.baz, a/b/c stay a single token.
+        if (lettersEnd + 1 < n && (text[lettersEnd] == '.' || text[lettersEnd] == '/') && IsLetter(text[lettersEnd + 1]))
+        {
+            int chainEnd = lettersEnd;
+            while (chainEnd + 1 < n && (text[chainEnd] == '.' || text[chainEnd] == '/') && IsLetter(text[chainEnd + 1]))
+            {
+                chainEnd += 2;
+                while (chainEnd < n && IsLetter(text[chainEnd]))
+                {
+                    chainEnd++;
+                }
+            }
+
+            Emit(tokens, text, start, chainEnd, ref position);
+            return chainEnd;
+        }
+
         // All-letter hyphen compound: the compound AND its parts, each at its own position. A digit
         // part breaks the chain instead, which the caller's sign-absorption path then picks up.
         if (lettersEnd < n && text[lettersEnd] == '-' && lettersEnd + 1 < n && IsLetter(text[lettersEnd + 1]))
@@ -198,7 +215,10 @@ public static class MunariumTokenizer
             return i;
         }
 
-        // A letter after the digits makes it an alphanumeric word: 2e9, 45eagles, 12elephants.
+        // Scientific numbers without a decimal point: 2e9, 3e-2, 2E+5.
+        TryAbsorbExponent(text, ref i);
+
+        // A letter after the digits makes it an alphanumeric word: 45eagles, 12elephants.
         if (i < n && IsLetter(text[i]))
         {
             while (i < n && IsLetterOrDigit(text[i]))
@@ -230,9 +250,9 @@ public static class MunariumTokenizer
                     i++;
                 }
             }
-
-            TryAbsorbExponent(text, ref i);
         }
+
+        TryAbsorbExponent(text, ref i);
 
         Emit(tokens, text, start, i, ref position);
         return i;

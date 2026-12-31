@@ -89,6 +89,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     // Issue #675: the process-level lock of a directory-layout database, so two processes cannot write one database.
     // Null for the single-file layout (its provider holds the lock) and for a lock-free read-only open.
     private DatabaseFileLock? _databaseFileLock;
+
+    // Issue #1201: DatabaseFileLock is reference counted in-process, so the OS lock alone lets two read-write handles
+    // for one directory coexist. This registry enforces the single-writer contract inside the process as well.
+    private static readonly Lock InProcessDirectoryWriterGate = new();
+    private static readonly Dictionary<string, int> InProcessDirectoryWriters = new(StringComparer.Ordinal);
+    private string? _directoryWriterReservationKey;
     
     // ✅ UNIFIED: Replace GroupCommitWAL with IStorageEngine
     // This single abstraction handles all data persistence including WAL
@@ -214,13 +220,9 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // Checked before the lock is taken: a refusal must not leave the lock behind.
         EnsureConcurrencyLayout();
 
-        if (storageProvider is null)
+        try
         {
-            _databaseFileLock = DatabaseFileLock.Acquire(
-                DatabaseFileLock.ForDirectory(_dbPath),
-                _dbPath,
-                mayCreate: !isReadOnly);
-        }
+        AcquireDirectoryFileLock(isReadOnly, storageProvider);
 
         var crypto = services.GetRequiredService<ICryptoService>();
         
@@ -303,6 +305,14 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         
         // ✅ NOTE: Crash recovery is handled internally by each IStorageEngine implementation
         // AppendOnlyEngine and PageBasedEngine validate data integrity on startup
+        }
+        catch
+        {
+            _databaseFileLock?.Dispose();
+            _databaseFileLock = null;
+            ReleaseDirectoryWriterReservation();
+            throw;
+        }
     }
 
     /// <summary>
@@ -1386,6 +1396,57 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         // and storage engine above, so another process cannot take the database while this one is still flushing.
         _databaseFileLock?.Dispose();
         _databaseFileLock = null;
+
+        ReleaseDirectoryWriterReservation();
+    }
+
+    private void AcquireDirectoryFileLock(bool isReadOnly, IStorageProvider? storageProvider)
+    {
+        if (storageProvider is not null)
+        {
+            return;
+        }
+
+        if (!isReadOnly && this.config.ConcurrencyMode != ConcurrencyMode.MultiWriter)
+        {
+            ReserveDirectoryWriterSlot();
+        }
+
+        _databaseFileLock = DatabaseFileLock.Acquire(
+            DatabaseFileLock.ForDirectory(_dbPath),
+            _dbPath,
+            mayCreate: !isReadOnly);
+    }
+
+    private void ReleaseDirectoryWriterReservation()
+    {
+        if (_directoryWriterReservationKey is { } reservationKey)
+        {
+            _directoryWriterReservationKey = null;
+            lock (InProcessDirectoryWriterGate)
+            {
+                InProcessDirectoryWriters.Remove(reservationKey);
+            }
+        }
+    }
+
+    private void ReserveDirectoryWriterSlot()
+    {
+        var fullPath = Path.GetFullPath(_dbPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var key = OperatingSystem.IsLinux() ? fullPath : fullPath.ToLowerInvariant();
+
+        lock (InProcessDirectoryWriterGate)
+        {
+            if (InProcessDirectoryWriters.ContainsKey(key))
+            {
+                throw new DatabaseInUseException(
+                    $"The database '{_dbPath}' is already open read-write in this process. SharpCoreDB allows one " +
+                    "writer per database at a time; close the existing handle before opening another one.");
+            }
+
+            InProcessDirectoryWriters[key] = 1;
+            _directoryWriterReservationKey = key;
+        }
     }
 
     /// <summary>

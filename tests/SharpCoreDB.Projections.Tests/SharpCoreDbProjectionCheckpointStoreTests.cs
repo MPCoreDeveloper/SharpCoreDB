@@ -30,13 +30,21 @@ public class SharpCoreDbProjectionCheckpointStoreTests
         Assert.Equal(123, checkpoint?.GlobalSequence);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SharpCoreDB.Interfaces.IDatabase> OpenDatabases = new();
+
     private static SharpCoreDbProjectionCheckpointStore CreateStore(string databasePath)
     {
+        if (OpenDatabases.TryRemove(databasePath, out var previous))
+        {
+            (previous as IDisposable)?.Dispose();
+        }
+
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var serviceProvider = services.BuildServiceProvider();
         var factory = serviceProvider.GetRequiredService<DatabaseFactory>();
         var database = factory.Create(databasePath, "projection-checkpoint-test-password");
+        OpenDatabases[databasePath] = database;
 
         return new SharpCoreDbProjectionCheckpointStore(database);
     }

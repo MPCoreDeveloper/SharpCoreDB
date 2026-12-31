@@ -177,10 +177,15 @@ public sealed class DistributedTransactionManager : IAsyncDisposable
             transaction.Status = TransactionStatus.Preparing;
         }
 
-        // Send prepare command to all participants
-        await _commandChannel.Writer.WriteAsync(
+        // Prepare participants before returning: Commit requires the Prepared state, so the phase must complete here.
+        await ProcessCommandAsync(
             new TransactionCommand(TransactionCommandType.Prepare, transactionId, transaction.ParticipantShardIds),
             cancellationToken).ConfigureAwait(false);
+
+        lock (_transactionLock)
+        {
+            transaction.Status = TransactionStatus.Prepared;
+        }
 
         _logger?.LogInformation("Prepared distributed transaction {TransactionId} for commit", transactionId);
     }
@@ -211,13 +216,10 @@ public sealed class DistributedTransactionManager : IAsyncDisposable
             transaction.Status = TransactionStatus.Committing;
         }
 
-        // Send commit command to all participants
-        await _commandChannel.Writer.WriteAsync(
+        // Commit participants before marking the transaction committed.
+        await ProcessCommandAsync(
             new TransactionCommand(TransactionCommandType.Commit, transactionId, transaction.ParticipantShardIds),
             cancellationToken).ConfigureAwait(false);
-
-        // Wait for all participants to acknowledge
-        // In a real implementation, this would wait for responses
 
         lock (_transactionLock)
         {

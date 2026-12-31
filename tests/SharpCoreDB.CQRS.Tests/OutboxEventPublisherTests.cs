@@ -46,6 +46,23 @@ public class OutboxEventPublisherTests
     }
 
     [Fact]
+    public async Task PublishToOutboxAsync_DistinctPayloadsAtSameTimestamp_AreBothStored()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var store = new InMemoryOutboxStore();
+        var publisher = new OutboxEventPublisher(store);
+        var timestamp = DateTimeOffset.UtcNow;
+        var first = new EventAppendEntry("Incremented", "1"u8.ToArray(), ReadOnlyMemory<byte>.Empty, timestamp);
+        var second = new EventAppendEntry("Incremented", "2"u8.ToArray(), ReadOnlyMemory<byte>.Empty, timestamp);
+
+        Assert.True(await publisher.PublishToOutboxAsync("agg", first, cancellationToken));
+        Assert.True(await publisher.PublishToOutboxAsync("agg", second, cancellationToken));
+
+        var stored = await store.GetUnpublishedAsync(10, cancellationToken);
+        Assert.Equal(2, stored.Count);
+    }
+
+    [Fact]
     public async Task PublishToOutboxAsync_WithNullAggregateId_Throws()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

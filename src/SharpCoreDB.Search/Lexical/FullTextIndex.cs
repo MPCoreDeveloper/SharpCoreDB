@@ -45,9 +45,18 @@ public sealed partial class FullTextIndex
         ArgumentNullException.ThrowIfNull(text);
 
         IReadOnlyList<(string Term, int Position)> analyzed = LexicalAnalyzer.Analyze(text);
+        if (_lengths.TryGetValue(id, out int previousLength))
+        {
+            _totalTerms -= previousLength;
+            RemovePostings(id);
+        }
+        else
+        {
+            _ids.Add(id);
+        }
+
         _lengths[id] = analyzed.Count;
         _totalTerms += analyzed.Count;
-        _ids.Add(id);
 
         var positionsByTerm = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         foreach ((string term, int position) in analyzed)
@@ -70,6 +79,27 @@ public sealed partial class FullTextIndex
             }
 
             postings.Add(new Posting(id, positions.Count, positions));
+        }
+    }
+
+    private void RemovePostings(long id)
+    {
+        List<string>? emptyTerms = null;
+        foreach ((string term, List<Posting> postings) in _postings)
+        {
+            postings.RemoveAll(posting => posting.Id == id);
+            if (postings.Count == 0)
+            {
+                (emptyTerms ??= []).Add(term);
+            }
+        }
+
+        if (emptyTerms is not null)
+        {
+            foreach (string term in emptyTerms)
+            {
+                _postings.Remove(term);
+            }
         }
     }
 

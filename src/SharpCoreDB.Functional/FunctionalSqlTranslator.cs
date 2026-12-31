@@ -150,8 +150,9 @@ public sealed partial class FunctionalSqlTranslator
             noneColumns.Add(match.Groups[1].Value);
         }
 
-        // Remove functional predicates from SQL WHERE; they are enforced in FunctionalDb post-filtering.
-        sql = RemoveFunctionalWherePredicates(sql);
+        // Rewrite functional predicates into standard SQL WHERE expressions; FunctionalDb keeps the
+        // semantic post-filter for whitespace/NULL-literal edge cases.
+        sql = RewriteFunctionalWherePredicates(sql);
 
         // The post-filter reads the SOME/NONE columns from the returned row, so those columns must be part of the
         // projection. They used to arrive by accident — the engine ignored a SELECT list and returned every
@@ -231,19 +232,25 @@ public sealed partial class FunctionalSqlTranslator
             sql.AsSpan(fromIdx));
     }
 
-    private static string RemoveFunctionalWherePredicates(string sql)
+    private static string RewriteFunctionalWherePredicates(string sql)
     {
-        var cleaned = IsSomePattern().Replace(sql, string.Empty);
-        cleaned = IsNonePattern().Replace(cleaned, string.Empty);
-        cleaned = MatchSomePattern().Replace(cleaned, string.Empty);
-        cleaned = MatchNonePattern().Replace(cleaned, string.Empty);
+        var rewritten = IsSomePattern().Replace(sql, match => SomePredicate(match.Groups[1].Value));
+        rewritten = IsNonePattern().Replace(rewritten, match => NonePredicate(match.Groups[1].Value));
+        rewritten = MatchSomePattern().Replace(rewritten, match => SomePredicate(match.Groups[1].Value));
+        rewritten = MatchNonePattern().Replace(rewritten, match => NonePredicate(match.Groups[1].Value));
 
-        cleaned = Regex.Replace(cleaned, @"\s+", " ", RegexOptions.None, TimeSpan.FromSeconds(1)).Trim();
-        cleaned = Regex.Replace(cleaned, @"\bWHERE\s+(AND|OR)\b", "WHERE", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        cleaned = Regex.Replace(cleaned, @"\b(AND|OR)\s+(AND|OR)\b", "$2", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
-        cleaned = Regex.Replace(cleaned, @"\bWHERE\s*$", string.Empty, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).Trim();
-        cleaned = Regex.Replace(cleaned, @"\b(AND|OR)\s*$", string.Empty, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).Trim();
+        rewritten = Regex.Replace(rewritten, @"\s+", " ", RegexOptions.None, TimeSpan.FromSeconds(1)).Trim();
+        rewritten = Regex.Replace(rewritten, @"\bWHERE\s+(AND|OR)\b", "WHERE", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        rewritten = Regex.Replace(rewritten, @"\b(AND|OR)\s+(AND|OR)\b", "$2", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        rewritten = Regex.Replace(rewritten, @"\bWHERE\s*$", string.Empty, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).Trim();
+        rewritten = Regex.Replace(rewritten, @"\b(AND|OR)\s*$", string.Empty, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1)).Trim();
 
-        return cleaned;
+        return rewritten;
     }
+
+    private static string SomePredicate(string column)
+        => $"({column} IS NOT NULL AND TRIM({column}) <> '' AND UPPER(TRIM({column})) <> 'NULL')";
+
+    private static string NonePredicate(string column)
+        => $"({column} IS NULL OR TRIM({column}) = '' OR UPPER(TRIM({column})) = 'NULL')";
 }

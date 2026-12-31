@@ -12,7 +12,7 @@ using System.Collections.Concurrent;
 /// </summary>
 public sealed class InMemoryOutboxStore(OutboxRetryPolicyOptions? retryPolicy = null) : IOutboxStore
 {
-    private readonly OutboxRetryPolicyOptions _retryPolicy = retryPolicy ?? new OutboxRetryPolicyOptions();
+    private readonly OutboxRetryPolicyOptions _retryPolicy = OutboxRetryPolicyValidator.Validate(retryPolicy);
     private readonly ConcurrentDictionary<string, OutboxMessage> _messages = [];
     private readonly ConcurrentDictionary<string, OutboxMessage> _deadLetters = [];
     private readonly ConcurrentDictionary<string, FailureState> _failures = [];
