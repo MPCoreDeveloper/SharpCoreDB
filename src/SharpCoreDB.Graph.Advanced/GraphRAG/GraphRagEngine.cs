@@ -218,9 +218,14 @@ public class GraphRagEngine
     /// <exception cref="InvalidOperationException">Thrown when the configured graph table is missing or invalid.</exception>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        // Create embedding table
-        await VectorSearchIntegration.CreateEmbeddingTableAsync(
-            _database, _embeddingTableName, _embeddingDimensions, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Create embedding table only once: the schema survives a reopen, so initialization must be idempotent.
+        if (!VectorSearchIntegration.ValidateVectorTable(_database, _embeddingTableName))
+        {
+            await VectorSearchIntegration.CreateEmbeddingTableAsync(
+                _database, _embeddingTableName, _embeddingDimensions, cancellationToken);
+        }
 
         // Validate graph table exists
         if (!GraphLoader.ValidateGraphTable(_database, _graphTableName))
@@ -242,8 +247,21 @@ public class GraphRagEngine
     {
         ArgumentNullException.ThrowIfNull(nodeEmbeddings);
 
+        var embeddings = nodeEmbeddings.ToList();
+        foreach (var embedding in embeddings)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (embedding.Embedding is null || embedding.Embedding.Length != _embeddingDimensions)
+            {
+                throw new ArgumentException(
+                    $"Embedding for node {embedding.NodeId} has {embedding.Embedding?.Length ?? 0} dimensions, " +
+                    $"expected {_embeddingDimensions}.",
+                    nameof(nodeEmbeddings));
+            }
+        }
+
         await VectorSearchIntegration.InsertEmbeddingsAsync(
-            _database, _embeddingTableName, nodeEmbeddings, cancellationToken);
+            _database, _embeddingTableName, embeddings, cancellationToken);
     }
 
     /// <summary>
