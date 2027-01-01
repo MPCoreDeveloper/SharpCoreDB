@@ -476,12 +476,12 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
   compression ✅ (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11
   `ZstandardStream`, header-recorded mode enforced on open); optional AVX-VNNI-512/SVE2 behind
   `SIMD_ENABLED` still open.
-- [ ] **Native AOT warning cleanup** — interface-based B-tree factory (replace `GetMethod`/
-  `Activator.CreateInstance`), source-gen `.scdb`/`ParseVectorValue` JSON.
-- [ ] **Single-file metadata parity:** make `SingleFileDatabase` explicitly implement
-  `IMetadataProvider` to align metadata discovery with directory-mode `Database`.
-  - **Why:** some consumers probe metadata with `db is IMetadataProvider`; explicit implementation
-    improves compatibility and predictability.
-  - **Acceptance:** probing via `IMetadataProvider` works consistently for both directory and
-    single-file databases.
+- [x] **Native AOT warning cleanup** — verified 2027-01-01: no `Activator.CreateInstance`/`GetMethod`
+  calls remain in `src/SharpCoreDB`, the B-tree factory uses closed generics, JSON uses source-generated
+  contexts, `ParseVectorValue` uses `VectorBinaryCodec`, and `IsAotCompatible` is on.
+- [x] **Single-file metadata parity** — verified 2027-01-01: `SingleFileDatabase` implements
+  `IMetadataProvider`, and the single-file PK operations are covered (known issue #3 is fixed).
+- [ ] **Open epics (2027-01-01):** change notification service #1230, cross-node fan-out #1244,
+  event sourcing / CQRS integration #1250, AVX-VNNI-512/SVE2 #1255, DELETE slot reuse / PageBased UPDATE
+  #1260 (owner-gated).
 
