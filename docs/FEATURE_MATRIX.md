@@ -136,6 +136,7 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 | `NormalizeSql` (regex-free) | Allocation short-circuit for query-plan-cache key generation |
 | Compiled regexes | Batch UPDATE/DELETE parsing, provider fast paths |
 | SIMD numeric WHERE | `Vector<T>` batch filters for Integer/Long columns |
+| SIMD quantized kernels (epic #1255) | `QuantizedDotProduct` int8/uint8 dot products with AVX-VNNI / AVX-512 VNNI (x64, runtime-dispatched; hardware verification pending) and ARM64 SVE2 `SDOT`/`UDOT` + NEON fallback; `BinaryQuantizer.HammingDistance` gains SVE2/NEON popcount from 64 bytes. Ratio benchmarks and parity tests in [`docs/performance/SIMD_VNNI_SVE2.md`](performance/SIMD_VNNI_SVE2.md) |
 | Keyed `HashIndex.Add/Remove` | No full row copies on index maintenance |
 | `LookupPositionsUnsafe` | No-copy position lookup with explicit write-lock contract |
 | Cached `IGraphRagProvider` DI | No per-call `GetService` in `GetSharedSqlParser` |

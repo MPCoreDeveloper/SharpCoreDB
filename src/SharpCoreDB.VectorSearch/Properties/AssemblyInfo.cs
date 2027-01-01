@@ -4,8 +4,11 @@
 // </copyright>
 
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 [assembly: AssemblyTitle("SharpCoreDB.VectorSearch")]
 [assembly: AssemblyDescription("Vector search extension for SharpCoreDB")]
 [assembly: AssemblyVersion("1.2.0.0")]
 [assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: InternalsVisibleTo("SharpCoreDB.VectorSearch.Tests")]
+[assembly: InternalsVisibleTo("SharpCoreDB.Benchmarks")]

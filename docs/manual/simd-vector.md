@@ -10,17 +10,27 @@
 
 ## 8.1 SIMD acceleration model
 
-Every hot numerical path is vectorized via `Vector<T>` / `Vector128/256/512` with runtime
-feature detection: AVX2, AVX-512, NEON, with a scalar fallback. No CPU-specific builds and no
-crashes on machines without AVX-512. Guarded behind `SIMD_ENABLED` compile-time defines.
+Every hot numerical path is vectorized via explicit `System.Runtime.Intrinsics`
+(`Vector128/256/512` and ARM64 `AdvSimd`/`Sve`/`Sve2`) with runtime `IsSupported` feature
+detection: AVX2, AVX-512, AVX-VNNI/AVX-512 VNNI, NEON, SVE2, with a scalar fallback. No
+portable `System.Numerics.Vector<T>` API is used (enforced by
+`tools/check-banned-simd-api.ps1`), and no CPU-specific builds or crashes on machines without
+AVX-512. `SIMD_ENABLED` remains the compile-time define for RID-specific core builds; the
+VectorSearch kernels use the same runtime `IsSupported` dispatch as the existing kernels.
 
 | Path | SIMD usage |
 |------|-----------|
 | Columnar aggregates | `Sum`, `Min`, `Max`, `Avg` over contiguous segments |
 | Numeric WHERE filters | batch compares over Integer/Long columns |
 | Vector distance kernels | cosine / euclidean / dot over float vectors |
+| Quantized vector dot product (`QuantizedDotProduct`) | int8/uint8 exact dot product: AVX-VNNI / AVX-512 VNNI (`VPDPBUSD`), AVX2/SSE2, ARM64 SVE2 `SDOT`/`UDOT` and NEON widening multiply-add, scalar tail |
+| Binary Hamming (`BinaryQuantizer` / `BinaryHammingKernel`) | AVX2 XOR+popcount, ARM64 SVE2/NEON `PopCount` (from 64 bytes), ulong popcount and scalar tail |
 | Time-series codecs | delta + XOR/Gorilla bitpacking loops |
 | BINARY collation compares | byte-wise vectorized equality |
+
+See [`docs/performance/SIMD_VNNI_SVE2.md`](../performance/SIMD_VNNI_SVE2.md) for the candidate
+kernel survey, the SVE2/NEON ratio measurements, the AVX-VNNI hardware verification gap and the
+named parity tests.
 
 ## 8.2 Columnar analytics
 

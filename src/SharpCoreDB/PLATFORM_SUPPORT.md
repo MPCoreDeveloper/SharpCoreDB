@@ -1,5 +1,21 @@
 # SharpCoreDB Platform Support
 
+## Optional ISA acceleration (runtime-dispatched)
+
+| ISA feature | Architecture | Where it is used | Guard / fallback |
+|---|---|---|---|
+| AVX-VNNI (256-bit) | x64 | `SharpCoreDB.VectorSearch` int8/uint8 quantized dot products (`QuantizedDotProduct`) | `AvxVnni.IsSupported` → AVX2 → SSE2 → scalar; 32-byte threshold |
+| AVX-512 VNNI (512-bit) | x64 | `QuantizedDotProduct` int8/uint8 dot products | `AvxVnni.V512.IsSupported` → AVX-VNNI → AVX2 → SSE2 → scalar; 64-byte threshold |
+| ARM64 SVE2 (scalable byte vectors) | ARM64 | `QuantizedDotProduct` (`SDOT`/`UDOT`) and `BinaryHammingKernel` (`PopCount`) | `Sve2.IsSupported` → AdvSimd/NEON → scalar; Hamming vector path from 64 bytes |
+| AVX2 / SSE2 | x64 | Existing vector distances, Hamming, quantized dot products | runtime `IsSupported`, scalar tail |
+| AdvSimd (NEON) | ARM64 | Vector distances, Hamming, quantized dot products | runtime `IsSupported`, scalar tail |
+
+All hardware tiers produce bit-identical results to the scalar loop and are opt-in through
+`IsSupported` runtime checks (the existing SIMD dispatch model; `SIMD_ENABLED` remains the
+compile-time define for RID-specific core builds). ARM64 SVE2 was verified on a Snapdragon X2
+host (128-bit SVE); AVX-VNNI/AVX-512 VNNI tiers compile and are parity-tested but await x64 VNNI
+hardware verification — see [`docs/performance/SIMD_VNNI_SVE2.md`](../../docs/performance/SIMD_VNNI_SVE2.md).
+
 ## Supported Platforms
 
 SharpCoreDB is designed to run on a wide range of platforms, from high-performance servers to resource-constrained IoT devices.
