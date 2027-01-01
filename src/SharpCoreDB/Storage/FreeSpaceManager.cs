@@ -369,10 +369,7 @@ internal sealed class FreeSpaceManager : IDisposable
     /// <summary>Extends the tracked page count to <paramref name="endPage"/>; the new pages start free.</summary>
     private void TrackPagesUpTo(ulong endPage)
     {
-        if ((int)endPage > _l1Bitmap.Length)
-        {
-            _l1Bitmap.Length = (int)endPage * 2;
-        }
+        EnsureBitmapCapacity(endPage);
 
         for (var page = _totalPages; page < endPage; page++)
         {
@@ -572,6 +569,7 @@ internal sealed class FreeSpaceManager : IDisposable
 
         var newTotalPages = _totalPages + (ulong)pages;
         var newFileSize = (long)(newTotalPages * (ulong)_pageSize);
+        EnsureBitmapCapacity(newTotalPages);
         
         // ✅ OPTIMIZED: Set file length explicitly (pre-allocates space on disk)
         // NOTE: SetLength may fail if MemoryMappedFile is active (Windows limitation)
@@ -592,21 +590,12 @@ internal sealed class FreeSpaceManager : IDisposable
         // ✅ Update free space tracking
         for (ulong i = _totalPages; i < newTotalPages; i++)
         {
-            if (i < (ulong)_l1Bitmap.Length)
-            {
-                _l1Bitmap.Set((int)i, false); // Mark as free
-            }
+            _l1Bitmap.Set((int)i, false); // Mark as free
         }
         
         _freePages += (ulong)pages;
         _totalPages = newTotalPages;
         
-        // Expand bitmap if needed
-        if ((int)_totalPages > _l1Bitmap.Length)
-        {
-            _l1Bitmap.Length = (int)_totalPages * 2;
-        }
-
 #if DEBUG
         Debug.WriteLine(
             $"[FSM] Extended file to {newFileSize} bytes " +
@@ -634,7 +623,8 @@ internal sealed class FreeSpaceManager : IDisposable
             
             if (fileStream.Length < (long)(_fsmOffset + FreeSpaceMapHeader.SIZE))
             {
-                return; // Empty FSM
+                RecoverFromUnreadableFsm(fileStream);
+                return;
             }
 
             // Read header
@@ -646,11 +636,13 @@ internal sealed class FreeSpaceManager : IDisposable
             
             if (!header.IsValid)
             {
+                RecoverFromUnreadableFsm(fileStream);
                 return;
             }
 
             _totalPages = header.TotalPages;
             _freePages = header.FreePages;
+            EnsureBitmapCapacity(Math.Max(_totalPages, GetFilePageCount(fileStream)));
 
             // Extra defensive: re-mark all declared allocated pages in the in-memory bitmap.
             // This guarantees the metadata reservation (including BlockRegistry area) is respected
@@ -701,11 +693,14 @@ internal sealed class FreeSpaceManager : IDisposable
                         _l2Extents.Add(extent);
                     }
                 }
+
                 finally
                 {
                     ArrayPool<byte>.Shared.Return(extentBuffer);
                 }
             }
+
+            ReserveUntrackedFilePages(fileStream);
         }
         catch (System.Security.Cryptography.CryptographicException)
         {
@@ -718,11 +713,7 @@ internal sealed class FreeSpaceManager : IDisposable
         }
         catch (Exception)
         {
-            // If loading fails, start with empty FSM
-            _totalPages = 0;
-            _freePages = 0;
-            _l1Bitmap.Length = 1024 * 1024;
-            _l2Extents.Clear();
+            RecoverFromUnreadableFsm(GetFileStream());
         }
     }
 
@@ -735,7 +726,8 @@ internal sealed class FreeSpaceManager : IDisposable
         var regionSize = checked((int)_fsmLength);
         if (fileStream.Length < (long)(_fsmOffset + (ulong)regionSize))
         {
-            return; // Truncated region — treat as empty
+            RecoverFromUnreadableFsm(fileStream);
+            return;
         }
 
         var regionBuffer = ArrayPool<byte>.Shared.Rent(regionSize);
@@ -748,6 +740,7 @@ internal sealed class FreeSpaceManager : IDisposable
             // An all-zero region means the FSM was never initialized.
             if (regionSpan.IndexOfAnyExcept((byte)0) < 0)
             {
+                RecoverFromUnreadableFsm(fileStream);
                 return;
             }
 
@@ -758,11 +751,13 @@ internal sealed class FreeSpaceManager : IDisposable
             var header = MemoryMarshal.Read<FreeSpaceMapHeader>(regionSpan[..FreeSpaceMapHeader.SIZE]);
             if (!header.IsValid)
             {
+                RecoverFromUnreadableFsm(fileStream);
                 return;
             }
 
             _totalPages = header.TotalPages;
             _freePages = header.FreePages;
+            EnsureBitmapCapacity(Math.Max(_totalPages, GetFilePageCount(fileStream)));
 
             // Defensive re-mark (mirrors the plaintext path): guarantee the metadata
             // reservation (including the registry area) is respected.
@@ -794,6 +789,8 @@ internal sealed class FreeSpaceManager : IDisposable
 
                 _l2Extents.Add(MemoryMarshal.Read<Scdb.FreeExtent>(regionSpan[offset..]));
             }
+
+            ReserveUntrackedFilePages(fileStream);
         }
         finally
         {
@@ -823,7 +820,8 @@ internal sealed class FreeSpaceManager : IDisposable
 
     private void SerializeBitmap(Span<byte> destination)
     {
-        for (var i = 0; i < _l1Bitmap.Length; i++)
+        var limit = (int)Math.Min(Math.Min(_totalPages, (ulong)_l1Bitmap.Length), (ulong)destination.Length * 8);
+        for (var i = 0; i < limit; i++)
         {
             var byteIndex = i / 8;
             var bitIndex = i % 8;
@@ -837,13 +835,54 @@ internal sealed class FreeSpaceManager : IDisposable
 
     private void DeserializeBitmap(ReadOnlySpan<byte> source)
     {
-        for (var i = 0; i < (int)_totalPages; i++)
+        var limit = (int)Math.Min(Math.Min(_totalPages, (ulong)_l1Bitmap.Length), (ulong)source.Length * 8);
+        for (var i = 0; i < limit; i++)
         {
             var byteIndex = i / 8;
             var bitIndex = i % 8;
             
             var isSet = (source[byteIndex] & (1 << bitIndex)) != 0;
             _l1Bitmap.Set(i, isSet);
+        }
+    }
+
+    private ulong GetFilePageCount(System.IO.FileStream fileStream)
+        => ((ulong)fileStream.Length + (ulong)_pageSize - 1) / (ulong)_pageSize;
+
+    private void RecoverFromUnreadableFsm(System.IO.FileStream fileStream)
+    {
+        // Conservatively reserve the existing file when its free-space map cannot be read.
+        _totalPages = GetFilePageCount(fileStream);
+        _freePages = 0;
+        EnsureBitmapCapacity(_totalPages);
+        for (var i = 0; i < (int)_totalPages; i++)
+        {
+            _l1Bitmap.Set(i, true);
+        }
+        _l2Extents.Clear();
+    }
+
+    private void ReserveUntrackedFilePages(System.IO.FileStream fileStream)
+    {
+        var filePages = GetFilePageCount(fileStream);
+        for (var page = _totalPages; page < filePages; page++)
+        {
+            _l1Bitmap.Set((int)page, true);
+        }
+
+        if (filePages > _totalPages)
+        {
+            _totalPages = filePages;
+            _isDirty = true;
+        }
+    }
+
+    private void EnsureBitmapCapacity(ulong pages)
+    {
+        var required = checked((int)pages);
+        if (required > _l1Bitmap.Length)
+        {
+            _l1Bitmap.Length = (int)Math.Min(int.MaxValue, Math.Max((long)required, (long)_l1Bitmap.Length * 2));
         }
     }
 
@@ -866,7 +905,7 @@ internal sealed class BitArray
     public BitArray(int length)
     {
         _length = length;
-        _array = new int[(length + 31) / 32];
+        _array = new int[(int)(((long)length + 31) / 32)];
     }
 
     public int Length
@@ -876,7 +915,7 @@ internal sealed class BitArray
         {
             if (value > _length)
             {
-                Array.Resize(ref _array, (value + 31) / 32);
+                Array.Resize(ref _array, (int)(((long)value + 31) / 32));
             }
             _length = value;
         }
