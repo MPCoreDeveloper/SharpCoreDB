@@ -106,11 +106,16 @@ on the PR, so nothing regresses silently.
 SonarCloud analysis runs on a fixed cadence even when nothing is pushed. The `coverage` job is skipped on the scheduled
 run to keep the weekly cost bounded (it still runs on every push and PR).
 
-## State 2027-01-01: SIMD unsafe/random findings and `S8949` fixed; remaining SVE pointer-load disposition
+## State 2027-01-01: issue-sweep gate green on `master` (`a2780e63`)
+
+The final SonarCloud analysis on `master` at commit `a2780e63` reads **`status = OK`** with all conditions green:
+new reliability A (1), new security A (1), new maintainability A (1), duplicated lines 0.6% (≤ 3%) and
+security hotspots reviewed 100%. Open vulnerabilities and bugs in the new-code window are **0**. The open
+code-smell backlog is pre-existing and tracked by the rule triage above.
 
 A gate read on `master` before the issue sweep reported `status = ERROR` with
 `new_security_rating = 3` and `new_reliability_rating = 3`, and 9 open `VULNERABILITY` findings — all in the
-SIMD VNNI/SVE2 commit, not in the change-notification/fan-out/bridge work:
+SIMD VNNI/SVE2 commit, not in the change-notification/fan-out/bridge work. All are now resolved:
 
 - `csharpsquid:S8949` (`src/SharpCoreDB.Client/SharpCoreDBCommand.cs:88`, reliability bug): the
   `ExecuteQuery` call did not pass `cancellationToken`; fixed by passing
@@ -131,9 +136,18 @@ SIMD VNNI/SVE2 commit, not in the change-notification/fan-out/bridge work:
   no token in this session carries *Administer Issues*.
 - `csharpsquid:S3237` ×2 (`ITable.cs` default no-op property setters): the ignored `value` is now explicitly
   discarded (`_ = value;`) so the default-interface members are clean.
+- `roslyn.sonaranalyzer.security.cs:S6549` (filesystem oracle through the tenant provisioning path): the
+  tenant provisioning flow no longer accepts a caller-controlled physical database path. `DatabaseRegistry`
+  derives the path from the configured database directory, a server-generated tenant id and a fixed file name
+  (`tenants/<tenant-id>/primary`); the request path is ignored. This removes the HTTP-to-filesystem taint
+  flow that reached `SingleFileStorageProvider.RecoverInterruptedVacuum`.
+- `csharpsquid:S8949`/`S9426` reliability findings in the new code: server stream writes pass the server call
+  cancellation token, the maintenance gate passes its cancellation token, peer/client streams loop with
+  `MoveNext(cancellationToken)`, and the linked `S2583` lambda-captured counter was replaced by the return value
+  from `ExecuteMaintenancePlan`. Demo types were moved into a named namespace (`S3903`).
 
-The change-notification, cross-node and ES/CQRS changes have no new vulnerable sinks: peer endpoints are
-validated as absolute HTTPS URIs from host configuration, the shared peer key is compared with
+The change-notification, cross-node and ES/CQRS changes have no vulnerable sinks: peer endpoints are validated as
+absolute HTTPS URIs from host configuration, the shared peer key is compared with
 `CryptographicOperations.FixedTimeEquals`, and all event/credential data stays in the existing TLS-only
 server endpoints.
 
