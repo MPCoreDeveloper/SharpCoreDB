@@ -475,16 +475,20 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 - [ ] **.NET 11 / C# 15 line** — adopted as `master` since 2.1.0; Runtime Async ✅, optional Zstandard
   compression ✅ (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11
   `ZstandardStream`, header-recorded mode enforced on open); AVX-VNNI/AVX-512 VNNI and ARM64
-  SVE2 quantized kernels implemented in `SharpCoreDB.VectorSearch` behind runtime `IsSupported`
+  SVE2 quantized kernels landed in `SharpCoreDB.VectorSearch` behind runtime `IsSupported`
   dispatch (#1255, see `docs/performance/SIMD_VNNI_SVE2.md`); SVE2/NEON measured on ARM64,
   AVX-VNNI tiers pending x64 VNNI hardware verification; general SIMD lane APIs still open.
+- [x] **SIMD VNNI/SVE2 epic (#1255)** — quantized int8/uint8 dot-product kernels and SVE2/NEON
+  binary Hamming landed on `master` with parity tests, ratio benchmarks and docs; SVE2/NEON
+  measured on the ARM64 Snapdragon X2 host, x64 VNNI hardware verification remains documented
+  in `docs/performance/SIMD_VNNI_SVE2.md`.
+- [x] **Native AOT warning cleanup** — verified 2027-01-01: no `Activator.CreateInstance`/`GetMethod`
 - [x] **Native AOT warning cleanup** — verified 2027-01-01: no `Activator.CreateInstance`/`GetMethod`
   calls remain in `src/SharpCoreDB`, the B-tree factory uses closed generics, JSON uses source-generated
   contexts, `ParseVectorValue` uses `VectorBinaryCodec`, and `IsAotCompatible` is on.
 - [x] **Single-file metadata parity** — verified 2027-01-01: `SingleFileDatabase` implements
   `IMetadataProvider`, and the single-file PK operations are covered (known issue #3 is fixed).
 - [ ] **Open epics (2027-01-01):** change notification service #1230, cross-node fan-out #1244,
-  event sourcing / CQRS integration #1250, AVX-VNNI-512/SVE2 #1255 (kernels implemented on epic branch;
-  x64 VNNI hardware verification and merge/Sonar pending), DELETE slot reuse / PageBased UPDATE
-  #1260 (owner-gated).
+  event sourcing / CQRS integration #1250, DELETE slot reuse / PageBased UPDATE #1260
+  (owner-gated).
 

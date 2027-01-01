@@ -2,7 +2,7 @@
 
 > **Epic:** #1255 (parent of #1256 candidate survey/baseline, #1257 AVX-VNNI/AVX-512 VNNI
 > kernels, #1258 ARM64 SVE2 kernels, #1259 benchmarks/docs).
-> **Status:** kernels implemented on the epic branch, parity-tested and ratio-benchmarked on
+> **Status:** kernels implemented on `master`, parity-tested and ratio-benchmarked on
 > ARM64. AVX-VNNI / AVX-512 VNNI tiers compile and are selected by `IsSupported`, but this
 > host has no VNNI hardware, so their hardware execution is unverified here (documented gap
 > below). No existing storage, encryption or persistence path was changed.
@@ -228,6 +228,7 @@ measured ratios to this document before treating VNNI as a measured default anyw
   no storage, WAL, server or notification files were touched.
 - The kernels are pure in-memory CPU math; the encrypted (default) and `NoEncryptMode=true`
   write/read paths are unchanged and therefore have no separate kernel ratio to report. The
-  durability canaries (`ReopenRoundTripMatrixTests`, WAL/crash-consistency suite) should be run
-  in CI as usual; they do not exercise these kernels, and the existing Hamming behavior is
+  durability canaries (`ReopenRoundTripMatrixTests`, `CrashRecoveryTests`, `BufferedWalTests`,
+  `TransactionCrashAtomicityTests`, `RollbackDurabilityTests`) were run locally: 38 tests,
+  0 failed. They do not exercise these kernels, and the existing Hamming behavior is
   bit-identical (verified by parity tests).

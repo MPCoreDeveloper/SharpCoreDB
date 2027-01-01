@@ -235,6 +235,10 @@ Full suite green: **1,644 tests, 0 failures** (16 skipped).
 
 ### 4.2 Hardware intrinsics
 - **AVX-VNNI-512** (x64) and **Arm SVE2** → vector search (HNSW) distance kernels and `SimdHelper` fallback/optimized paths.
+  **Status (2027-01-01):** integer quantized kernels landed in `SharpCoreDB.VectorSearch`
+  (`QuantizedDotProduct` with AVX-VNNI / AVX-512 VNNI and ARM64 SVE2 tiers, plus SVE2/NEON
+  binary Hamming) — see [`SIMD_VNNI_SVE2.md`](SIMD_VNNI_SVE2.md). Float distance kernels and
+  `SimdHelper` paths are unchanged.
 - **SIMD lane construction/composition APIs** (`CreateGeometricSequence`, `Zip`, `Unzip`, `Concat` family on `Vector128/256/512/64`/`Vector<T>`) → columnar codecs (Delta, Gorilla, XorFloat) and SIMD row scanning.
 
 ### 4.3 Libraries
@@ -250,7 +254,7 @@ Full suite green: **1,644 tests, 0 failures** (16 skipped).
 ### 4.5 Migration plan (for v2.1)
 1. `Directory.Build.props`: `LangVersion` 14 → 15; `TargetFramework` net10.0 → net11.0 (net10 remains supported via `TargetFrameworks` if needed).
 2. Re-run benchmarks on .NET 11; measure runtime-async + JIT + intrinsics wins.
-3. Adopt Runtime Async in async hot paths; enable AVX-VNNI-512/SVE2 intrinsics behind existing `SIMD_ENABLED` guards.
+3. Adopt Runtime Async in async hot paths; AVX-VNNI-512/SVE2 quantized kernels landed behind runtime `IsSupported` dispatch (`SIMD_ENABLED` remains the RID-build compile define; see [`SIMD_VNNI_SVE2.md`](SIMD_VNNI_SVE2.md)).
 4. Add optional Zstandard page compression behind a new config flag (default off).
 
 ---

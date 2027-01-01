@@ -247,6 +247,7 @@ and password change, single-file parity, the dependency policy and the projectio
 - `performance/SPEC019_ROUND2_PARAMETERIZED_DML.md` — round 2 parameterized DML fast paths
 - `performance/SPEC019_ROUND3_POINT_LOOKUP.md` — Spec 019 round 3: authoritative primary-key miss fast path, tests and mixed-workload archives (provisional NOISY box)
 - `performance/V2_PERFORMANCE_PLAN.md` — v2.x performance roadmap, root-cause analysis, .NET 11 plan
+- `performance/SIMD_VNNI_SVE2.md` — SIMD VNNI/SVE2 quantized kernel survey, parity tests and ratio benchmarks (epic #1255: ARM64 SVE2/NEON measured, x64 VNNI hardware verification pending)
 - `benchmarks/SHARPCOREDB_COMPARATIVE_BENCHMARKS.md` — comparative report vs SQLite/LiteDB/BLite
 - `BENCHMARK_RESULTS.md` — micro-benchmark suite report (v1.x-era, with v2.0 update)
 - `benchmarks/BENCHMARK_METHOD.md`

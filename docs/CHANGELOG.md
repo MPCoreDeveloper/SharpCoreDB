@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SIMD VNNI / SVE2 quantized kernels (epic [#1255](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1255)):**
+  `SharpCoreDB.VectorSearch` gains `QuantizedDotProduct` for exact int8/uint8 dot products with
+  AVX-VNNI (`AvxVnni`) / AVX-512 VNNI (`AvxVnni.V512`) → AVX2 → SSE2 tiers on x64 and ARM64 SVE2
+  (`SDOT`/`UDOT`) → AdvSimd (NEON) → scalar tiers, with bit-identical 64-bit results and an
+  always-executed scalar tail. `BinaryQuantizer.HammingDistance` now uses a dedicated
+  `BinaryHammingKernel` with SVE2/NEON popcount tiers from 64 bytes (existing AVX2/ulong/scalar
+  behavior preserved).
+- **Tests, ratio benchmarks and docs:** parity/tier-selection tests (`QuantizedDotProductTests`,
+  `BinaryHammingSimdTests`), a manual ratio benchmark suite (`SimdKernelRatioBenchmarkTests`) and
+  BenchmarkDotNet harness (`SimdVnniSve2Benchmark`), plus
+  [`docs/performance/SIMD_VNNI_SVE2.md`](performance/SIMD_VNNI_SVE2.md). Measured on an ARM64 SVE2
+  host: QuantizedDotProduct 17–30x over scalar at 384–4096 dimensions, binary Hamming 2.7–10x over
+  the ulong popcount from 64 bytes. AVX-VNNI/AVX-512 VNNI hardware execution remains unverified
+  on the ARM64 verification host and is documented as a hardware-dependent gap.
+
 ## [2.3.23] - 2027-01-01
 
 An issue-care, reliability and documentation release on the .NET 11 / C# 15 line: issues #1181–#1184 and

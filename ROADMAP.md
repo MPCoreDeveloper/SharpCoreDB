@@ -551,9 +551,8 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)
 - ✅ Native Zstandard compression (`ZstandardStream`) with quality presets + frame checksum
 - ✅ AVX-VNNI / AVX-512 VNNI and ARM64 SVE2 quantized kernels (epic #1255) — `QuantizedDotProduct`
-  int8/uint8 dot products + SVE2/NEON binary Hamming, parity tests and ratio benchmarks; SVE2
-  measured on ARM64, AVX-VNNI tiers await x64 VNNI hardware verification (implementation on the
-  epic branch; issue closure pending merge/Sonar). See
+  int8/uint8 dot products + SVE2/NEON binary Hamming, parity tests and ratio benchmarks landed on
+  `master`; SVE2/NEON measured on ARM64, AVX-VNNI tiers await x64 VNNI hardware verification. See
   [`docs/performance/SIMD_VNNI_SVE2.md`](docs/performance/SIMD_VNNI_SVE2.md).
 - ⬜ SIMD lane construction/composition APIs remain open for a later pass
 
