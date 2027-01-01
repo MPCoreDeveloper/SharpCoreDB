@@ -273,6 +273,10 @@ public sealed class SessionManager(
         // gone, whatever path removed it.
         session.DatabaseInstance.Notifications.RemoveSession(sessionId);
 
+        // Epic #1230: change-notification subscriptions and pending captured changes are session-scoped too.
+        session.DatabaseInstance.Changes.RemoveSession(sessionId);
+        session.PendingChanges = null;
+
         // Issue #613: discard any buffered INSERTs and reset the materialised flag.
         session.PendingInserts = null;
         session.StorageTransactionOpen = false;
@@ -448,6 +452,12 @@ public sealed class ClientSession(
     /// engine, whose transaction is the gate-owned storage transaction instead.
     /// </summary>
     internal SharpCoreDB.Storage.Mvcc.IMvccTransaction? MvccTransaction { get; set; }
+
+    /// <summary>
+    /// Gets or sets change events captured for the open transaction (epic #1230). They are published only after a
+    /// successful commit and discarded on rollback or session removal.
+    /// </summary>
+    internal List<SharpCoreDB.Server.Core.Notifications.CapturedChange>? PendingChanges { get; set; }
 
     /// <summary>
     /// Gets the session duration.

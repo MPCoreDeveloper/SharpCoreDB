@@ -15,7 +15,7 @@ namespace SharpCoreDB.Client;
 /// ADO.NET-like connection to SharpCoreDB network server.
 /// C# 15: Uses primary constructor for immutability.
 /// </summary>
-public sealed class SharpCoreDBConnection : IAsyncDisposable
+public sealed partial class SharpCoreDBConnection : IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly CallInvoker? _callInvoker;

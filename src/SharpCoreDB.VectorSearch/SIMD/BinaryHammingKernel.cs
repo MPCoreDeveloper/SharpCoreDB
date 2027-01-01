@@ -7,6 +7,7 @@
 
 namespace SharpCoreDB.VectorSearch;
 
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics; // BitOperations only — this file never calls the portable SIMD API.
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -91,6 +92,7 @@ internal static class BinaryHammingKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    [SuppressMessage("Security", "S6640:Avoid using this unsafe code block", Justification = "SVE2 LoadVector has pointer-only overloads in .NET 11; the pointer is fixed over the bounds-checked span and never escapes.")]
     internal static unsafe long HammingDistanceSve2(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
         int len = a.Length;
@@ -130,7 +132,7 @@ internal static class BinaryHammingKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static unsafe long HammingDistanceAdvSimd(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    internal static long HammingDistanceAdvSimd(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
         int len = a.Length;
         long total = 0;
@@ -139,16 +141,14 @@ internal static class BinaryHammingKernel
 
         if (AdvSimd.IsSupported && simdLimit > 0)
         {
-            fixed (byte* pA = a)
-            fixed (byte* pB = b)
+            ref byte refA = ref MemoryMarshal.GetReference(a);
+            ref byte refB = ref MemoryMarshal.GetReference(b);
+            for (; i < simdLimit; i += 16)
             {
-                for (; i < simdLimit; i += 16)
-                {
-                    var va = AdvSimd.LoadVector128(pA + i);
-                    var vb = AdvSimd.LoadVector128(pB + i);
-                    var popCounts = AdvSimd.PopCount(AdvSimd.Xor(va, vb));
-                    total += (long)AdvSimd.Arm64.AddAcross(popCounts).ToScalar();
-                }
+                var va = Vector128.LoadUnsafe(ref refA, (nuint)i);
+                var vb = Vector128.LoadUnsafe(ref refB, (nuint)i);
+                var popCounts = AdvSimd.PopCount(AdvSimd.Xor(va, vb));
+                total += (long)AdvSimd.Arm64.AddAcross(popCounts).ToScalar();
             }
         }
 

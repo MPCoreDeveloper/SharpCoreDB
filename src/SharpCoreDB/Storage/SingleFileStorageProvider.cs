@@ -112,6 +112,16 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     
     private bool _isInTransaction;
     private bool _disposed;
+    private bool _isDisposing;
+    private int _autoMaintenanceRunning;
+    internal static Action<string>? VacuumPhaseObserver { get; set; }
+
+    private readonly Lock _maintenanceStateLock = new();
+    private DateTime? _nextMaintenanceUtc;
+    private DateTime? _lastMaintenanceUtc;
+    private long _lastMaintenanceReclaimedBytes;
+    private string? _lastMaintenanceReason;
+    private string? _lastMaintenanceError;
     private ScdbFileHeader _header;
 
     /// <summary>
@@ -877,6 +887,38 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     }
 
     /// <summary>
+    /// Restores the pre-VACUUM image when a Full VACUUM died after moving the original to <c>.backup</c> but before
+    /// promoting the compacted temp file. Stale compacted temp files are removed; a backup beside an existing original
+    /// is left intact because legacy v1→v2 migration intentionally keeps it.
+    /// </summary>
+    private static void RecoverInterruptedVacuum(string filePath, DatabaseOptions options)
+    {
+        if (options.IsReadOnly)
+        {
+            return;
+        }
+
+        var backupPath = filePath + ".backup";
+        var tempPath = filePath + ".vacuum.tmp.scdb";
+        if (!File.Exists(filePath) && File.Exists(backupPath))
+        {
+            File.Move(backupPath, filePath);
+        }
+
+        if (File.Exists(tempPath))
+        {
+            try
+            {
+                File.Delete(tempPath);
+            }
+            catch (IOException)
+            {
+                // Best effort: a leftover temp file is never read by Open.
+            }
+        }
+    }
+
+    /// <summary>
     /// Opens the provider for a caller that already holds the database lock; the returned provider owns it. Returns
     /// <see langword="null"/> when a 2.3.20 image beside the database turned out to be a fragment and was rolled back
     /// (issue #930 follow-up): the caller then retries on the database that is back in place.
@@ -884,6 +926,7 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     private static SingleFileStorageProvider? OpenLocked(
         string filePath, DatabaseOptions options, DatabaseFileLock fileLock)
     {
+        RecoverInterruptedVacuum(filePath, options);
         RecoverUndoLogBeforeOpen(filePath, options);
 
         // Create or open the file. `CreateImmediately` means "a fresh file when there is none", which used to be decided
@@ -2545,6 +2588,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // its log until Commit/Rollback. This is the very end of the flush: clearing earlier let a trailing write
         // re-arm the log and the next open then undid a state that was already consistent.
         ClearImplicitUndoIfIdle();
+
+        if (flushToDisk)
+        {
+            await MaybeRunAutoMaintenanceAfterFlushAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Flushes the block registry while it holds dirty entries — bounded passes, because a concurrent writer can add entries while a flush runs (issue #345).</summary>
@@ -2631,6 +2679,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        var result = await VacuumCoreAsync(mode, cancellationToken, timeBudget: null).ConfigureAwait(false);
+        RecordMaintenanceResult(result, "ManualVacuum");
+        return result;
+    }
+
+    private async Task<VacuumResult> VacuumCoreAsync(
+        VacuumMode mode,
+        CancellationToken cancellationToken,
+        TimeSpan? timeBudget)
+    {
         var sw = Stopwatch.StartNew();
         var stats = GetStatistics();
         var fileSizeBefore = stats.TotalSize;
@@ -2641,7 +2699,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             return mode switch
             {
                 VacuumMode.Quick => await VacuumQuickAsync(stats, sw, cancellationToken),
-                VacuumMode.Incremental => await VacuumIncrementalAsync(stats, sw, cancellationToken),
+                VacuumMode.Incremental => await VacuumIncrementalAsync(stats, sw, cancellationToken, timeBudget),
                 VacuumMode.Full => await VacuumFullAsync(stats, sw, cancellationToken),
                 _ => throw new ArgumentException($"Invalid vacuum mode: {mode}")
             };
@@ -2659,6 +2717,110 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 Success = false,
                 ErrorMessage = ex.Message
             };
+        }
+    }
+
+    /// <summary>
+    /// Runs automatic maintenance after a completed durable flush, when <see cref="DatabaseOptions.AutoVacuum"/> is on.
+    /// Never runs inside a transaction or while writes are pending, and only one automatic run may be active.
+    /// </summary>
+    private async Task MaybeRunAutoMaintenanceAfterFlushAsync(CancellationToken cancellationToken)
+    {
+        if (!_options.AutoVacuum || _disposed || _isDisposing)
+        {
+            return;
+        }
+
+        if (IsInTransaction || HasPendingChanges)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _autoMaintenanceRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_options.AutoVacuum || _disposed || _isDisposing || IsInTransaction || HasPendingChanges)
+            {
+                return;
+            }
+
+            var stats = GetStatistics();
+            var decision = AutoMaintenancePolicy.Evaluate(
+                stats,
+                _options,
+                AutoMaintenancePolicy.GetFreeDiskBytes(_filePath));
+
+            if (!decision.ShouldRun)
+            {
+                RecordMaintenanceSkip(decision.Reason);
+                return;
+            }
+
+            var result = await VacuumCoreAsync(
+                decision.Mode,
+                cancellationToken,
+                AutoMaintenancePolicy.DefaultTimeBudget).ConfigureAwait(false);
+            RecordMaintenanceResult(result, decision.Reason);
+        }
+        catch (OperationCanceledException)
+        {
+            RecordMaintenanceOutcome(DateTime.UtcNow, 0, "Cancelled", "Automatic maintenance cancellation requested.");
+        }
+        catch (Exception ex)
+        {
+            RecordMaintenanceOutcome(DateTime.UtcNow, 0, "Failed", ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _autoMaintenanceRunning, 0);
+        }
+    }
+
+    private void RecordMaintenanceResult(VacuumResult result, string reason)
+    {
+        var effectiveReason = result.Success
+            ? reason
+            : string.IsNullOrWhiteSpace(result.ErrorMessage) ? "Failed" : result.ErrorMessage;
+        RecordMaintenanceOutcome(
+            DateTime.UtcNow,
+            result.Success ? result.BytesReclaimed : 0,
+            effectiveReason,
+            result.Success ? null : result.ErrorMessage);
+    }
+
+    private void RecordMaintenanceOutcome(
+        DateTime timestamp,
+        long reclaimedBytes,
+        string? reason,
+        string? error)
+    {
+        lock (_maintenanceStateLock)
+        {
+            _lastMaintenanceUtc = timestamp;
+            _lastMaintenanceReclaimedBytes = reclaimedBytes;
+            _lastMaintenanceReason = reason;
+            _lastMaintenanceError = error;
+        }
+    }
+
+    private void RecordMaintenanceSkip(string reason)
+    {
+        lock (_maintenanceStateLock)
+        {
+            _lastMaintenanceReason = reason;
+            _lastMaintenanceError = null;
+        }
+    }
+
+    internal void SetNextMaintenanceSchedule(DateTime? nextUtc)
+    {
+        lock (_maintenanceStateLock)
+        {
+            _nextMaintenanceUtc = nextUtc;
         }
     }
 
@@ -2836,6 +2998,10 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // Issue #928/#930: committed and flushed — the log is no longer an undo. A kill before this line leaves the
         // log, and the next open replays it: the commit was never acknowledged, so losing it keeps atomicity.
         DiscardTransactionUndoImage();
+
+        // The commit flush ran while the transaction was still open, so automatic maintenance is offered only now,
+        // after the commit is complete and the transaction marker is down.
+        await MaybeRunAutoMaintenanceAfterFlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -2893,23 +3059,44 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var fsmStats = _freeSpaceManager.GetStatistics();
+        var fsmStats = _freeSpaceManager.GetDetailedStatistics();
         var walStats = _walManager.GetStatistics();
+        var fragmentationPercent = fsmStats.FragmentationPercent;
+        _header.FragmentationPercent = (ulong)Math.Clamp((long)Math.Round(fragmentationPercent * 100.0), 0, 10000);
+
+        DateTime? lastMaintenance;
+        long lastReclaimed;
+        string? lastReason;
+        string? lastError;
+        DateTime? nextMaintenance;
+        lock (_maintenanceStateLock)
+        {
+            lastMaintenance = _lastMaintenanceUtc;
+            lastReclaimed = _lastMaintenanceReclaimedBytes;
+            lastReason = _lastMaintenanceReason;
+            lastError = _lastMaintenanceError;
+            nextMaintenance = _nextMaintenanceUtc;
+        }
 
         return new StorageStatistics
         {
             TotalSize = _fileStream.Length,
             UsedSpace = _fileStream.Length - fsmStats.FreeSpace,
             FreeSpace = fsmStats.FreeSpace,
-            FragmentationPercent = _header.FragmentationPercent / 100.0,
+            FragmentationPercent = fragmentationPercent,
             BlockCount = _blockRegistry.Count,
             DirtyBlocks = _blockCache.Values.Count(b => b.IsDirty),
             PageCount = (long)_header.AllocatedPages,
             FreePages = fsmStats.FreePages,
             WalSize = walStats.Size,
             LastVacuum = _header.LastVacuumTime > 0 
-                ? DateTimeOffset.FromUnixTimeMilliseconds((long)_header.LastVacuumTime).DateTime 
-                : null
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)_header.LastVacuumTime).UtcDateTime
+                : null,
+            LastMaintenance = lastMaintenance,
+            LastMaintenanceReclaimedBytes = lastReclaimed,
+            LastMaintenanceReason = lastReason,
+            LastMaintenanceError = lastError,
+            NextMaintenance = nextMaintenance
         };
     }
 
@@ -2927,6 +3114,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
     {
         if (_disposed) return;
 
+        _isDisposing = true;
         try
         {
             if (_isInTransaction)
@@ -3633,6 +3821,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         await _walManager.CheckpointAsync(cancellationToken);
         _header.LastVacuumTime = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await WriteHeaderAsync();
+        await _fileStream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
         return new VacuumResult
         {
@@ -3649,7 +3838,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         };
     }
 
-    private async Task<VacuumResult> VacuumIncrementalAsync(StorageStatistics stats, Stopwatch sw, CancellationToken cancellationToken)
+    private async Task<VacuumResult> VacuumIncrementalAsync(
+        StorageStatistics stats,
+        Stopwatch sw,
+        CancellationToken cancellationToken,
+        TimeSpan? timeBudget)
     {
         // Incremental: Compact dirty blocks by moving them to free space. Queued writes go to the file first: a block
         // is moved by copying its bytes, and a write still queued for the old offset would land on freed pages.
@@ -3661,6 +3854,12 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
         foreach (var blockName in dirtyBlocks.Select(b => b.Name))
         {
+            if (timeBudget is { } budget && sw.Elapsed >= budget)
+            {
+                break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             if (_blockCache.TryGetValue(blockName, out var cached))
             {
                 if (_blockRegistry.TryGetBlock(blockName, out var entry))
@@ -3748,7 +3947,9 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         // extension to paths without it, which previously created "<file>.vacuum.tmp.scdb" while
         // the later File.Move tried to move "<file>.vacuum.tmp" (FileNotFoundException).
         var tempPath = _filePath + ".vacuum.tmp.scdb";
+        var backupPath = _filePath + ".backup";
         var blocksMoved = 0;
+        var originalMoved = false;
         byte[]? newDek = null;
         
         try
@@ -3796,14 +3997,16 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             _fileStream.Close();
 
             // Replace old file with new file
-            var backupPath = _filePath + ".backup";
             if (File.Exists(backupPath))
             {
                 File.Delete(backupPath);
             }
 
             File.Move(_filePath, backupPath);
+            originalMoved = true;
+            VacuumPhaseObserver?.Invoke("AfterOriginalMovedToBackup");
             File.Move(tempPath, _filePath);
+            VacuumPhaseObserver?.Invoke("AfterTempPromoted");
 
             // Reopen file
             var newFileStream = new FileStream(
@@ -3873,6 +4076,22 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 try { File.Delete(tempPath); } catch { /* Ignore */ }
             }
 
+            // A failure during or after the swap must leave a usable handle: restore the pre-VACUUM image when the
+            // original was displaced and the promoted file did not land, then reopen the stream/subsystems.
+            if (originalMoved && !File.Exists(_filePath) && File.Exists(backupPath))
+            {
+                try
+                {
+                    File.Move(backupPath, _filePath);
+                }
+                catch
+                {
+                    // Best effort; the next open performs RecoverInterruptedVacuum.
+                }
+            }
+
+            ReopenAfterFailedFullVacuum();
+
             return new VacuumResult
             {
                 Mode = VacuumMode.Full,
@@ -3887,6 +4106,48 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 Success = false,
                 ErrorMessage = ex.Message
             };
+        }
+    }
+
+    private void ReopenAfterFailedFullVacuum()
+    {
+        if (_disposed || _isDisposing || !File.Exists(_filePath))
+        {
+            return;
+        }
+
+        try
+        {
+            try { _fileStream?.Dispose(); } catch { /* may already be closed */ }
+            _memoryMappedFile?.Dispose();
+            _memoryMappedFile = null;
+            var newFileStream = new FileStream(
+                _filePath,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                _options.FileShareMode,
+                bufferSize: 0,
+                FileOptions.RandomAccess);
+            MemoryMappedFile? newMmf = null;
+            if (_options.EnableMemoryMapping)
+            {
+                newMmf = MemoryMappedFile.CreateFromFile(
+                    newFileStream,
+                    mapName: null,
+                    capacity: 0,
+                    MemoryMappedFileAccess.Read,
+                    HandleInheritability.None,
+                    leaveOpen: true);
+            }
+
+            SwapFileStream(newFileStream, newMmf);
+            _header = LoadHeader(newFileStream);
+            _blockCache.Clear();
+            ReloadSubsystems();
+        }
+        catch
+        {
+            // The next open runs the same recovery and reopens the database.
         }
     }
 

@@ -5,6 +5,7 @@
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SharpCoreDB.Server.Core.Notifications;
 using SharpCoreDB.Server.Core.Security;
 using System.Buffers;
 using System.Diagnostics;
@@ -41,6 +42,10 @@ public sealed class WebSocketHandler(
     private ClaimsPrincipal? _authenticatedPrincipal;
     private ClientSession? _session;
     private bool _disposed;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private ChangeSubscription? _changeSubscription;
+    private CancellationTokenSource? _changePumpCts;
+    private Task? _changePump;
 
     /// <summary>
     /// Processes a WebSocket connection, handling messages until the client disconnects.
@@ -93,12 +98,14 @@ public sealed class WebSocketHandler(
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+            await StopChangeSubscriptionAsync().ConfigureAwait(false);
             if (_session is not null)
             {
                 await _sessionManager.RemoveSessionAsync(_session.SessionId, CancellationToken.None)
                     .ConfigureAwait(false);
             }
 
+            _sendLock.Dispose();
             _logger.LogInformation("WebSocket connection closed");
         }
     }
@@ -165,6 +172,21 @@ public sealed class WebSocketHandler(
 
             case WebSockets.WebSocketMessageType.Batch:
                 await HandleBatchAsync(webSocket, request, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case WebSockets.WebSocketMessageType.Subscribe:
+                await HandleSubscribeAsync(webSocket, request, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case WebSockets.WebSocketMessageType.Unsubscribe:
+                await StopChangeSubscriptionAsync().ConfigureAwait(false);
+                await SendResponseAsync(webSocket, new WebSocketResponse
+                {
+                    Type = WebSockets.WebSocketMessageType.Ack,
+                    Id = request.Id,
+                    Success = true,
+                    Message = "Unsubscribed",
+                }, cancellationToken).ConfigureAwait(false);
                 break;
 
             default:
@@ -350,7 +372,10 @@ public sealed class WebSocketHandler(
             await using var connection = await _session.DatabaseInstance
                 .GetConnectionAsync(cancellationToken).ConfigureAwait(false);
 
-            connection.Database.ExecuteSQL(request.Sql, request.Parameters ?? new Dictionary<string, object?>());
+            var parameters = request.Parameters ?? new Dictionary<string, object?>();
+            var capture = ChangeCapture.Prepare(_session, connection.Database, request.Sql, parameters);
+            connection.Database.ExecuteSQL(request.Sql, parameters);
+            ChangeCapture.Record(_session, capture, connection.Database, connection.Database.GetLastChanges());
 
             await SendResponseAsync(webSocket, new WebSocketResponse
             {
@@ -410,16 +435,209 @@ public sealed class WebSocketHandler(
         }
     }
 
-    private static async Task SendResponseAsync(
+    private async Task HandleSubscribeAsync(
+        WebSocket webSocket, WebSocketRequest request, CancellationToken cancellationToken)
+    {
+        if (_session is null ||
+            !_rbacService.AuthorizeGrpcCall(_authenticatedPrincipal, "/sharpcoredb.v1.DatabaseService/Subscribe"))
+        {
+            await SendErrorAsync(webSocket, request.Id, "PERMISSION_DENIED",
+                "Insufficient permissions to subscribe to changes", cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var database = _session.DatabaseInstance;
+        if (!database.Changes.Enabled)
+        {
+            await SendErrorAsync(webSocket, request.Id, "NOTIFICATIONS_DISABLED",
+                "Change notifications are disabled on this server.", cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Table) && string.IsNullOrWhiteSpace(request.Sql))
+        {
+            await SendErrorAsync(webSocket, request.Id, "INVALID_REQUEST",
+                "A table or SQL query is required for Subscribe", cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await StopChangeSubscriptionAsync().ConfigureAwait(false);
+
+        var subscription = database.Changes.Subscribe(new ChangeSubscriptionDescriptor
+        {
+            SessionId = _session.SessionId,
+            TenantId = _session.TenantId,
+            TableName = string.IsNullOrWhiteSpace(request.Table) ? null : request.Table,
+            Query = string.IsNullOrWhiteSpace(request.Table) ? request.Sql : null,
+            Operations = ParseSubscribeOperations(request.Operations),
+            Columns = request.Columns is { Count: > 0 } ? request.Columns : null,
+            Predicate = request.Predicate,
+            ResumeCommitSeq = request.ResumeCommitSeq,
+        });
+        _changeSubscription = subscription;
+        _changePumpCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _changePump = PumpChangeNotificationsAsync(webSocket, subscription, _changePumpCts.Token);
+
+        await SendResponseAsync(webSocket, new WebSocketResponse
+        {
+            Type = WebSockets.WebSocketMessageType.Ack,
+            Id = request.Id,
+            Success = true,
+            SubscriptionId = subscription.Id,
+            Message = $"Subscribed ({subscription.Id})",
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task StopChangeSubscriptionAsync()
+    {
+        var cts = _changePumpCts;
+        var pump = _changePump;
+        var subscription = _changeSubscription;
+        _changePumpCts = null;
+        _changePump = null;
+        _changeSubscription = null;
+
+        if (cts is not null)
+        {
+            await cts.CancelAsync().ConfigureAwait(false);
+        }
+
+        if (subscription is not null)
+        {
+            _session?.DatabaseInstance.Changes.Unsubscribe(subscription.Id);
+            subscription.Dispose();
+        }
+
+        if (pump is not null)
+        {
+            try
+            {
+                await pump.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Connection or subscription ended.
+            }
+        }
+
+        cts?.Dispose();
+    }
+
+    private async Task PumpChangeNotificationsAsync(
+        WebSocket webSocket,
+        ChangeSubscription subscription,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && webSocket.State == WebSocketState.Open)
+            {
+                if (subscription.ConsumeResyncRequired())
+                {
+                    await SendResponseAsync(webSocket, new WebSocketResponse
+                    {
+                        Type = WebSockets.WebSocketMessageType.Notification,
+                        Id = subscription.Id,
+                        Success = true,
+                        Operation = "ResyncRequired",
+                        SubscriptionId = subscription.Id,
+                        ResyncRequired = true,
+                        Message = "ResyncRequired",
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+
+                var hasData = await subscription.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
+                if (!hasData)
+                {
+                    break;
+                }
+
+                while (subscription.Reader.TryRead(out var change))
+                {
+                    await SendResponseAsync(webSocket, new WebSocketResponse
+                    {
+                        Type = WebSockets.WebSocketMessageType.Notification,
+                        Id = subscription.Id,
+                        Success = true,
+                        Operation = change.Operation.ToString(),
+                        Table = change.Table,
+                        Database = change.Database,
+                        CommitSeq = change.CommitSeq,
+                        PrimaryKey = change.PrimaryKey,
+                        SubscriptionId = subscription.Id,
+                        OldValues = ToStrings(change.OldValues),
+                        NewValues = ToStrings(change.NewValues),
+                        Message = change.Operation.ToString(),
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Subscription/connection ended.
+        }
+        catch (WebSocketException)
+        {
+            // Peer disconnected; the main loop cleans up.
+        }
+    }
+
+    private static ChangeOperationKinds ParseSubscribeOperations(string? operations)
+    {
+        if (string.IsNullOrWhiteSpace(operations))
+        {
+            return ChangeOperationKinds.All;
+        }
+
+        var kinds = ChangeOperationKinds.None;
+        foreach (var part in operations.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            kinds |= part.ToLowerInvariant() switch
+            {
+                "insert" or "create" => ChangeOperationKinds.Insert,
+                "update" => ChangeOperationKinds.Update,
+                "delete" => ChangeOperationKinds.Delete,
+                "truncate" => ChangeOperationKinds.Truncate,
+                "ddl" => ChangeOperationKinds.Ddl,
+                "all" => ChangeOperationKinds.All,
+                _ => ChangeOperationKinds.None,
+            };
+        }
+
+        return kinds == ChangeOperationKinds.None ? ChangeOperationKinds.All : kinds;
+    }
+
+    private static Dictionary<string, string>? ToStrings(IReadOnlyDictionary<string, object?>? values)
+    {
+        if (values is null)
+        {
+            return null;
+        }
+
+        return values.ToDictionary(
+            kvp => kvp.Key,
+            kvp => kvp.Value is null or DBNull ? string.Empty : Convert.ToString(kvp.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    private async Task SendResponseAsync(
         WebSocket webSocket, WebSocketResponse response, CancellationToken cancellationToken)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(response, WebSocketJsonOptions.Default);
-        await webSocket.SendAsync(
-            json.AsMemory(), SysWsMessageType.Text,
-            endOfMessage: true, cancellationToken).ConfigureAwait(false);
+        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await webSocket.SendAsync(
+                json.AsMemory(), SysWsMessageType.Text,
+                endOfMessage: true, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 
-    private static async Task SendErrorAsync(
+    private async Task SendErrorAsync(
         WebSocket webSocket, string requestId, string code, string error,
         CancellationToken cancellationToken)
     {

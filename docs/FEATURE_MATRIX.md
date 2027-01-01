@@ -10,6 +10,16 @@
 > **13 924 tests across the suites at their own measurement dates, 0 failed**;
 > `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated
 > package in `SharpCoreDB.sln`.
+> Unreleased after 2.3.23: optional automatic maintenance (epic #1272) is available with `AutoVacuum` off by
+> default, guarded full/incremental VACUUM, crash recovery, real `AutoMaintenanceService`, observability fields on
+> `StorageStatistics` and an opt-in `AdaptiveIndexManager` maintenance plan; the optional secure change
+> notification service (epic #1230) adds commit-time gRPC/WebSocket subscriptions, client SDK streams, resume
+> tokens and PostgreSQL `scdb_changes_<table>` auto-NOTIFY channels, off by default under
+> `Notifications:Enabled` (see `CHANGELOG.md` › Unreleased and `docs/server/CHANGE_NOTIFICATIONS.md`). Optional
+> cross-node fan-out (epic #1244) propagates committed changes over TLS peer streams with origin/commit-sequence
+> de-duplication and resume, and the optional EventSourcing/Projections packages bridge change notifications into
+> ordered event-store entries with persistent checkpoints, projection catch-up and rebuild (see
+> `docs/server/CROSS_NODE_FAN_OUT.md` and `docs/cqrs/CHANGE_FEED_BRIDGE.md`).
 > **2.3.23** is an issue-care, reliability and documentation release: issues #1181–#1184 and #1186–#1222 are fixed,
 > regression-tested and closed (Graph/GraphRAG/FullTextIndex, distributed 2PC and shard validation, backup snapshot
 > re-keying and atomic copies, Serilog ownership, Functional SQL, analytics overflow, tokenizer/Error/password-hasher/

@@ -203,8 +203,9 @@ public sealed class DatabaseOptions
     public int WalBufferSizePages { get; set; } = 1024;
 
     /// <summary>
-    /// Gets or sets whether to auto-vacuum on close.
-    /// Default: false (manual VACUUM only).
+    /// Gets or sets whether the single-file engine runs automatic maintenance after a completed durable flush.
+    /// Default: false (manual VACUUM only). Automatic maintenance skips tiny files, insufficient rewrites,
+    /// unsafe concurrency and low disk headroom; see <see cref="Services.AutoMaintenancePolicy"/>.
     /// </summary>
     public bool AutoVacuum { get; set; } = false;
 
@@ -391,7 +392,7 @@ public sealed class DatabaseOptions
             EnableEncryption = enableEncryption,
             EncryptionKey = encryptionKey,
             EnableMemoryMapping = true,
-            AutoVacuum = true,
+            AutoVacuum = false,
             AutoVacuumMode = VacuumMode.Quick
         };
     }
@@ -409,7 +410,7 @@ public sealed class DatabaseOptions
             EnableMemoryMapping = true,
             WalBufferSizePages = 2048, // 16MB WAL
             UseUnbufferedIO = true, // Direct I/O for SSDs
-            AutoVacuum = true,
+            AutoVacuum = false,
             AutoVacuumMode = VacuumMode.Incremental
         };
     }
@@ -426,7 +427,7 @@ public sealed class DatabaseOptions
             PageSize = 2048, // Smaller pages for memory efficiency
             EnableMemoryMapping = false, // Avoid mmap on mobile
             WalBufferSizePages = 256, // 512KB WAL
-            AutoVacuum = true,
+            AutoVacuum = false,
             AutoVacuumMode = VacuumMode.Incremental,
             FragmentationThreshold = 50 // More tolerant of fragmentation
         };

@@ -48,6 +48,8 @@
   <ItemGroup>
     <ProjectReference Include="..\SharpCoreDB\SharpCoreDB.csproj" Condition="'$(UseSharpCoreDBPackage)' != 'true'" />
     <PackageReference Include="SharpCoreDB" Condition="'$(UseSharpCoreDBPackage)' == 'true'" />
+    <ProjectReference Include="..\SharpCoreDB.Client\SharpCoreDB.Client.csproj" Condition="'$(UseSharpCoreDBPackage)' != 'true'" />
+    <PackageReference Include="SharpCoreDB.Client" Condition="'$(UseSharpCoreDBPackage)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>

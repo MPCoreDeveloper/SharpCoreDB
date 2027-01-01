@@ -32,6 +32,7 @@
   <ItemGroup>
     <!-- Core dependencies (.NET 11 - latest stable) -->
     <PackageReference Include="Grpc.Core.Api" />
+    <PackageReference Include="Grpc.Net.Client" />
 
     <!-- ASP.NET Core abstractions (IHttpContextAccessor for gRPC interceptor mTLS) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

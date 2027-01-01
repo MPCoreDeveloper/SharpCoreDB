@@ -348,4 +348,19 @@ public sealed class StorageStatistics
     /// Gets or sets the last VACUUM timestamp.
     /// </summary>
     public DateTime? LastVacuum { get; init; }
+
+    /// <summary>Gets the UTC timestamp of the last maintenance run (manual or automatic), when one ran.</summary>
+    public DateTime? LastMaintenance { get; init; }
+
+    /// <summary>Gets the bytes reclaimed by the last maintenance run.</summary>
+    public long LastMaintenanceReclaimedBytes { get; init; }
+
+    /// <summary>Gets the diagnostic reason of the last maintenance decision or run.</summary>
+    public string? LastMaintenanceReason { get; init; }
+
+    /// <summary>Gets the error of the last maintenance run, when it failed.</summary>
+    public string? LastMaintenanceError { get; init; }
+
+    /// <summary>Gets the estimated next scheduled maintenance time, or null when no schedule is known.</summary>
+    public DateTime? NextMaintenance { get; init; }
 }

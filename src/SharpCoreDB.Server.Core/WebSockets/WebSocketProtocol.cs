@@ -92,6 +92,22 @@ public sealed record WebSocketRequest
     /// <summary>Optional per-session SQL dialect profile (Native, Sqlite, Postgres, TSql).</summary>
     [JsonPropertyName("dialect")]
     public string? Dialect { get; init; }
+
+    /// <summary>Optional predicate pre-filter for a table subscription.</summary>
+    [JsonPropertyName("predicate")]
+    public string? Predicate { get; init; }
+
+    /// <summary>Optional comma-separated operation filter for a subscription.</summary>
+    [JsonPropertyName("operations")]
+    public string? Operations { get; init; }
+
+    /// <summary>Optional column filter for a subscription.</summary>
+    [JsonPropertyName("columns")]
+    public List<string>? Columns { get; init; }
+
+    /// <summary>Last commit sequence observed by the client (0 = new subscription).</summary>
+    [JsonPropertyName("resumeCommitSeq")]
+    public long ResumeCommitSeq { get; init; }
 }
 
 /// <summary>
@@ -142,6 +158,42 @@ public sealed record WebSocketResponse
     /// <summary>Additional message (for Ack).</summary>
     [JsonPropertyName("message")]
     public string? Message { get; init; }
+
+    /// <summary>Change operation for a Notification frame.</summary>
+    [JsonPropertyName("operation")]
+    public string? Operation { get; init; }
+
+    /// <summary>Changed table for a Notification frame.</summary>
+    [JsonPropertyName("table")]
+    public string? Table { get; init; }
+
+    /// <summary>Database name for a Notification frame.</summary>
+    [JsonPropertyName("database")]
+    public string? Database { get; init; }
+
+    /// <summary>Commit sequence for a Notification frame.</summary>
+    [JsonPropertyName("commitSeq")]
+    public long CommitSeq { get; init; }
+
+    /// <summary>Primary key value for a Notification frame.</summary>
+    [JsonPropertyName("primaryKey")]
+    public string? PrimaryKey { get; init; }
+
+    /// <summary>Old row image for a change notification.</summary>
+    [JsonPropertyName("oldValues")]
+    public Dictionary<string, string>? OldValues { get; init; }
+
+    /// <summary>New row image for a change notification.</summary>
+    [JsonPropertyName("newValues")]
+    public Dictionary<string, string>? NewValues { get; init; }
+
+    /// <summary>Subscription id this frame belongs to.</summary>
+    [JsonPropertyName("subscriptionId")]
+    public string? SubscriptionId { get; init; }
+
+    /// <summary>Whether the client must resynchronize after a dropped event.</summary>
+    [JsonPropertyName("resyncRequired")]
+    public bool ResyncRequired { get; init; }
 }
 
 /// <summary>

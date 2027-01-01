@@ -17,6 +17,9 @@ guide explaining when SharpCoreDB is fastest.
 - `manual/performance.md` — ⭐ **Performance Guide** (current v2.3.23 provisional fair-PK status in §7.1/§7.14, historical v2.0/v2.1 reference, API ladder and examples)
 - `manual/simd-vector.md` — SIMD analytics, vector search, GraphRAG, time-series
 - `manual/server.md` — gRPC/REST server, security, multitenancy, observability
+- `server/CHANGE_NOTIFICATIONS.md` — optional change notification service (gRPC/WebSocket/PG auto-NOTIFY, client SDK, resume, backpressure)
+- `server/CROSS_NODE_FAN_OUT.md` — optional TLS peer-to-peer change notification fan-out, ordering/de-duplication and metrics
+- `cqrs/CHANGE_FEED_BRIDGE.md` — optional Event Sourcing/CQRS change-feed adapter, persistent checkpoints and projection catch-up/rebuild
 - `manual/providers.md` — ADO.NET, EF Core, Dapper, linq2db, YesSql, Sync
 - `manual/ecosystem.md` — EventSourcing, CQRS, Projections, Distributed, Functional
 - `manual/migration.md` — migrate from SQLite / LiteDB / RavenDB

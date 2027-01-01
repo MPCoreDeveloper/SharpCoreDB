@@ -85,7 +85,7 @@ public sealed class SharpCoreDBCommand(
             request.Parameters[name] = ConvertParameter(value);
         }
 
-        var call = client.ExecuteQuery(request, headers: connection.CreateAuthHeaders());
+        var call = client.ExecuteQuery(request, headers: connection.CreateAuthHeaders(), cancellationToken: cancellationToken);
         return new SharpCoreDBDataReader(call.ResponseStream, cancellationToken);
     }
 

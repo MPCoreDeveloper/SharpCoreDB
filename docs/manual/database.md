@@ -278,6 +278,9 @@ after a reopen. Full syntax and boundaries:
 | `factory.CreateBackup(...)` | Consistent backup of a directory or `.scdb` database (see below) |
 | `db.GetLastInsertRowId()` | Last inserted row id |
 | `db.VacuumAsync(mode)` | Reclaim space / defragment single-file databases |
+| `DatabaseOptions.AutoVacuum` / `AutoVacuumMode` / `FragmentationThreshold` | Opt-in guarded automatic maintenance after a durable flush (off by default; see `docs/scdb/PRODUCTION_GUIDE.md` §VACUUM Strategy) |
+| `AutoMaintenanceService` | Opt-in background maintenance service with `ILogger`, single-flight, interval and cancellation guards |
+| `AutoMaintenanceServiceOptions.IndexOptions` / `AutoIndexMaintenanceResult` | Optional opt-in adaptive index rebuild/drop plan executed by `AutoMaintenanceService`, reported via `LastIndexMaintenance` |
 | `db.NeedsLegacyUlidMigration()` / `db.MigrateLegacyUlids()` | Upgrade pre-1.9.5 ULIDs one-time |
 | `db.Prepare(sql)` / `ExecutePrepared` / `ExecuteCompiledQuery` | Prepared statement lifecycle |
 | `db.ClearQueryCache()` | Drop cached query plans |

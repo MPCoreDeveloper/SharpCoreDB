@@ -5,6 +5,8 @@
 
 namespace SharpCoreDB.Server.Core;
 
+using SharpCoreDB.Server.Core.Notifications;
+
 /// <summary>A transaction-control statement of the PostgreSQL wire protocol.</summary>
 internal enum PgTransactionCommand
 {
@@ -232,10 +234,16 @@ internal sealed class PgWireTransaction(ClientSession session)
             if (committed)
             {
                 PublishPendingNotifications();
+                ChangeCapture.PublishPending(session);
+            }
+            else
+            {
+                ChangeCapture.DiscardPending(session);
             }
         }
         finally
         {
+            ChangeCapture.DiscardPending(session);
             _pendingNotifications.Clear();
             session.PendingInserts = null;
             session.StorageTransactionOpen = false;

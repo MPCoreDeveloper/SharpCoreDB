@@ -209,8 +209,10 @@ internal sealed class FreeSpaceManager : IDisposable
         lock (_allocationLock)
         {
             var usedPages = _totalPages - _freePages;
-            var largestExtent = _extentAllocator.GetLargestExtentSize();
-            var extentCount = _extentAllocator.ExtentCount;
+            // The persisted free extents (L2) are the authoritative free runs: _extentAllocator only sees
+            // FreeExtent calls, while ordinary FreePages leaves free runs that are persisted in _l2Extents.
+            var largestExtent = _l2Extents.Count > 0 ? _l2Extents.Max(e => e.Length) : 0Ul;
+            var extentCount = _l2Extents.Count;
 
             // Calculate fragmentation percentage
             // Fragmentation = (1 - (largest_extent / free_pages)) * 100

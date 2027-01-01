@@ -79,12 +79,30 @@ public sealed class HealthCheckService(
 
         var snapshot = _metricsCollector.GetSnapshot();
 
+        var notificationsEnabled = false;
+        var crossNodeEnabled = false;
+        long droppedNotifications = 0;
+        foreach (var dbName in _databaseRegistry.DatabaseNames)
+        {
+            var database = _databaseRegistry.GetDatabase(dbName);
+            if (database is null || !database.Changes.Enabled)
+            {
+                continue;
+            }
+
+            notificationsEnabled = true;
+            droppedNotifications += database.Changes.GetMetrics().Dropped;
+            crossNodeEnabled |= database.Changes.Options.CrossNode.Enabled;
+        }
+
         var checks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["databases"] = dbErrors.Count == 0 ? "healthy" : "degraded",
             ["request_errors"] = snapshot.ErrorRatePercent >= 20 ? "degraded" : "healthy",
             ["request_activity"] = snapshot.LastRequestAgeSeconds > 300 ? "stale" : "healthy",
             ["memory"] = memoryMb > 4096 ? "degraded" : "healthy",
+            ["change_notifications"] = !notificationsEnabled ? "disabled" : droppedNotifications > 0 ? "degraded" : "healthy",
+            ["cross_node_fan_out"] = !crossNodeEnabled ? "disabled" : "healthy",
         };
 
         var overallStatus = checks.Values.Any(static s => string.Equals(s, "degraded", StringComparison.OrdinalIgnoreCase))

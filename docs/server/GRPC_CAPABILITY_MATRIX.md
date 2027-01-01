@@ -42,6 +42,8 @@ feature "remote" or "local only" honestly (SCDMS ADR-0004, the capability contra
 | `ListBackups` | ✅ implemented | list backups newest first; administrator only (#572) |
 | `RestoreBackup` | ✅ implemented | restore a full backup over the live database; administrator only (#572); verifies the payload checksum first (audit #10) |
 | `VerifyBackup` | ✅ implemented | verify a backup's payload SHA-256 and (unless `skip_test_restore`) test-restore it to a temp path; administrator only (audit #10) |
+| `Subscribe` / `SubscribeChanges` | ✅ implemented | server-streaming change notifications for a table or `SELECT` query; requires `Notifications:Enabled=true`, Read/RBAC permission and an authenticated session (`docs/server/CHANGE_NOTIFICATIONS.md`, #1230) |
+| `Unsubscribe` | ✅ implemented | remove a subscription owned by the session; requires Read/RBAC permission (#1230) |
 
 An unimplemented RPC answers gRPC `UNIMPLEMENTED` with the method name — it never silently returns an empty result, so
 a client can branch on it.
@@ -77,7 +79,7 @@ A feature is only advertised when the matching RPC answers — that is what the 
 | gRPC over HTTPS (HTTP/2, optional HTTP/3) | flagship; the matrix above |
 | Binary TCP | handshake, query, non-query and DDL |
 | REST (`/api/v1/*`) | query, execute, batch, schema (#574), health, metrics, databases (filtered to the caller's grants), management activity (#573), tenant audits, backups (full/incremental/differential + verify, #572, audit #10) |
-| WebSocket | streaming query results |
+| WebSocket | streaming query results and optional `Subscribe`/`Unsubscribe`/`Notification` change frames over HTTPS (#1230) |
 | PostgreSQL wire | catalog (`pg_catalog`, `information_schema`) and query forwarding |
 
 ## What a studio (SCDMS) needs — verified 2026-12-09

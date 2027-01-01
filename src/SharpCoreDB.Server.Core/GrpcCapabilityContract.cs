@@ -80,6 +80,9 @@ public static class GrpcCapabilityContract
         new("ListBackups", true),
         new("RestoreBackup", true),
         new("VerifyBackup", true),
+        new("Subscribe", true, "Optional change notification stream; requires Notifications:Enabled=true."),
+        new("SubscribeChanges", true, "Alias for Subscribe; requires Notifications:Enabled=true."),
+        new("Unsubscribe", true, "Ends a subscription owned by the session."),
     ];
 
     /// <summary>The RPC names this build answers <c>UNIMPLEMENTED</c>.</summary>

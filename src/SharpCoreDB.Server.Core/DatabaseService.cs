@@ -13,6 +13,7 @@ using System.Diagnostics;
 using SharpCoreDB.Server.Core;
 using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Grpc;
+using SharpCoreDB.Server.Core.Notifications;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
@@ -32,9 +33,11 @@ public sealed class DatabaseService(
     TenantSecurityAuditService securityAuditService,
     ILogger<DatabaseService> logger,
     MetricsCollector metricsCollector,
-    RowLevelPolicyEngine? rowLevelPolicyEngine = null) : Server.Protocol.DatabaseService.DatabaseServiceBase
+    RowLevelPolicyEngine? rowLevelPolicyEngine = null,
+    CrossNodeFanOutService? crossNodeFanOut = null) : Server.Protocol.DatabaseService.DatabaseServiceBase
 {
     private readonly DatabaseRegistry _databaseRegistry = databaseRegistry;
+    private readonly CrossNodeFanOutService? _crossNodeFanOut = crossNodeFanOut;
     private readonly SessionManager _sessionManager = sessionManager;
     private readonly UserAuthenticationService _authService = authService;
     private readonly TenantQuotaEnforcementService _tenantQuotaEnforcementService = tenantQuotaEnforcementService;
@@ -145,7 +148,16 @@ public sealed class DatabaseService(
         // and its id is released. No gate, no buffered-INSERT coordinator: the store has the versions already.
         if (session.DatabaseInstance.IsMultiWriter)
         {
-            Transactions.MvccSessionTransactions.End(session, commit);
+            var committed = Transactions.MvccSessionTransactions.End(session, commit);
+            if (committed)
+            {
+                ChangeCapture.PublishPending(session);
+            }
+            else
+            {
+                ChangeCapture.DiscardPending(session);
+            }
+
             session.DatabaseInstance.RowLocks.ReleaseSession(session.SessionId);
             session.PendingInserts = null;
             session.StorageTransactionOpen = false;
@@ -154,6 +166,7 @@ public sealed class DatabaseService(
         }
 
         var gate = session.DatabaseInstance.TransactionGate;
+        var changesPublished = false;
 
         // Issue #613: a buffered-but-not-yet-materialised transaction is flushed before commit.
         if (commit)
@@ -170,14 +183,18 @@ public sealed class DatabaseService(
                 if (commit)
                 {
                     connection.Database.CommitStorageTransaction();
+                    ChangeCapture.PublishPending(session);
+                    changesPublished = true;
                 }
                 else
                 {
                     connection.Database.RollbackStorageTransaction();
+                    ChangeCapture.DiscardPending(session);
                 }
             }
             catch
             {
+                ChangeCapture.DiscardPending(session);
                 if (commit)
                 {
                     try
@@ -195,6 +212,15 @@ public sealed class DatabaseService(
             }
 
             gate.ReleaseOwnership(session.SessionId);
+        }
+
+        if (commit && !changesPublished)
+        {
+            ChangeCapture.PublishPending(session);
+        }
+        else if (!commit)
+        {
+            ChangeCapture.DiscardPending(session);
         }
 
         session.PendingInserts = null;
@@ -825,7 +851,9 @@ public sealed class DatabaseService(
                 }
             }
 
+            var capture = ChangeCapture.Prepare(session, connection.Database, sql, parameters);
             var rowsAffected = await ExecuteWriteAsync(session, connection, sql, parameters, context).ConfigureAwait(false);
+            ChangeCapture.Record(session, capture, connection.Database, rowsAffected);
 
             var executionTime = Stopwatch.GetElapsedTime(executionStart);
             var elapsed = Stopwatch.GetElapsedTime(start);
@@ -1179,6 +1207,39 @@ public sealed class DatabaseService(
         response.Metrics.Add(BuildMetric("sharpcoredb.network.bytes_received", MetricType.Counter, snapshot.TotalBytesReceived, timestamp));
         response.Metrics.Add(BuildMetric("sharpcoredb.query.rows_returned", MetricType.Counter, snapshot.TotalRowsReturned, timestamp));
 
+        long activeSubscriptions = 0, publishedEvents = 0, deliveredEvents = 0, droppedEvents = 0, resyncEvents = 0;
+        foreach (var databaseName in _databaseRegistry.DatabaseNames)
+        {
+            var database = _databaseRegistry.GetDatabase(databaseName);
+            if (database is null)
+            {
+                continue;
+            }
+
+            var metrics = database.Changes.GetMetrics();
+            activeSubscriptions += metrics.ActiveSubscriptions;
+            publishedEvents += metrics.Published;
+            deliveredEvents += metrics.Delivered;
+            droppedEvents += metrics.Dropped;
+            resyncEvents += metrics.ResyncRequired;
+        }
+
+        response.Metrics.Add(BuildMetric("sharpcoredb.notifications.subscriptions.active", MetricType.Gauge, activeSubscriptions, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.notifications.events.published", MetricType.Counter, publishedEvents, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.notifications.events.delivered", MetricType.Counter, deliveredEvents, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.notifications.events.dropped", MetricType.Counter, droppedEvents, timestamp));
+        response.Metrics.Add(BuildMetric("sharpcoredb.notifications.resync_required", MetricType.Counter, resyncEvents, timestamp));
+
+        if (_crossNodeFanOut is { } crossNode)
+        {
+            var crossMetrics = crossNode.GetMetrics();
+            response.Metrics.Add(BuildMetric("sharpcoredb.notifications.cross_node.connected_streams", MetricType.Gauge, crossMetrics.ConnectedStreams, timestamp));
+            response.Metrics.Add(BuildMetric("sharpcoredb.notifications.cross_node.events_received", MetricType.Counter, crossMetrics.EventsReceived, timestamp));
+            response.Metrics.Add(BuildMetric("sharpcoredb.notifications.cross_node.events_duplicates", MetricType.Counter, crossMetrics.EventsDuplicates, timestamp));
+            response.Metrics.Add(BuildMetric("sharpcoredb.notifications.cross_node.max_resume_lag", MetricType.Gauge, crossMetrics.MaxResumeLag, timestamp));
+            response.Metrics.Add(BuildMetric("sharpcoredb.notifications.cross_node.stream_errors", MetricType.Counter, crossMetrics.StreamErrors, timestamp));
+        }
+
         return Task.FromResult(response);
     }
 
@@ -1445,6 +1506,211 @@ public sealed class DatabaseService(
         }
 
         return null;
+    }
+
+    /// <inheritdoc />
+    public override Task Subscribe(
+        SubscribeRequest request,
+        IServerStreamWriter<ChangeNotification> responseStream,
+        ServerCallContext context) =>
+        SubscribeCoreAsync(request, responseStream, context);
+
+    /// <inheritdoc />
+    public override Task SubscribeChanges(
+        SubscribeRequest request,
+        IServerStreamWriter<ChangeNotification> responseStream,
+        ServerCallContext context) =>
+        SubscribeCoreAsync(request, responseStream, context);
+
+    private async Task SubscribeCoreAsync(
+        SubscribeRequest request,
+        IServerStreamWriter<ChangeNotification> responseStream,
+        ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(responseStream);
+
+        var session = await _sessionManager.GetSessionAsync(request.SessionId, context.CancellationToken).ConfigureAwait(false);
+        if (session is null)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
+        }
+
+        if (!RbacService.HasPermission(session.Role, Permission.Read))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Read permission is required to subscribe to changes."));
+        }
+
+        var database = session.DatabaseInstance;
+        if (!string.IsNullOrWhiteSpace(request.DatabaseName) &&
+            !string.Equals(request.DatabaseName.Trim(), database.Configuration.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new RpcException(new Status(
+                StatusCode.PermissionDenied,
+                $"Session '{request.SessionId}' is bound to database '{database.Configuration.Name}'."));
+        }
+
+        if (!database.Changes.Enabled)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Change notifications are disabled on this server."));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.TableName) && string.IsNullOrWhiteSpace(request.Query))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "A table name or query is required to subscribe."));
+        }
+
+        var descriptor = new ChangeSubscriptionDescriptor
+        {
+            SessionId = session.SessionId,
+            TenantId = session.TenantId,
+            TableName = string.IsNullOrWhiteSpace(request.TableName) ? null : request.TableName.Trim(),
+            Query = string.IsNullOrWhiteSpace(request.Query) ? null : request.Query.Trim(),
+            Operations = ParseChangeOperations(request.Operations),
+            Columns = request.Columns.Count > 0 ? [.. request.Columns] : null,
+            Predicate = string.IsNullOrWhiteSpace(request.Predicate) ? null : request.Predicate,
+            ResumeCommitSeq = request.ResumeCommitSeq,
+        };
+
+        using var subscription = database.Changes.Subscribe(descriptor);
+        var heartbeat = TimeSpan.FromSeconds(Math.Max(1, database.Changes.Options.HeartbeatSeconds));
+        try
+        {
+            while (!context.CancellationToken.IsCancellationRequested)
+            {
+                if (subscription.ConsumeResyncRequired())
+                {
+                    await responseStream.WriteAsync(new ChangeNotification
+                    {
+                        CommitSeq = database.Changes.CurrentCommitSequence,
+                        Database = database.Configuration.Name,
+                        Operation = "ResyncRequired",
+                        SubscriptionId = subscription.Id,
+                        ResyncRequired = true,
+                        TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    }).ConfigureAwait(false);
+                }
+
+                var hasData = false;
+                using (var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken))
+                {
+                    heartbeatCts.CancelAfter(heartbeat);
+                    try
+                    {
+                        hasData = await subscription.Reader.WaitToReadAsync(heartbeatCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+                    {
+                        await responseStream.WriteAsync(new ChangeNotification
+                        {
+                            CommitSeq = database.Changes.CurrentCommitSequence,
+                            Database = database.Configuration.Name,
+                            Operation = "Heartbeat",
+                            SubscriptionId = subscription.Id,
+                            TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        }).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                if (!hasData)
+                {
+                    break;
+                }
+
+                while (subscription.Reader.TryRead(out var change))
+                {
+                    await responseStream.WriteAsync(ToProto(change, subscription.Id)).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            database.Changes.Unsubscribe(subscription.Id, session.SessionId);
+        }
+    }
+
+    /// <inheritdoc />
+    public override Task<UnsubscribeResponse> Unsubscribe(UnsubscribeRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return UnsubscribeCoreAsync(request, context);
+    }
+
+    private async Task<UnsubscribeResponse> UnsubscribeCoreAsync(
+        UnsubscribeRequest request,
+        ServerCallContext context)
+    {
+        var session = await _sessionManager.GetSessionAsync(request.SessionId, context.CancellationToken).ConfigureAwait(false);
+        if (session is null)
+        {
+            throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid session"));
+        }
+
+        var removed = session.DatabaseInstance.Changes.Unsubscribe(request.SubscriptionId, session.SessionId);
+        return new UnsubscribeResponse { Success = removed };
+    }
+
+    private static ChangeOperationKinds ParseChangeOperations(string? operations)
+    {
+        if (string.IsNullOrWhiteSpace(operations))
+        {
+            return ChangeOperationKinds.All;
+        }
+
+        var kinds = ChangeOperationKinds.None;
+        foreach (var part in operations.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            kinds |= part.ToLowerInvariant() switch
+            {
+                "insert" or "create" => ChangeOperationKinds.Insert,
+                "update" => ChangeOperationKinds.Update,
+                "delete" => ChangeOperationKinds.Delete,
+                "truncate" => ChangeOperationKinds.Truncate,
+                "ddl" => ChangeOperationKinds.Ddl,
+                "all" => ChangeOperationKinds.All,
+                _ => ChangeOperationKinds.None,
+            };
+        }
+
+        return kinds == ChangeOperationKinds.None ? ChangeOperationKinds.All : kinds;
+    }
+
+    private static ChangeNotification ToProto(ChangeEvent change, string subscriptionId)
+    {
+        var notification = new ChangeNotification
+        {
+            CommitSeq = change.CommitSeq,
+            Database = change.Database,
+            TableName = change.Table,
+            Operation = change.Operation.ToString(),
+            PrimaryKey = change.PrimaryKey ?? string.Empty,
+            SubscriptionId = subscriptionId,
+            TimestampUnixMs = new DateTimeOffset(DateTime.SpecifyKind(change.TimestampUtc, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+            OriginNode = change.OriginNode,
+            TenantId = change.TenantId,
+        };
+
+        AddValues(notification.OldValues, change.OldValues);
+        AddValues(notification.NewValues, change.NewValues);
+        return notification;
+    }
+
+    private static void AddValues(
+        IDictionary<string, string> target,
+        IReadOnlyDictionary<string, object?>? source)
+    {
+        if (source is null)
+        {
+            return;
+        }
+
+        foreach (var (key, value) in source)
+        {
+            target[key] = value is null or DBNull
+                ? string.Empty
+                : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        }
     }
 
     private static RpcException NotImplemented(string method) =>

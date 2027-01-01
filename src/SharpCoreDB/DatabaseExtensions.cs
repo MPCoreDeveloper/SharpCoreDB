@@ -392,7 +392,18 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     public Dictionary<string, ITable> Tables => _tables;
     public string DbPath => _dbPath;
     public DatabaseOptions Options => _options;
+
+    /// <summary>Gets the single-file database path for maintenance headroom checks.</summary>
+    internal string DatabasePathForMaintenance => _dbPath;
     public IStorageProvider StorageProvider => _storageProvider;
+
+    internal void SetNextMaintenanceSchedule(DateTime? nextUtc)
+    {
+        if (_storageProvider is Storage.SingleFileStorageProvider provider)
+        {
+            provider.SetNextMaintenanceSchedule(nextUtc);
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>

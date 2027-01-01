@@ -7,6 +7,7 @@
 
 namespace SharpCoreDB.VectorSearch;
 
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics; // BitOperations only — this file never calls the portable SIMD API.
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -495,7 +496,7 @@ public static class QuantizedDotProduct
     // ---------------------------------------------------------------------------------------------
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static unsafe long Int8DotProductAdvSimd(ReadOnlySpan<sbyte> left, ReadOnlySpan<sbyte> right)
+    internal static long Int8DotProductAdvSimd(ReadOnlySpan<sbyte> left, ReadOnlySpan<sbyte> right)
     {
         const int step = 8;
         int len = left.Length;
@@ -505,24 +506,22 @@ public static class QuantizedDotProduct
 
         if (AdvSimd.IsSupported && simdLimit > 0)
         {
-            fixed (sbyte* pLeft = left)
-            fixed (sbyte* pRight = right)
+            ref sbyte refLeft = ref MemoryMarshal.GetReference(left);
+            ref sbyte refRight = ref MemoryMarshal.GetReference(right);
+            while (i < simdLimit)
             {
-                while (i < simdLimit)
+                int blockEnd = Math.Min(simdLimit, i + BlockBytes);
+                var acc = Vector128<int>.Zero;
+
+                for (; i < blockEnd; i += step)
                 {
-                    int blockEnd = Math.Min(simdLimit, i + BlockBytes);
-                    var acc = Vector128<int>.Zero;
-
-                    for (; i < blockEnd; i += step)
-                    {
-                        var va = AdvSimd.LoadVector64(pLeft + i);
-                        var vb = AdvSimd.LoadVector64(pRight + i);
-                        var product = AdvSimd.MultiplyWideningLower(va, vb);
-                        acc = AdvSimd.Add(acc, AdvSimd.AddPairwiseWidening(product));
-                    }
-
-                    total += SumInt32Lanes(acc);
+                    var va = Vector64.LoadUnsafe(ref refLeft, (nuint)i);
+                    var vb = Vector64.LoadUnsafe(ref refRight, (nuint)i);
+                    var product = AdvSimd.MultiplyWideningLower(va, vb);
+                    acc = AdvSimd.Add(acc, AdvSimd.AddPairwiseWidening(product));
                 }
+
+                total += SumInt32Lanes(acc);
             }
         }
 
@@ -532,7 +531,7 @@ public static class QuantizedDotProduct
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    internal static unsafe long UInt8DotProductAdvSimd(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    internal static long UInt8DotProductAdvSimd(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
     {
         const int step = 8;
         int len = left.Length;
@@ -542,24 +541,22 @@ public static class QuantizedDotProduct
 
         if (AdvSimd.IsSupported && simdLimit > 0)
         {
-            fixed (byte* pLeft = left)
-            fixed (byte* pRight = right)
+            ref byte refLeft = ref MemoryMarshal.GetReference(left);
+            ref byte refRight = ref MemoryMarshal.GetReference(right);
+            while (i < simdLimit)
             {
-                while (i < simdLimit)
+                int blockEnd = Math.Min(simdLimit, i + BlockBytes);
+                var acc = Vector128<uint>.Zero;
+
+                for (; i < blockEnd; i += step)
                 {
-                    int blockEnd = Math.Min(simdLimit, i + BlockBytes);
-                    var acc = Vector128<uint>.Zero;
-
-                    for (; i < blockEnd; i += step)
-                    {
-                        var va = AdvSimd.LoadVector64(pLeft + i);
-                        var vb = AdvSimd.LoadVector64(pRight + i);
-                        var product = AdvSimd.MultiplyWideningLower(va, vb);
-                        acc = AdvSimd.Add(acc, AdvSimd.AddPairwiseWidening(product));
-                    }
-
-                    total += SumUInt32Lanes(acc);
+                    var va = Vector64.LoadUnsafe(ref refLeft, (nuint)i);
+                    var vb = Vector64.LoadUnsafe(ref refRight, (nuint)i);
+                    var product = AdvSimd.MultiplyWideningLower(va, vb);
+                    acc = AdvSimd.Add(acc, AdvSimd.AddPairwiseWidening(product));
                 }
+
+                total += SumUInt32Lanes(acc);
             }
         }
 
@@ -573,6 +570,7 @@ public static class QuantizedDotProduct
     // ---------------------------------------------------------------------------------------------
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    [SuppressMessage("Security", "S6640:Avoid using this unsafe code block", Justification = "SVE2 LoadVector has pointer-only overloads in .NET 11; the pointer is fixed over the bounds-checked span and never escapes.")]
     internal static unsafe long Int8DotProductSve2(ReadOnlySpan<sbyte> left, ReadOnlySpan<sbyte> right)
     {
         int len = left.Length;
@@ -619,6 +617,7 @@ public static class QuantizedDotProduct
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    [SuppressMessage("Security", "S6640:Avoid using this unsafe code block", Justification = "SVE2 LoadVector has pointer-only overloads in .NET 11; the pointer is fixed over the bounds-checked span and never escapes.")]
     internal static unsafe long UInt8DotProductSve2(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
     {
         int len = left.Length;

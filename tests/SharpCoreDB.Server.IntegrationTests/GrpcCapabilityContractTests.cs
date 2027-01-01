@@ -240,5 +240,8 @@ public sealed class GrpcCapabilityContractTests : IAsyncLifetime
         ["ListBackups"] = () => _service.ListBackups(new ListBackupsRequest { Database = "testdb" }, TestServerCallContext.Create()),
         ["RestoreBackup"] = () => _service.RestoreBackup(new RestoreBackupRequest { Database = "testdb", BackupId = "does-not-exist" }, TestServerCallContext.Create()),
         ["VerifyBackup"] = () => _service.VerifyBackup(new VerifyBackupRequest { Database = "testdb", BackupId = "does-not-exist" }, TestServerCallContext.Create()),
+        ["Subscribe"] = () => _service.Subscribe(new SubscribeRequest(), new TestServerStreamWriter<ChangeNotification>(), TestServerCallContext.Create()),
+        ["SubscribeChanges"] = () => _service.SubscribeChanges(new SubscribeRequest(), new TestServerStreamWriter<ChangeNotification>(), TestServerCallContext.Create()),
+        ["Unsubscribe"] = () => _service.Unsubscribe(new UnsubscribeRequest(), TestServerCallContext.Create()),
     };
 }

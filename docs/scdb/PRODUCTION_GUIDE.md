@@ -109,9 +109,9 @@ var options = new DatabaseOptions
     TableDirectorySizePages = 4,
     WalBufferSizePages = 1024,          // in-file WAL buffer, in pages
 
-    // ========== Maintenance ==========
-    AutoVacuum = true,                  // VACUUM when fragmentation crosses the threshold
-    AutoVacuumMode = VacuumMode.Quick,
+    // ========== Maintenance (opt-in; off by default) ==========
+    AutoVacuum = false,                 // true: guarded maintenance after a durable flush
+    AutoVacuumMode = VacuumMode.Quick,  // Quick | Incremental | Full
     FragmentationThreshold = 25,        // percent
 
     // ========== File behaviour ==========
@@ -419,6 +419,41 @@ if (stats.FragmentationPercent > 20)
         $"{result.FragmentationBefore:F1}% -> {result.FragmentationAfter:F1}%, {result.DurationMs}ms");
 }
 ```
+
+#### Automatic maintenance (opt-in)
+
+`AutoVacuum` is **off by default** and the built-in `CreateSingleFileDefault`, `CreatePerformanceOptimized` and
+`CreateEmbeddedOptimized` presets keep it off. When enabled, the single-file engine evaluates maintenance only after
+a completed durable flush, never inside a commit or an open transaction:
+
+- files below **16 MiB**, runs with fewer than **1 MiB** of free space, and fragmentation below
+  `FragmentationThreshold` are skipped;
+- `Full` requires free disk headroom of at least **2x** the file size; if the headroom is insufficient or unknown,
+  the run is refused with a diagnostic instead of starting midway;
+- `Full` on files of **16 GiB or more** is downgraded to bounded `Incremental` work (default 30 s budget);
+- runs are single-flight, skip while writes are pending, and never run on dispose;
+- a crash between the `.backup` move and temp promotion is recovered on the next open by restoring the backup and
+  discarding the partial `.vacuum.tmp.scdb`.
+
+`AutoMaintenanceService` is the opt-in background wrapper: it performs a durable flush/checkpoint, the same
+threshold-gated VACUUM, statistics refresh and query-cache clear, logs through `Microsoft.Extensions.Logging`
+(no `Console` output), serializes concurrent triggers, honours a minimum interval and cancels on dispose. A failed
+maintenance run is logged and never crashes the host.
+
+`GetStorageStatistics()` reports `LastMaintenance`, `LastMaintenanceReclaimedBytes`, `LastMaintenanceReason`,
+`LastMaintenanceError`, `LastVacuum`, and `NextMaintenance` (published by `AutoMaintenanceService` from its timer schedule; `null` while no service is active). A skipped run records
+the reason without claiming a maintenance timestamp.
+
+`AdaptiveIndexManager` offers a separate, also opt-in index maintenance report: `RecordIndexHealth(...)` plus
+`PlanMaintenance(...)` reports rebuild candidates only when `AutoRebuildIndexes = true` and drop candidates only when
+`AutoDropUnusedIndexes = true`; unused indexes are always reported. Nothing is created or dropped unless the caller
+explicitly executes the plan. `AutoMaintenanceServiceOptions.IndexOptions` (or an injected `AdaptiveIndexManager`)
+wires that policy into the background service: after storage maintenance it refreshes optional health measurements
+(`IndexHealthProvider`), executes rebuilds through `ITable.RebuildIndexForMaintenance` and records the plan in
+`LastIndexMaintenance`. Both rebuild and drop remain off by default. `ALTER INDEX … REBUILD | REORGANIZE` now calls
+the same rebuild hook for the named index (or `ALL`) on directory tables instead of being a no-op. Persisted index
+definitions remain the source of truth and are rebuilt from rows. Automatic maintenance reclaims bloat; it does not
+replace fixing root-cause file growth such as the 4 GiB bitmap issue (#1266).
 
 ---
 

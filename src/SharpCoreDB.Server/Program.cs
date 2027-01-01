@@ -20,6 +20,7 @@ using Serilog;
 using SharpCoreDB.Server.Core;
 using SharpCoreDB.Server.Core.Catalog;
 using SharpCoreDB.Server.Core.Grpc;
+using SharpCoreDB.Server.Core.Notifications;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
@@ -361,6 +362,9 @@ builder.Services.AddHealthChecks();
 
 // Add DatabaseService to DI
 builder.Services.AddSingleton<DatabaseService>();
+builder.Services.AddSingleton<CrossNodeFanOutService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<CrossNodeFanOutService>());
+builder.Services.AddSingleton<NotificationFanOutService>();
 builder.Services.AddTransient<WebSocketHandler>();
 builder.Services.AddSingleton(sp => new DatabaseGrantsRepository(
     ResolveMasterDatabase(sp),
@@ -416,6 +420,7 @@ if (serverConfig.EnableWebSocket)
 
 // Map gRPC services
 app.MapGrpcService<DatabaseService>();
+app.MapGrpcService<NotificationFanOutService>();
 
 // Enable gRPC reflection for development
 if (app.Environment.IsDevelopment())

@@ -111,6 +111,12 @@ public sealed class TestServerFixture : IAsyncLifetime
     /// </summary>
     public bool AllowCleartextPasswordFallback { get; init; }
 
+    /// <summary>Gets whether the optional change notification service is enabled in the test server.</summary>
+    public bool EnableNotifications { get; init; }
+
+    /// <summary>Gets the optional node identity for the change notification feed.</summary>
+    public string? NotificationsNodeId { get; init; }
+
     /// <summary>
     /// Initializes the in-process test server.
     /// </summary>
@@ -155,6 +161,14 @@ public sealed class TestServerFixture : IAsyncLifetime
                 },
             ],
             SystemDatabases = new SystemDatabasesConfiguration { Enabled = false },
+            Notifications = new ChangeNotificationConfiguration
+            {
+                Enabled = EnableNotifications,
+                QueueCapacity = 4,
+                RetentionSize = 8,
+                HeartbeatSeconds = 1,
+                NodeId = NotificationsNodeId ?? Environment.MachineName,
+            },
             Security = new SecurityConfiguration
             {
                 TlsEnabled = true,

@@ -114,6 +114,7 @@ internal sealed class RecordingCallInvoker(
                     ChecksumVerified = true,
                 },
             },
+            "Unsubscribe" => new UnsubscribeResponse { Success = true },
             "VerifyBackup" => new VerifyBackupResponse
             {
                 Result = new BackupVerification
@@ -147,13 +148,34 @@ internal sealed class RecordingCallInvoker(
     {
         Record(method.FullName, options, request);
 
-        if (method.Name != "ExecuteQuery")
+        IAsyncStreamReader<TResponse> stream;
+        if (method.Name is "Subscribe" or "SubscribeChanges")
+        {
+            var subscribe = (SubscribeRequest)(object)request!;
+            var notification = new ChangeNotification
+            {
+                CommitSeq = subscribe.ResumeCommitSeq + 1,
+                Database = "testdb",
+                TableName = subscribe.TableName,
+                Operation = "Insert",
+                PrimaryKey = "42",
+                SubscriptionId = "sub-1",
+                OriginNode = "node-a",
+                TimestampUnixMs = 1_700_000_000_000,
+            };
+            notification.NewValues["id"] = "42";
+            notification.NewValues["status"] = "open";
+            stream = (IAsyncStreamReader<TResponse>)(object)new CannedChangeStream(notification);
+        }
+        else if (method.Name == "ExecuteQuery")
+        {
+            stream = (IAsyncStreamReader<TResponse>)(object)new CannedQueryStream(OneRowAndOneValue);
+        }
+        else
         {
             throw new NotSupportedException(
                 $"RecordingCallInvoker has no canned stream for '{method.FullName}'.");
         }
-
-        var stream = (IAsyncStreamReader<TResponse>)(object)new CannedQueryStream(OneRowAndOneValue);
 
         return new AsyncServerStreamingCall<TResponse>(
             stream,
@@ -191,6 +213,27 @@ internal sealed class RecordingCallInvoker(
 /// <param name="Headers">Request metadata the call carried.</param>
 /// <param name="Request">The protobuf request object the call sent.</param>
 internal sealed record RecordedCall(string Method, Metadata Headers, object? Request);
+
+/// <summary>Canned change-notification stream yielding one notification and then completing.</summary>
+internal sealed class CannedChangeStream(ChangeNotification notification) : IAsyncStreamReader<ChangeNotification>
+{
+    private bool _delivered;
+
+    public ChangeNotification Current { get; private set; } = default!;
+
+    public Task<bool> MoveNext(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_delivered)
+        {
+            return Task.FromResult(false);
+        }
+
+        _delivered = true;
+        Current = notification;
+        return Task.FromResult(true);
+    }
+}
 
 /// <summary>
 /// Canned server-streaming result: one metadata frame with a single column, then one frame holding one row

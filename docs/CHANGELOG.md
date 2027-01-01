@@ -9,6 +9,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Cross-node notification fan-out (epic [#1244](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1244),
+  issues [#1245](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1245)–[#1249](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1249)):**
+  optional peer-to-peer propagation of committed changes through a TLS-only gRPC `NotificationFanOut.StreamChanges`
+  service authenticated by a shared peer API key. `CrossNodeFanOutService` pulls per-peer/per-database streams,
+  reconnects with the last observed remote commit sequence, and applies events through
+  `ChangeFeed.PublishExternal`, which de-duplicates by origin node + commit sequence + primary key + operation,
+  preserves tenant metadata and never re-broadcasts external events (no loops). Endpoints must be `https://`
+  (plain HTTP is rejected), peer keys require at least 16 characters, and slow/dead peers only affect their own
+  stream task while local writers remain unblocked. Configuration (`Notifications:CrossNode:*`), connected/lag/
+  duplicate/error metrics and a `cross_node_fan_out` health check are included; documented in
+  `docs/server/CROSS_NODE_FAN_OUT.md` and covered by `CrossNodeFanOutTests` (7 tests).
+- **Event Sourcing / CQRS change-feed bridge (epic [#1250](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1250),
+  issues [#1251](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1251)–[#1254](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1254)):**
+  the optional `SharpCoreDB.EventSourcing` package gains `ChangeFeedEventMapper` (typed table-change events with
+  versioned JSON payload/metadata and commit sequence), in-memory and SharpCoreDB persistent change-feed checkpoint
+  stores, and `ChangeFeedSubscriberAdapter` consuming the client SDK `ISharpCoreDbChangeFeedSource`. The adapter
+  batches events per commit sequence, appends in order to in-memory or persistent event stores, skips replayed
+  sequences on resume and surfaces `ResyncRequired`. `SharpCoreDB.Projections` adds `ChangeFeedProjectionBridge`
+  for catch-up and rebuild from a commit sequence with projection checkpoint handling. Added persistent demo
+  `Examples/EventSourcing/OrderManagement.ChangeFeedDemo`, guide `docs/cqrs/CHANGE_FEED_BRIDGE.md` and tests in
+  `ChangeFeedBridgeTests` (5 tests) and `ChangeFeedProjectionBridgeTests` (2 tests).
+- **Secure change notification service (epic [#1230](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1230),
+  issues [#1231](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1231)–[#1243](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1243)):**
+  opt-in, off-by-default server change feed with commit-time capture across gRPC, binary/PostgreSQL-wire and
+  WebSocket write paths. Transactions buffer changes until commit; rollback discards them. Subscribers use
+  table or `SELECT` subscriptions with operation, column and predicate filters, bounded per-subscriber queues
+  (`DropAndResync`/`Disconnect`/non-blocking fallback), per-transaction commit sequence, in-memory retention
+  and resume tokens with explicit `ResyncRequired` when outside retention. Delivery is available over
+  server-streaming gRPC `Subscribe`/`SubscribeChanges` and `Unsubscribe`, HTTPS WebSocket
+  `Subscribe`/`Unsubscribe`/`Notification`, and PostgreSQL wire auto-`NOTIFY` on
+  `scdb_changes_<table>`. `SharpCoreDB.Client` adds `SubscribeAsync`, `SubscribeQueryAsync`, `OnChange` and
+  `UnsubscribeAsync`. `Notifications:*` configuration, active/published/delivered/dropped/resync metrics and a
+  health check flag are included; `docs/server/CHANGE_NOTIFICATIONS.md` and
+  `Examples/Server/SharpCoreDB.ChangeNotificationsSample` document usage. Covered by
+  `ChangeNotificationTests` (15 tests) and `WebSocketChangeNotificationTests`.
+- **Optional automatic maintenance (epic [#1272](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1272), issues
+  [#1267](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1267)–[#1271](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1271)):**
+  `DatabaseOptions.AutoVacuum`, `AutoVacuumMode` and `FragmentationThreshold` are now wired into the single-file engine
+  after a completed durable flush (never inside a commit or open transaction). The shared `AutoMaintenancePolicy`
+  ignores files below 16 MiB, runs with fewer than 1 MiB free, and fragmentation below threshold; `Full` requires 2x
+  file-size disk headroom and downgrades files of 16 GiB or more to bounded `Incremental` work. Full VACUUM recovers
+  from a crash between the backup move and temp promotion on the next open. `AutoMaintenanceService` now performs a
+  durable flush/checkpoint, threshold-gated VACUUM and statistics refresh through `ILogger`, with single-flight,
+  minimum-interval, cancellation-on-dispose and failure isolation; its `Console.WriteLine` output is gone. Presets
+  (`CreateSingleFileDefault`, `CreatePerformanceOptimized`, `CreateEmbeddedOptimized`) no longer claim automatic
+  vacuuming by default. `StorageStatistics` adds `LastMaintenance`, `LastMaintenanceReclaimedBytes`,
+  `LastMaintenanceReason`, `LastMaintenanceError` and `NextMaintenance` (populated from the active service schedule), child-process kill tests cover the full-VACUUM swap boundaries, and `FreeSpaceManager` computes fragmentation
+  from the persisted free extents. `AdaptiveIndexManager` adds measured `IndexHealthSnapshot` reporting and an
+  explicitly opt-in `PlanMaintenance`/`ExecuteMaintenancePlan` (rebuild and drop default off), with
+  `Table.RebuildIndexForMaintenance` rebuilding non-columnar directory indexes from their records.
+  `AutoMaintenanceServiceOptions.IndexOptions`/`IndexManager` wires the policy into background maintenance
+  (`LastIndexMaintenance`), and `ALTER INDEX … REBUILD | REORGANIZE` executes the rebuild hook instead of
+  being a no-op on directory tables. Documented in `docs/scdb/PRODUCTION_GUIDE.md`; covered by
+  `AutoMaintenanceTests` (14 tests).
 - **SIMD VNNI / SVE2 quantized kernels (epic [#1255](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1255)):**
   `SharpCoreDB.VectorSearch` gains `QuantizedDotProduct` for exact int8/uint8 dot products with
   AVX-VNNI (`AvxVnni`) / AVX-512 VNNI (`AvxVnni.V512`) → AVX2 → SSE2 tiers on x64 and ARM64 SVE2

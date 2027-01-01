@@ -148,9 +148,9 @@ internal static class IndexMaintenanceSql
     }
 
     /// <summary>
-    /// Applies <c>ALTER INDEX …</c>: the table must exist, a named index must exist, <c>REBUILD</c>/<c>REORGANIZE</c> are
-    /// accepted as a documented no-op (index data is derived from the rows and rebuilt on open) and every other action is
-    /// refused by name.
+    /// Applies <c>ALTER INDEX …</c>: the table and named index must exist; <c>REBUILD</c>/<c>REORGANIZE</c> rebuild
+    /// the requested index or all indexes of the table through the table's maintenance rebuild hook, and every other
+    /// action is refused by name.
     /// </summary>
     internal static void ApplyAlterIndex(string sql, Func<string, ITable?> findTable)
     {
@@ -165,11 +165,24 @@ internal static class IndexMaintenanceSql
             throw ActionNotSupported(action);
         }
 
-        if (!string.Equals(indexTarget, AllTargets, StringComparison.OrdinalIgnoreCase) &&
-            !IndexCatalog.DistinctIndexes(table).Any(
-                index => string.Equals(index.IndexName, indexTarget, StringComparison.OrdinalIgnoreCase)))
+        var indexes = IndexCatalog.DescribeWithKey(table);
+        var rebuildAll = string.Equals(indexTarget, AllTargets, StringComparison.OrdinalIgnoreCase);
+        if (!rebuildAll &&
+            !indexes.Any(index => string.Equals(index.IndexName, indexTarget, StringComparison.OrdinalIgnoreCase)))
         {
             throw MissingIndexOnTable(indexTarget, tableName);
+        }
+
+        foreach (var index in indexes)
+        {
+            if (!rebuildAll && !string.Equals(index.IndexName, indexTarget, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            _ = index.IsPrimaryKey
+                ? table.RebuildIndexForMaintenance("__PRIMARY_KEY__")
+                : table.RebuildIndexForMaintenance(index.IndexName);
         }
     }
 

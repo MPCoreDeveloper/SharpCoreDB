@@ -218,10 +218,6 @@ public partial class Table
                 return;
             }
 
-            // Handle hash index rebuild (columnar mode only)
-            if (StorageMode != Storage.Hybrid.StorageMode.Columnar)
-                return; // Hash indexes only exist in columnar mode
-
             if (!registeredIndexes.TryGetValue(indexName, out _))
                 return; // Index not registered
 
@@ -233,30 +229,13 @@ public partial class Table
             // ✅ CRITICAL: Clear old index
             hashIndex.Clear();
 
-            // ✅ Get all current rows (this respects current version filtering)
-            var allRows = this.SelectInternal(null, null, true, false);
-
-            // ✅ Re-insert each row into the hash index
-            foreach (var row in allRows)
+            // Rebuild from the storage engine in one pass so append-only and page-based layouts rebuild exactly
+            // like columnar mode (positions come from the authoritative records, not a second index lookup).
+            var engine = GetOrCreateStorageEngine();
+            foreach (var (position, recordData) in engine.GetAllRecords(Name))
             {
-                // Get storage position from primary key
-                long position = -1;
-                if (PrimaryKeyIndex >= 0)
-                {
-                    var pkCol = Columns[PrimaryKeyIndex];
-                    if (row.TryGetValue(pkCol, out var pkValue) && pkValue != null)
-                    {
-                        var pkStr = pkValue.ToString() ?? string.Empty;
-                        var searchResult = Index.Search(pkStr);
-                        if (searchResult.Found)
-                        {
-                            position = searchResult.Value;
-                        }
-                    }
-                }
-
-                // Insert into hash index
-                if (position >= 0)
+                var row = DeserializeRow(recordData);
+                if (row is not null)
                 {
                     hashIndex.Add(row, position);
                 }
@@ -271,6 +250,55 @@ public partial class Table
         {
             rwLock.ExitWriteLock();
         }
+    }
+
+    /// <inheritdoc />
+    public bool RebuildIndexForMaintenance(string indexNameOrColumn)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexNameOrColumn);
+
+        if (string.Equals(indexNameOrColumn, "__PRIMARY_KEY__", StringComparison.OrdinalIgnoreCase))
+        {
+            if (PrimaryKeyIndex < 0)
+            {
+                return false;
+            }
+
+            RebuildIndex("__PRIMARY_KEY__");
+            return true;
+        }
+
+        var definition = RegisteredIndexDefinitions.FirstOrDefault(d =>
+            string.Equals(d.Name, indexNameOrColumn, StringComparison.OrdinalIgnoreCase));
+        if (definition is not null)
+        {
+            if (PrimaryKeyIndex >= 0 &&
+                definition.Columns is { Count: > 0 } pkColumns &&
+                pkColumns.Count == 1 &&
+                string.Equals(pkColumns[0], Columns[PrimaryKeyIndex], StringComparison.OrdinalIgnoreCase))
+            {
+                RebuildIndex("__PRIMARY_KEY__");
+                return true;
+            }
+
+            if (definition.Columns is { Count: > 0 } columns)
+            {
+                var column = columns[0];
+                if (registeredIndexes.ContainsKey(column))
+                {
+                    RebuildIndex(column);
+                    return true;
+                }
+            }
+        }
+
+        if (registeredIndexes.ContainsKey(indexNameOrColumn))
+        {
+            RebuildIndex(indexNameOrColumn);
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

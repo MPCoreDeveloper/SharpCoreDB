@@ -102,6 +102,7 @@ public class SimdKernelRatioBenchmarkTests
 
         Console.WriteLine();
         Console.WriteLine("Parity: every measured tier result was compared with its scalar reference before timing.");
+        Assert.True(_parityChecks > 0, "The ratio suite must verify at least one kernel tier against its scalar reference.");
     }
 
     private static double Measure(Func<long> action)
@@ -131,10 +132,13 @@ public class SimdKernelRatioBenchmarkTests
         return best;
     }
 
-    private static double MeasureChecked(Func<long> action, long expected)
+    private int _parityChecks;
+
+    private double MeasureChecked(Func<long> action, long expected)
     {
         if (action() != expected)
             throw new InvalidOperationException("Kernel result differs from the scalar reference; refusing to benchmark a mismatch.");
+        _parityChecks++;
         return Measure(action);
     }
 
@@ -147,13 +151,13 @@ public class SimdKernelRatioBenchmarkTests
 
     private static (sbyte[] Left, sbyte[] Right) CreateInt8(int length)
     {
-        var rng = new Random(42 + length);
+        var rng = new DeterministicRandom(42UL + (ulong)length);
         var left = new sbyte[length];
         var right = new sbyte[length];
         for (int i = 0; i < length; i++)
         {
-            left[i] = (sbyte)rng.Next(-128, 128);
-            right[i] = (sbyte)rng.Next(-128, 128);
+            left[i] = (sbyte)(rng.NextByte() - 128);
+            right[i] = (sbyte)(rng.NextByte() - 128);
         }
 
         return (left, right);
@@ -161,13 +165,13 @@ public class SimdKernelRatioBenchmarkTests
 
     private static (byte[] Left, byte[] Right) CreateUInt8(int length)
     {
-        var rng = new Random(43 + length);
+        var rng = new DeterministicRandom(43UL + (ulong)length);
         var left = new byte[length];
         var right = new byte[length];
         for (int i = 0; i < length; i++)
         {
-            left[i] = (byte)rng.Next(0, 256);
-            right[i] = (byte)rng.Next(0, 256);
+            left[i] = rng.NextByte();
+            right[i] = rng.NextByte();
         }
 
         return (left, right);
@@ -175,11 +179,32 @@ public class SimdKernelRatioBenchmarkTests
 
     private static (byte[] A, byte[] B) CreateBinary(int length)
     {
-        var rng = new Random(44 + length);
+        var rng = new DeterministicRandom(44UL + (ulong)length);
         var a = new byte[length];
         var b = new byte[length];
         rng.NextBytes(a);
         rng.NextBytes(b);
         return (a, b);
+    }
+
+    private struct DeterministicRandom(ulong state)
+    {
+        private ulong _state = state == 0 ? 0x9E3779B97F4A7C15UL : state;
+
+        public byte NextByte()
+        {
+            _state ^= _state << 13;
+            _state ^= _state >> 7;
+            _state ^= _state << 17;
+            return (byte)(_state >> 32);
+        }
+
+        public void NextBytes(Span<byte> destination)
+        {
+            for (int i = 0; i < destination.Length; i++)
+            {
+                destination[i] = NextByte();
+            }
+        }
     }
 }

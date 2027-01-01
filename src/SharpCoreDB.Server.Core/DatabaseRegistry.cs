@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SharpCoreDB;
 using System.Collections.Concurrent;
+using SharpCoreDB.Server.Core.Notifications;
 using SharpCoreDB.Storage;
 
 namespace SharpCoreDB.Server.Core;
@@ -213,7 +214,7 @@ public sealed class DatabaseRegistry(
                 IsReadOnly = false
             };
 
-            var instance = new DatabaseInstance(config, logger);
+            var instance = new DatabaseInstance(config, logger, _config.Notifications);
             await instance.InitializeAsync(cancellationToken);
 
             lock (_registryLock)
@@ -311,7 +312,7 @@ public sealed class DatabaseRegistry(
     {
         logger.LogInformation("Registering database '{Name}' at '{Path}'", LogText.OneLine(config.Name), LogText.OneLine(config.DatabasePath));
 
-        var instance = new DatabaseInstance(config, logger);
+        var instance = new DatabaseInstance(config, logger, _config.Notifications);
         await instance.InitializeAsync(cancellationToken);
 
         if (!_databases.TryAdd(config.Name, instance))
@@ -434,7 +435,8 @@ public sealed class DatabaseRegistry(
 /// </summary>
 public sealed class DatabaseInstance(
     DatabaseInstanceConfiguration config,
-    ILogger logger) : IAsyncDisposable
+    ILogger logger,
+    ChangeNotificationConfiguration? changeNotifications = null) : IAsyncDisposable
 {
     private readonly DatabaseInstanceConfiguration _config = config;
 
@@ -486,6 +488,11 @@ public sealed class DatabaseInstance(
     /// sessions of the database it was raised in and never another hosted database's.
     /// </summary>
     internal NotificationBus Notifications { get; } = new();
+
+    /// <summary>
+    /// Gets the per-database change feed for the optional change notification service (epic #1230).
+    /// </summary>
+    public ChangeFeed Changes { get; } = new(config.Name, changeNotifications);
 
     /// <summary>
     /// Gets the database configuration.
@@ -556,6 +563,7 @@ public sealed class DatabaseInstance(
         }
 
         _database = BuildDatabase(serviceProvider, databaseConfig, masterPassword, isReadOnly: _config.IsReadOnly);
+        Changes.SetTableResolver(table => _database.TryGetTable(table, out var found) ? found : null);
 
         // Issue #612: warn only on a genuine misconfiguration — a `.scdb` path configured with the Directory mode,
         // which hosts it as a directory anyway. With SingleFile mode the path is a real single file, so no warning.
@@ -692,6 +700,8 @@ public sealed class DatabaseInstance(
     public async Task ShutdownAsync(CancellationToken cancellationToken = default)
     {
         _logger.LogInformation("Shutting down database '{Name}'", _nameForLog);
+
+        Changes.RemoveAllSubscriptions();
 
         if (_connectionPool != null)
         {

@@ -53,6 +53,8 @@ public sealed class GrpcAuthorizationInterceptor(
     {
         "DatabaseService/HealthCheck",
         "DatabaseService/Connect",
+        // Peer fan-out authenticates with the cluster PeerApiKey inside the TLS-only stream, not a user JWT.
+        "NotificationFanOut/StreamChanges",
     };
 
     /// <inheritdoc />
@@ -288,7 +290,8 @@ public sealed class GrpcAuthorizationInterceptor(
             || method.Contains("Graph", StringComparison.OrdinalIgnoreCase)
             || method.Contains("VectorSearch", StringComparison.OrdinalIgnoreCase)
             || method.Contains("GetMetrics", StringComparison.OrdinalIgnoreCase)
-            || method.Contains("GetServerInfo", StringComparison.OrdinalIgnoreCase))
+            || method.Contains("GetServerInfo", StringComparison.OrdinalIgnoreCase)
+            || method.Contains("Subscribe", StringComparison.OrdinalIgnoreCase))
         {
             return DatabasePermission.Select;
         }

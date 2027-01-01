@@ -90,6 +90,127 @@ public sealed class ServerConfiguration
 
     /// <summary>Optional projection runtime configuration for server-hosted projection execution.</summary>
     public ProjectionRuntimeConfiguration Projections { get; init; } = new();
+
+    /// <summary>Optional change notification service configuration (epic #1230). Off by default.</summary>
+    public ChangeNotificationConfiguration Notifications { get; init; } = new();
+}
+
+/// <summary>Backpressure policy for a bounded change subscriber queue.</summary>
+public enum ChangeBackpressurePolicy
+{
+    /// <summary>Drop the event, mark the subscriber resync-required and continue delivering future events.</summary>
+    DropAndResync,
+
+    /// <summary>Close the subscription when its queue overflows.</summary>
+    Disconnect,
+
+    /// <summary>Non-blocking fallback: never block a writer; behaves like DropAndResync when full.</summary>
+    Block,
+}
+
+/// <summary>Configuration for the optional change notification service (<c>Notifications:*</c>).</summary>
+public sealed class ChangeNotificationConfiguration
+{
+    /// <summary>Enable automatic change capture and subscriptions. Default false (feature is opt-in).</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>Maximum retained change events per database for resume replay. Default 1024.</summary>
+    public int RetentionSize { get; init; } = 1024;
+
+    /// <summary>Maximum queued events per subscriber before backpressure applies. Default 256.</summary>
+    public int QueueCapacity { get; init; } = 256;
+
+    /// <summary>Heartbeat interval in seconds for streaming subscriptions. Default 15.</summary>
+    public int HeartbeatSeconds { get; init; } = 15;
+
+    /// <summary>Policy applied when a subscriber queue is full. Default DropAndResync (never blocks writers).</summary>
+    public ChangeBackpressurePolicy BackpressurePolicy { get; init; } = ChangeBackpressurePolicy.DropAndResync;
+
+    /// <summary>Bridge committed table changes to PostgreSQL LISTEN/NOTIFY channels <c>scdb_changes_&lt;table&gt;</c>.</summary>
+    public bool PgAutoNotify { get; init; } = true;
+
+    /// <summary>Optional node identity for event ordering/de-duplication (used by cross-node fan-out).</summary>
+    public string NodeId { get; init; } = Environment.MachineName;
+
+    /// <summary>Optional cross-node fan-out configuration (epic #1244). Off by default.</summary>
+    public CrossNodeFanOutConfiguration CrossNode { get; init; } = new();
+}
+
+/// <summary>One remote server node that pulls this node's committed change events over TLS gRPC.</summary>
+public sealed class PeerNodeConfiguration
+{
+    /// <summary>Stable peer identity used in diagnostics.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>TLS gRPC endpoint of the peer, for example <c>https://node-b:5001</c>. Plain HTTP is rejected.</summary>
+    public required string Endpoint { get; init; }
+}
+
+/// <summary>
+/// Configuration for optional cross-node notification fan-out (epic #1244). Every node pulls the local
+/// committed events of its peers over an authenticated TLS gRPC stream and applies them to its own feed.
+/// </summary>
+public sealed class CrossNodeFanOutConfiguration
+{
+    /// <summary>Enable peer-to-peer change propagation. Default false.</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>Shared secret presented by peer nodes on the fan-out stream. Required when enabled.</summary>
+    public string? PeerApiKey { get; init; }
+
+    /// <summary>Configured peer nodes. The local node is ignored if listed.</summary>
+    public List<PeerNodeConfiguration> Peers { get; init; } = [];
+
+    /// <summary>Reconnect delay after a peer stream fails or ends. Default 2000 ms.</summary>
+    public int ReconnectDelayMilliseconds { get; init; } = 2000;
+
+    /// <summary>Maximum retained per-peer in-flight events from one remote change feed. Default 2048.</summary>
+    public int PeerQueueCapacity { get; init; } = 2048;
+
+    /// <summary>Validates the cross-node settings before the hosted service starts.</summary>
+    public void Validate()
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(PeerApiKey) || PeerApiKey.Length < 16)
+        {
+            throw new InvalidOperationException("Notifications:CrossNode:PeerApiKey must be at least 16 characters when cross-node fan-out is enabled.");
+        }
+
+        if (ReconnectDelayMilliseconds <= 0)
+        {
+            throw new InvalidOperationException("Notifications:CrossNode:ReconnectDelayMilliseconds must be greater than zero.");
+        }
+
+        if (PeerQueueCapacity <= 0)
+        {
+            throw new InvalidOperationException("Notifications:CrossNode:PeerQueueCapacity must be greater than zero.");
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var peer in Peers)
+        {
+            if (string.IsNullOrWhiteSpace(peer.Name))
+            {
+                throw new InvalidOperationException("Every cross-node peer must have a name.");
+            }
+
+            if (!names.Add(peer.Name))
+            {
+                throw new InvalidOperationException($"Duplicate cross-node peer name '{peer.Name}'.");
+            }
+
+            if (!Uri.TryCreate(peer.Endpoint, UriKind.Absolute, out var uri) ||
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Peer '{peer.Name}' must use an absolute HTTPS endpoint (TLS is required; plain HTTP is not allowed).");
+            }
+        }
+    }
 }
 
 /// <summary>

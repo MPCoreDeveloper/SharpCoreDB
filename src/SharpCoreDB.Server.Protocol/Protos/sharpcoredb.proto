@@ -65,6 +65,11 @@ service DatabaseService {
   rpc ListBackups(ListBackupsRequest) returns (ListBackupsResponse);        // issue #572
   rpc RestoreBackup(RestoreBackupRequest) returns (RestoreBackupResponse);  // issue #572
   rpc VerifyBackup(VerifyBackupRequest) returns (VerifyBackupResponse);     // audit #10: checksum + test-restore
+
+  // Change notifications (epic #1230): server-streaming subscriptions with heartbeat, resume token and unsubscribe.
+  rpc Subscribe(SubscribeRequest) returns (stream ChangeNotification);
+  rpc SubscribeChanges(SubscribeRequest) returns (stream ChangeNotification);
+  rpc Unsubscribe(UnsubscribeRequest) returns (UnsubscribeResponse);
 }
 
 // ============================================================================
@@ -978,3 +983,53 @@ message RestoreInfo {
 // ============================================================================
 
 import "google/protobuf/timestamp.proto";
+
+// ============================================================================
+// Change notifications (epic #1230)
+// ============================================================================
+
+message SubscribeRequest {
+  string session_id = 1;
+  string table_name = 2;              // empty for a query subscription
+  string query = 3;                   // SELECT text for a query subscription
+  string operations = 4;              // optional comma list: Insert,Update,Delete,Truncate,Ddl; empty = all
+  repeated string columns = 5;        // optional projected/changed columns
+  string predicate = 6;               // optional WHERE predicate pre-filter
+  int64 resume_commit_seq = 7;        // last commit sequence the client observed (0 = new)
+  string database_name = 8;           // optional; must match the session's database
+}
+
+message ChangeNotification {
+  int64 commit_seq = 1;
+  string database = 2;
+  string table_name = 3;
+  string operation = 4;               // Insert | Update | Delete | Truncate | Ddl | ResyncRequired | Heartbeat
+  string primary_key = 5;
+  map<string, string> old_values = 6;
+  map<string, string> new_values = 7;
+  string subscription_id = 8;
+  bool resync_required = 9;
+  int64 timestamp_unix_ms = 10;
+  string origin_node = 11;
+  string tenant_id = 12;
+}
+
+message PeerChangeStreamRequest {
+  string node_id = 1;
+  string api_key = 2;
+  string database = 3;
+  int64 resume_commit_seq = 4;
+}
+
+service NotificationFanOut {
+  rpc StreamChanges(PeerChangeStreamRequest) returns (stream ChangeNotification);
+}
+
+message UnsubscribeRequest {
+  string session_id = 1;
+  string subscription_id = 2;
+}
+
+message UnsubscribeResponse {
+  bool success = 1;
+}

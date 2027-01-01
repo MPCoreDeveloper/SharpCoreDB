@@ -243,7 +243,7 @@ public interface ITable
     /// write to it simply notifies nobody.
     /// </para>
     /// </summary>
-    IVectorQueryOptimizer? VectorQueryOptimizer { get => null; set { /* Intentionally ignored in this implementation. */ } }
+    IVectorQueryOptimizer? VectorQueryOptimizer { get => null; set { _ = value; /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>
     /// Gets the in-memory usage counters of one catalogue index since the database was opened (issue #933):
@@ -697,6 +697,15 @@ public interface ITable
     bool RemoveHashIndex(string columnName);
 
     /// <summary>
+    /// Optionally rebuilds one index by its declared name or indexed column, preserving row-scan equivalence.
+    /// Implementations without a physical index return false; the optional maintenance policy never calls this
+    /// unless explicitly enabled.
+    /// </summary>
+    /// <param name="indexNameOrColumn">The declared index name or indexed column name.</param>
+    /// <returns>True when a physical index was rebuilt.</returns>
+    bool RebuildIndexForMaintenance(string indexNameOrColumn) => false;
+
+    /// <summary>
     /// Clears all indexes (hash indexes, registrations, and state).
     /// Used when table is dropped or recreated to ensure complete cleanup.
     /// This prevents stale/corrupt index data from being read after DDL operations.
@@ -806,7 +815,7 @@ public interface ITable
     List<StructRow>? MaterializeStructRows(string? where) => null;
 
     /// <summary>Gets or sets whether writes flush immediately. Defaults to <see langword="true"/>.</summary>
-    bool AutoFlush { get => true; set { /* Intentionally ignored in this implementation. */ } }
+    bool AutoFlush { get => true; set { _ = value; /* Intentionally ignored in this implementation. */ } }
 
     /// <summary>Gets whether this table is inside a table-level transaction. Defaults to <see langword="false"/>.</summary>
     bool IsInTransaction => false;

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using SharpCoreDB.Server.Core;
 using SharpCoreDB.Services;
 using SharpCoreDB.Server.Core.Catalog;
+using SharpCoreDB.Server.Core.Notifications;
 using SharpCoreDB.Server.Core.Observability;
 using SharpCoreDB.Server.Core.Security;
 using SharpCoreDB.Server.Core.Tenancy;
@@ -2112,11 +2113,13 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                var capture = ChangeCapture.Prepare(session, connection.Database, statement, null);
                 var changed = await transaction.RunAsync(connection, write: true, () =>
                 {
                     connection.Database.ExecuteSQL(statement);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
+                ChangeCapture.Record(session, capture, connection.Database, (int)changed);
                 await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(statement, changed), cancellationToken);
             }
@@ -2463,11 +2466,13 @@ public sealed class BinaryProtocolHandler(
                 }
 
                 // The rows the statement changed, as the gRPC write path and the ADO.NET provider report them.
+                var capture = ChangeCapture.Prepare(session, connection.Database, sql, parameters);
                 var changed = await transaction.RunAsync(connection, write: true, () =>
                 {
                     connection.Database.ExecuteSQL(sql, parameters);
                     return connection.Database.GetLastChanges();
                 }, cancellationToken);
+                ChangeCapture.Record(session, capture, connection.Database, (int)changed);
                 await WriteLockingNoticeAsync(session, rewrite, transaction, writer, cancellationToken);
                 await writer.WriteCommandCompleteAsync(BuildCommandTag(sql, changed), cancellationToken);
             }
