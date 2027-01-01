@@ -93,7 +93,7 @@ public sealed class NotificationFanOutService(
                         ResyncRequired = true,
                         OriginNode = feed.Options.NodeId,
                         TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    }).ConfigureAwait(false);
+                    }, cancellationToken).ConfigureAwait(false);
                 }
 
                 var hasData = false;
@@ -112,7 +112,7 @@ public sealed class NotificationFanOutService(
                             Operation = "Heartbeat",
                             OriginNode = feed.Options.NodeId,
                             TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                        }).ConfigureAwait(false);
+                        }, cancellationToken).ConfigureAwait(false);
                         continue;
                     }
                 }
@@ -131,7 +131,7 @@ public sealed class NotificationFanOutService(
                         continue;
                     }
 
-                    await responseStream.WriteAsync(ToProto(change, request.NodeId)).ConfigureAwait(false);
+                    await responseStream.WriteAsync(ToProto(change, request.NodeId), cancellationToken).ConfigureAwait(false);
                 }
             }
         }

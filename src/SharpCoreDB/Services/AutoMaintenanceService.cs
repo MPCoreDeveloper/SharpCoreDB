@@ -230,7 +230,7 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
 
     private void ScheduleMaintenance()
     {
-        if (!TryReserveRun() || !_runGate.Wait(0))
+        if (!TryReserveRun() || !TryEnterRunGate(_cts.Token))
         {
             return;
         }
@@ -239,6 +239,18 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
         lock (_stateLock)
         {
             _activeRun = task;
+        }
+    }
+
+    private bool TryEnterRunGate(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return _runGate.Wait(0, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 
@@ -424,8 +436,7 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
 
             var plan = _indexManager.PlanMaintenance();
             var rebuilt = 0;
-            var dropped = 0;
-            _indexManager.ExecuteMaintenancePlan(
+            var execution = _indexManager.ExecuteMaintenancePlan(
                 plan,
                 indexName =>
                 {
@@ -449,12 +460,10 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
                 {
                     foreach (var table in tables)
                     {
-                        if (table.RemoveIndexDefinition(indexName))
-                        {
-                            dropped++;
-                        }
+                        table.RemoveIndexDefinition(indexName);
                     }
                 });
+            var dropped = execution.Dropped;
 
             if (dropped > 0)
             {
@@ -520,7 +529,7 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
             while (await _timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
                 UpdateNextScheduledRun(DateTime.UtcNow + _interval);
-                if (!TryReserveRun() || !_runGate.Wait(0))
+                if (!TryReserveRun() || !TryEnterRunGate(cancellationToken))
                 {
                     continue;
                 }

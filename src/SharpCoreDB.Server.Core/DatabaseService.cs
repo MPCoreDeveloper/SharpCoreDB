@@ -1588,7 +1588,7 @@ public sealed class DatabaseService(
                         SubscriptionId = subscription.Id,
                         ResyncRequired = true,
                         TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    }).ConfigureAwait(false);
+                    }, context.CancellationToken).ConfigureAwait(false);
                 }
 
                 var hasData = false;
@@ -1608,7 +1608,7 @@ public sealed class DatabaseService(
                             Operation = "Heartbeat",
                             SubscriptionId = subscription.Id,
                             TimestampUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                        }).ConfigureAwait(false);
+                        }, context.CancellationToken).ConfigureAwait(false);
                         continue;
                     }
                 }
@@ -1620,7 +1620,7 @@ public sealed class DatabaseService(
 
                 while (subscription.Reader.TryRead(out var change))
                 {
-                    await responseStream.WriteAsync(ToProto(change, subscription.Id)).ConfigureAwait(false);
+                    await responseStream.WriteAsync(ToProto(change, subscription.Id), context.CancellationToken).ConfigureAwait(false);
                 }
             }
         }

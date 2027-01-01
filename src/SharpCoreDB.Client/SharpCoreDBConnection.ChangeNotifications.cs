@@ -253,9 +253,9 @@ public sealed partial class SharpCoreDBConnection : ISharpCoreDbChangeFeedSource
     {
         var client = RequireOpenClient();
         using var call = client.Subscribe(request, headers: CreateAuthHeaders(), cancellationToken: cancellationToken);
-        await foreach (var notification in call.ResponseStream.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
         {
-            yield return ChangeRecord.FromProto(notification);
+            yield return ChangeRecord.FromProto(call.ResponseStream.Current);
         }
     }
 

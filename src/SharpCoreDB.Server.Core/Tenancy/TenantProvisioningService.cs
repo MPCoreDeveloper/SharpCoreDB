@@ -84,7 +84,7 @@ public sealed class TenantProvisioningService(
     /// </summary>
     /// <param name="tenantKey">Unique tenant key.</param>
     /// <param name="displayName">Display name for tenant.</param>
-    /// <param name="databasePath">Physical path for primary database file.</param>
+    /// <param name="databasePath">Legacy caller-supplied database path; ignored because the server derives the physical path from configuration and the generated tenant id.</param>
     /// <param name="idempotencyKey">Idempotency key for retries (e.g., request ID).</param>
     /// <param name="planTier">Optional plan tier for the tenant.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -102,6 +102,7 @@ public sealed class TenantProvisioningService(
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        _ = databasePath;
 
         logger.LogInformation(
             "Provisioning new tenant '{TenantKey}' (idempotency: {IdempotencyKey})",
@@ -178,8 +179,9 @@ public sealed class TenantProvisioningService(
 
             operation.TenantId = tenant.TenantId;
 
-            // Generate database name from tenant key
+            // Generate database name and physical path from server-owned data; never use the request path.
             var databaseName = GenerateDatabaseName(tenantKey);
+            var tenantDatabasePath = ResolveTenantDatabasePath(tenant.TenantId);
 
             var encryptionMaterial = await tenantEncryptionKeyProvider.ResolveDatabaseKeyAsync(
                 tenant.TenantId,
@@ -190,7 +192,7 @@ public sealed class TenantProvisioningService(
             // Register database at runtime
             _ = await databaseRegistry.RegisterDatabaseRuntimeAsync(
                 databaseName,
-                databasePath,
+                tenantDatabasePath,
                 storageMode: StorageModeNames.Directory,
                 connectionPoolSize: 50,
                 encryptionEnabled: encryptionMaterial.EncryptionEnabled,
@@ -204,7 +206,7 @@ public sealed class TenantProvisioningService(
             await catalogRepository.RegisterTenantDatabaseAsync(
                 tenant.TenantId,
                 databaseName,
-                databasePath,
+                tenantDatabasePath,
                 isPrimary: true,
                 storageMode: StorageModeNames.Directory,
                 encryptionEnabled: encryptionMaterial.EncryptionEnabled,
@@ -488,6 +490,16 @@ public sealed class TenantProvisioningService(
     /// <summary>
     /// Generates a database name from tenant key.
     /// </summary>
+    private string ResolveTenantDatabasePath(string tenantId)
+    {
+        if (!Guid.TryParseExact(tenantId, "N", out var parsedTenantId))
+        {
+            throw new InvalidOperationException("Tenant id must be a server-generated 32-digit identifier.");
+        }
+
+        return Path.Combine(databaseRegistry.GetTenantDatabaseRoot(), parsedTenantId.ToString("N"), "primary");
+    }
+
     private static string GenerateDatabaseName(string tenantKey)
     {
         // Replace invalid characters and ensure SQL-safe name

@@ -173,6 +173,24 @@ public sealed class DatabaseRegistry(
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The registered database instance.</returns>
     /// <exception cref="InvalidOperationException">If database is already registered.</exception>
+    /// <summary>
+    /// Returns the server-owned root directory for tenant provisioned databases.
+    /// Tenant paths are derived from this root and a server-generated tenant id, never from request input.
+    /// </summary>
+    internal string GetTenantDatabaseRoot()
+    {
+        var configuredDirectory = _config.Databases
+            .OrderByDescending(database => database.IsSystemDatabase)
+            .Select(database => Path.GetDirectoryName(Path.GetFullPath(database.DatabasePath)))
+            .FirstOrDefault(directory => !string.IsNullOrWhiteSpace(directory));
+        if (string.IsNullOrWhiteSpace(configuredDirectory))
+        {
+            throw new InvalidOperationException("No configured database directory is available for tenant provisioning.");
+        }
+
+        return Path.Combine(configuredDirectory, "tenants");
+    }
+
     public async Task<DatabaseInstance> RegisterDatabaseRuntimeAsync(
         string databaseName,
         string databasePath,

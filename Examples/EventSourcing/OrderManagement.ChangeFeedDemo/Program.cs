@@ -6,7 +6,13 @@ using SharpCoreDB.Client;
 using SharpCoreDB.EventSourcing;
 using SharpCoreDB.Projections;
 
-var databasePath = Path.Combine(
+namespace OrderManagement.ChangeFeedDemo;
+
+internal static class Program
+{
+    public static async Task Main()
+    {
+        var databasePath = Path.Combine(
     Path.GetTempPath(),
     "SharpCoreDB_ChangeFeedDemo",
     Guid.NewGuid().ToString("N"),
@@ -52,6 +58,8 @@ try
 finally
 {
     await database.DisposeAsync();
+}
+    }
 }
 
 sealed class SampleOrderChangeSource : ISharpCoreDbChangeFeedSource

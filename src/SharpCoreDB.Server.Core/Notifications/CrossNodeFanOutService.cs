@@ -230,8 +230,9 @@ public sealed class CrossNodeFanOutService : BackgroundService
 
                 try
                 {
-                    await foreach (var notification in call.ResponseStream.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                    while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
                     {
+                        var notification = call.ResponseStream.Current;
                         if (notification.ResyncRequired || string.Equals(notification.Operation, "ResyncRequired", StringComparison.OrdinalIgnoreCase))
                         {
                             Interlocked.Increment(ref _resyncRequired);

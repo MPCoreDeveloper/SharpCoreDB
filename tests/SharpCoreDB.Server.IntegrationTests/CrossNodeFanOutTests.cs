@@ -448,6 +448,12 @@ public sealed class CrossNodeFanOutTests : IAsyncLifetime
         public WriteOptions? WriteOptions { get; set; }
 
         public Task WriteAsync(ChangeNotification message) => writer.WriteAsync(message).AsTask();
+
+        public Task WriteAsync(ChangeNotification message, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return WriteAsync(message);
+        }
     }
 
     private sealed class ChannelResponseStream(
