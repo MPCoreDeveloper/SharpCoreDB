@@ -490,6 +490,24 @@ Gate read on `master` `c22501d9` (analysis 2026-12-29T21:04:07Z): **`status = OK
 `new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities** and 0 hotspots. Server integration build: 0
 errors; 37 registry/backup/bootstrap tests and 74 PgWire authorization/security tests passed locally.
 
+## State 2027-01-02 — chaos/differential findings #1274–#1286; master gate green
+
+`master` at `b9f11123` (fixes for chaos/differential findings #1274–#1280 and #1285–#1286; #1287 is owned by its
+dedicated process and deliberately untouched) passed local validation:
+
+- Core suite: **11,251 passed / 0 failed / 1 skipped** (`Category!=Debug&Category!=Manual&Category!=Performance`).
+- Server integration: **1,171 passed / 0 failed**.
+- Coverage (`tools/measure-coverage.ps1 -SkipBuild -Floor 0.18 -Filter
+  "Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`, five suites):
+  **PASS 65.91%** (`99,862` lines / `65,822` covered; `SharpCoreDB` 72.37%).
+- `SharpCoreDB.CI.slnf` Release build: **0 errors**.
+- New regression suite `ChaosDifferentialFixesTests`: **18 cases / 0 failed** (dispose rollback #1274, rowid
+  alias in joins #1275, doubled/padded quoted identifiers #1276/#1278, quoted keywords #1277, FindByIndex on
+  both layouts #1279, last insert rowid #1280, transaction error wording #1285, abrupt disposal race #1286).
+- Deliberate multi-dialect/permissive findings documented rather than changed: #1281 strict column typing,
+  #1282 63-byte table identifier metadata limit, #1283 double-quoted string literals, #1284 inline NUL values
+  (see `docs/manual/data-modeling.md` §4.1.1a and the changelog). No version bump or package change.
+
 ## State 2027-01-02 — feature 026 DELETE slot reuse and PageBased evaluation; master gate green
 
 `master` at `4ee011d1` (feature 026, #1260–#1264) was analyzed by SonarCloud at 06:30:25 (analysis of

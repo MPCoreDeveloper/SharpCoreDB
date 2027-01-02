@@ -60,6 +60,21 @@ previous release did, so existing schemas are unaffected).
 Regression coverage: `DeclaredTypeAffinityTests` (the affinity and extraction tables, `CREATE TABLE`,
 `ALTER TABLE` on both storage modes, and the views that report `data_type`).
 
+### 4.1.1a Strict typed values and identifier limits
+
+Columns are **statically typed** in the native profile: a value that cannot be converted to the column's declared
+type is rejected with `InvalidOperationException: Invalid value '…' for data type …` rather than stored as text
+(as SQLite's dynamic typing would). This matches the PostgreSQL, T-SQL and ANSI SQL profiles.
+`UseSqliteIntegerAffinity` / `SqlDialect = Sqlite` only widen `INTEGER` to `Int64`; they do not turn a column into
+a dynamically typed one.
+
+Identifiers are limited by the persisted metadata format: table names up to **63 bytes** (the same maximum as
+PostgreSQL identifiers) and column names up to **31 bytes**. Longer names are refused with an explicit error
+instead of being truncated. Directory-mode table names must also be portable file names, because a directory table
+is stored as `<name>.dat`: `"` and a trailing space/dot are refused in directory mode (use single-file `.scdb`
+storage for such SQL-quoted names). Single-file storage accepts SQL-standard doubled quotes (`"odd""name"`),
+quoted keywords/spaces (`"order table"`, `"order by"`) and padded quoted names (`"  spaced  "`).
+
 ### 4.1.2 Schema changes (`ALTER TABLE`)
 
 | Statement | Behaviour |
