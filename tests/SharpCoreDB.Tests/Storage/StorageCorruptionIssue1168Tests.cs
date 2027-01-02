@@ -139,6 +139,7 @@ public sealed class StorageCorruptionIssue1168Tests : IDisposable
         }
 
         var sentinel = Path.Combine(_root, $"probe-ready-{(plaintext ? "plain" : "enc")}.txt");
+        var ackPath = Path.Combine(_root, $"probe-ack-{(plaintext ? "plain" : "enc")}.txt");
         var startInfo = new ProcessStartInfo
         {
             FileName = Environment.ProcessPath!,
@@ -151,6 +152,7 @@ public sealed class StorageCorruptionIssue1168Tests : IDisposable
         startInfo.ArgumentList.Add("FullyQualifiedName~KilledAutocommitWriterProbe");
         startInfo.Environment["SCDB_KILL_1169_PATH"] = path;
         startInfo.Environment["SCDB_KILL_1169_SENTINEL"] = sentinel;
+        startInfo.Environment["SCDB_KILL_1169_ACK"] = ackPath;
         startInfo.Environment["SCDB_KILL_1169_PLAIN"] = plaintext ? "1" : "0";
 
         using var child = Process.Start(startInfo)!;
@@ -160,11 +162,43 @@ public sealed class StorageCorruptionIssue1168Tests : IDisposable
             $"the probe never reached its write loop (exit {child.ExitCode}). stderr: {child.StandardError.ReadToEnd()}");
         await Task.Delay(50);
 
+        // Issue #1287: FullSync makes each returned ExecuteSQL statement a durable flush point on single-file
+        // storage too. The probe rows that were acknowledged before the kill must therefore survive beside the 100
+        // seed rows, and every row must be whole — no longer just "the seed rows are back and the probe rows are lost".
+        var acknowledged = File.Exists(ackPath)
+            ? File.ReadAllLines(ackPath)
+                .Where(line => line.Length > 0)
+                .Select(line => line.Split('|', 2))
+                .Where(parts => parts.Length == 2)
+                .Select(parts => (Id: Convert.ToInt64(parts[0]), Body: parts[1]))
+                .ToList()
+            : [];
+        Assert.NotEmpty(acknowledged);
+
         await using var reopen = (IDatabase)_factory.Create(path, Password, false, cfg, SecurityConfig.Default);
-        var count = Convert.ToInt64(Assert.Single(reopen.ExecuteQuery("SELECT COUNT(*) FROM t")).Values.First());
-        Assert.Equal(100L, count);
-        var seed = reopen.ExecuteQuery("SELECT v FROM t WHERE id = 1");
-        Assert.Equal("seed1", Convert.ToString(Assert.Single(seed)["v"]));
+        var rows = reopen.ExecuteQuery("SELECT id, v FROM t ORDER BY id");
+        var actual = rows.ToDictionary(
+            row => Convert.ToInt64(row["id"]),
+            row => Convert.ToString(row["v"]));
+
+        Assert.True(actual.Count >= 100 + acknowledged.Count);
+        for (int i = 1; i <= 100; i++)
+        {
+            Assert.True(actual.TryGetValue(i, out var seedBody), $"seed row {i} is missing after the kill");
+            Assert.Equal($"seed{i}", seedBody);
+        }
+
+        foreach (var (id, body) in acknowledged)
+        {
+            Assert.True(actual.TryGetValue(id, out var acknowledgedBody), $"acknowledged row {id} is missing after the kill");
+            Assert.Equal(body, acknowledgedBody);
+        }
+
+        foreach (var (id, body) in actual)
+        {
+            var whole = id <= 100 ? body == $"seed{id}" : body?.StartsWith("w", StringComparison.Ordinal) == true && int.TryParse(body[1..], out _);
+            Assert.True(whole, $"row {id} is not whole after the kill: '{body}'");
+        }
     }
 }
 
@@ -186,6 +220,7 @@ public sealed class KilledAutocommitWriterProbe
         }
 
         bool plaintext = Environment.GetEnvironmentVariable("SCDB_KILL_1169_PLAIN") == "1";
+        var ackPath = Environment.GetEnvironmentVariable("SCDB_KILL_1169_ACK");
         var services = new ServiceCollection();
         services.AddSharpCoreDB();
         var factory = services.BuildServiceProvider().GetRequiredService<DatabaseFactory>();
@@ -196,11 +231,21 @@ public sealed class KilledAutocommitWriterProbe
         Assert.Equal("ready", File.ReadAllText(sentinel));
 
         // Keep an autocommit INSERT stream running long enough for the write-behind worker to overwrite the
-        // table data block in place, then kill this process hard (the reporter's mid-write kill).
+        // table data block in place, then kill this process hard (the reporter's mid-write kill). Issue #1287: in
+        // FullSync each returned ExecuteSQL statement is durable, so record every acknowledged row beside the kill
+        // point; the parent compares the acknowledged ids with the rows it finds after reopening.
+        using var ackWriter = string.IsNullOrEmpty(ackPath)
+            ? null
+            : new StreamWriter(new FileStream(ackPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+            {
+                AutoFlush = true,
+            };
         var stopwatch = Stopwatch.StartNew();
-        for (int i = 0; stopwatch.ElapsedMilliseconds < 500; i++)
+        for (int i = 0; i < 10 || stopwatch.ElapsedMilliseconds < 500; i++)
         {
-            db.ExecuteSQL($"INSERT INTO t (v) VALUES ('w{i}')");
+            long id = 1000 + i;
+            db.ExecuteSQL($"INSERT INTO t (id, v) VALUES ({id}, 'w{i}')");
+            ackWriter?.WriteLine($"{id}|w{i}");
         }
 
         Process.GetCurrentProcess().Kill();

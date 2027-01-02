@@ -93,6 +93,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file FullSync statement durability (issue [#1287](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1287)):**
+  on single-file (`.scdb`) storage a write made with `ExecuteSQL`/`ExecuteSQLAsync` outside a transaction was lost
+  when the process was killed before `Flush()`, a transaction commit or a clean close, even with
+  `WalDurabilityMode = FullSync`; `UPDATE`/`DELETE` on already-flushed rows were undone too, and the implicit undo log
+  added for #1168/#1169 rewound returned statements to the last consistent flush point. In `FullSync`, a statement
+  that returns outside a transaction is now a durable flush point on `.scdb`: the table block, block registry,
+  free-space map and header are fsynced and the implicit undo log is cleared before the call returns (directory
+  storage already behaved this way). `Async` keeps the write-behind behaviour and documents `Flush()`/commit/clean
+  close as its durability boundaries. The single-file provider now tracks logical writes with a write generation and
+  only advances the durable generation after a full fsync that includes them, so a queue-draining read or the
+  registry timer cannot make the flush point early-return without fsyncing. Added
+  `SingleFileFullSyncDurabilityTests` (12 child-process kill tests on both layouts: the reporter's 100-row
+  `ExecuteSQL` scenario encrypted and plaintext, idle before kill, `ExecuteSQLAsync`, `UPDATE`/`DELETE`, and an
+  acknowledged-ids-vs-reopened-rows test), updated `StorageCorruptionIssue1168Tests.ProcessKilledMidWrite_ReopenPreservesCommittedRows`
+  to expect acknowledged probe rows to survive and every row to be whole, and documented the modes in
+  `docs/server/DURABILITY.md`, `docs/scdb/PRODUCTION_GUIDE.md`, `docs/manual/database.md` and
+  `DatabaseConfig.WalDurabilityMode`.
 - **Directory storage: a process kill no longer leaves `meta.dat` empty ([#1289](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1289)):**
   whole-file writes (`Storage.Write`, `Storage.WriteBytes`, double-encrypted metadata repair, the `.crypto` key bootstrap
   and rewrap, `.salt`, DDL undo restore and table-file compaction/migration swaps) now write a sibling temporary file,
@@ -117,6 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **#1286:** concurrent writers racing `SingleFileStorageProvider.DisposeAsync()` get `ObjectDisposedException`/`OperationCanceledException` instead of an internal `ChannelClosedException`.
   - Pinned by `ChaosDifferentialFixesTests` (18 cases) and `FindByIndex` coverage on both storage layouts.
   - Deliberately unchanged multi-dialect/permissive findings: **#1281** strict column typing rejects non-numeric text in an `INTEGER` column in native/PostgreSQL/T-SQL/ANSI mode (SQLite dynamic affinity is a separate dialect); **#1282** the persisted table-directory metadata has a 63-byte identifier limit (matching PostgreSQL's 63-byte limit); **#1283** double-quoted string literals remain supported for SQLite DQS compatibility; **#1284** embedded NULs in .NET string values remain representable without crashing.
+
 - **Single-file concurrent flush integrity:** `SingleFileDatabase.Flush()` and `DisposeAsync()` now hold the
   reentrant `_statementLock` while flushing table caches and persisting auto-increment/vector catalog state, so
   concurrent pooled connections cannot mutate or serialize `SingleFileCatalog`'s dictionaries at the same time.

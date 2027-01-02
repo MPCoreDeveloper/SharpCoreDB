@@ -76,6 +76,15 @@ using (var tx = db.BeginTransaction())
 `db.Flush()` forces buffered writes to disk. `db.Commit(force: true)` / `db.Commit(force: false)`
 control durability batching on the hot path.
 
+On single-file (`.scdb`) storage, `DatabaseConfig.WalDurabilityMode` is honoured by the statement path as well
+(issue #1287): in the default `FullSync` mode a statement that returns outside a transaction (`ExecuteSQL`,
+`ExecuteSQLAsync`, a DML query with `RETURNING`, or the ADO.NET provider) is a durable flush point — its table block,
+block registry and header are fsynced before it returns, so a `Process.Kill()` cannot lose or undo it, exactly as in
+directory storage. `Async` keeps the write-behind queue: `Flush()`, a transaction commit and a clean close are its
+durability boundaries, and after a kill the database still opens cleanly with every remaining row whole. Single-row
+`ExecuteSQL` on `.scdb` in `FullSync` pays one fsync per statement; use `ExecuteBatchSQL` or a transaction for bulk
+loads.
+
 The same transaction engine is reachable through SQL text, on both storage layouts:
 
 ```sql

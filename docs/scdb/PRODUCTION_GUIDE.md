@@ -182,6 +182,23 @@ var config = new DatabaseConfig
 };
 ```
 
+### Durability modes on single-file storage (issue #1287)
+
+`WalDurabilityMode` is honoured by the `.scdb` layout as well:
+
+- **`FullSync` (default)** — a statement that returns outside a transaction (`ExecuteSQL`, `ExecuteSQLAsync`, a DML
+  query with `RETURNING`, or the ADO.NET provider) is a durable flush point: its table block, block registry,
+  free-space map and header are fsynced before the call returns, and the implicit undo log is cleared. A process kill
+  before `Flush()` cannot lose or undo an acknowledged `INSERT`, `UPDATE` or `DELETE`, matching directory storage.
+  Each single-row statement on `.scdb` pays the table block rewrite plus an fsync; use `ExecuteBatchSQL` or a
+  transaction when loading many rows.
+- **`Async`** — statements stay in the write-behind queue. `Flush()`, a transaction commit and a clean close are the
+  durability boundaries; after a process kill the database opens cleanly and every row it holds is whole, but
+  statements since the last boundary may be missing (the implicit undo log restores the last consistent flush point).
+  Call `Flush()` at the points where the data must be durable.
+
+Pinned by `SingleFileFullSyncDurabilityTests` in `SharpCoreDB.Tests`.
+
 ---
 
 ## 🛡️ High Availability

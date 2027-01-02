@@ -17,6 +17,26 @@ for the PostgreSQL protocol the `INSERT 0 1` tag that Npgsql returns from `Execu
 Both modes are also available to embedded users as `DatabaseConfig.WalDurabilityMode`
 (`SharpCoreDB.Services.DurabilityMode`).
 
+### Embedded single-file (`.scdb`) storage (issue #1287)
+
+On the single-file layout a statement that returns outside a transaction is **acknowledged** when the call returns
+(`ExecuteSQL`, `ExecuteSQLAsync`, a DML query with `RETURNING`, or the ADO.NET provider):
+
+| Mode | After a kill -9 before `Flush()`, a transaction commit or a clean close |
+|---|---|
+| **FullSync** (default) | **every acknowledged statement is present** — whole; a following statement's changes never disappear; the database opens without recovery errors; a further write works |
+| **Async** | the database **opens cleanly** and every row that is present is whole; statements since the last `Flush()`, transaction commit or clean close *may* be missing — no acknowledgement is a durability promise in this mode |
+
+- In `FullSync`, the end of every statement outside a transaction is a durable flush point: the table block, block
+  registry, free-space map and header are fsynced before the statement returns, and the implicit undo log that
+  protects the write-behind path is cleared. `UPDATE` and `DELETE` issued with `ExecuteSQL` are covered the same way.
+  This costs an fsync (and the table block rewrite) per single-row statement on `.scdb`; use `ExecuteBatchSQL` or an
+  explicit transaction when loading bulk data.
+- In `Async`, statements stay in the write-behind queue and the implicit undo log rewinds a killed process to the
+  last consistent flush point (the same contract the directory layout gives for uncommitted writes). Call `Flush()`
+  at the points where the data must be durable.
+- Pinned by `SingleFileFullSyncDurabilityTests` (child-process kill tests on both layouts) in `SharpCoreDB.Tests`.
+
 ## How the default earns it
 
 - A commit appends its rows and a commit record to the WAL and calls `Flush(flushToDisk: true)` **before** it is
@@ -28,7 +48,9 @@ Both modes are also available to embedded users as `DatabaseConfig.WalDurability
   uncommitted transaction is not replayed on either layout. The directory layout's commit point is the
   `batch.commit` marker (`Storage.CommitLog`, issue #930): with the marker the write set is replayed, without it
   the transaction was never committed and the storage layer's undo log restores the in-place overwrites it
-  patched; single-file storage replays its own WAL of block writes. The crash-consistency suites in
+  patched; single-file storage replays its own WAL of block writes and, for a process kill outside a transaction in
+  `Async`, its implicit page undo log restores the last consistent flush point (in `FullSync` every statement is a
+  flush point, so the log is cleared before the statement returns). The crash-consistency suites in
   `SharpCoreDB.Tests` pin these rules, this suite pins the server-level promise.
 
 ## How the suite pins it
