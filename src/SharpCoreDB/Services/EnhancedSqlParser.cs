@@ -5,6 +5,7 @@
 namespace SharpCoreDB.Services;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -93,15 +94,28 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
         _errors.Add($"[Position {_position}] {message}");
     }
 
+    /// <summary>The parser's patterns, each built once: a statement tries many at every position.</summary>
+    private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), Regex> AheadPatterns = new();
+
+    /// <summary>
+    /// Matches <paramref name="pattern"/> against the rest of the statement, where <c>^</c> is the current position. It
+    /// reads the statement in place: a copy of the rest for every token made parsing quadratic in the statement's length.
+    /// The patterns are the parser's own constants, so the cache stays small. <see cref="Capture.Index"/> counts from the
+    /// statement's start.
+    /// </summary>
+    private Match MatchAhead(string pattern, RegexOptions options) =>
+        AheadPatterns.GetOrAdd((pattern, options), static key => new Regex(key.Pattern, key.Options, TimeSpan.FromSeconds(1)))
+            .Match(_sql, _position, _sql.Length - _position);
+
     private string? PeekKeyword()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(\w+)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(\w+)", RegexOptions.IgnoreCase);
         return match.Success ? match.Groups[1].Value : null;
     }
 
     private void ConsumeKeyword()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(\w+)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(\w+)", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;
@@ -110,7 +124,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
 
     private bool MatchKeyword(string keyword)
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(" + keyword + @")\b", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(" + keyword + @")\b", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;
@@ -121,7 +135,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
 
     private string? ConsumeIdentifier()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*([\w]+|""(?:[^""]|"""")+""|\[[^\]]+\]|`[^`]+`)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*([\w]+|""(?:[^""]|"""")+""|\[[^\]]+\]|`[^`]+`)", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;
@@ -170,7 +184,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
 
     private bool MatchToken(string token)
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(" + Regex.Escape(token) + @")", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(" + Regex.Escape(token) + @")", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;
@@ -181,7 +195,7 @@ public partial class EnhancedSqlParser(ISqlDialect? dialect = null)
 
     private int? ParseInteger()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(\d+)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(\d+)", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;

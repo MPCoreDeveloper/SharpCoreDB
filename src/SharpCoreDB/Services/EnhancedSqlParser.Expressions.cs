@@ -299,11 +299,7 @@ public partial class EnhancedSqlParser
         if (op is not null)
         {
             // ANSI SQL quantified comparison: x op ANY/SOME/ALL (SELECT …). ANY and SOME are synonyms.
-            if (Regex.IsMatch(
-                    _sql.Substring(_position),
-                    @"^\s*(?:ANY|SOME|ALL)\s*\(\s*(?:SELECT|WITH)\b",
-                    RegexOptions.IgnoreCase,
-                    TimeSpan.FromSeconds(1)))
+            if (MatchAhead(@"^\s*(?:ANY|SOME|ALL)\s*\(\s*(?:SELECT|WITH)\b", RegexOptions.IgnoreCase).Success)
             {
                 var quantifier = ReadQuantifierKeyword();
                 if (!MatchToken("("))
@@ -579,7 +575,7 @@ public partial class EnhancedSqlParser
 
     private string? ParseComparisonOperator()
     {
-        var match = Regex.Match(_sql.Substring(_position), @"^\s*(<=|>=|<>|!=|==|=|<|>|NOT\s+REGEXP|NOT\s+LIKE|NOT\s+GLOB|REGEXP|LIKE|GLOB)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(<=|>=|<>|!=|==|=|<|>|NOT\s+REGEXP|NOT\s+LIKE|NOT\s+GLOB|REGEXP|LIKE|GLOB)", RegexOptions.IgnoreCase);
         if (match.Success)
         {
             _position += match.Length;
@@ -753,11 +749,7 @@ public partial class EnhancedSqlParser
         }
 
         // ANSI SQL UNIQUE (subquery) predicate: true when the subquery returns no duplicate row.
-        if (Regex.IsMatch(
-                _sql.Substring(_position),
-                @"^\s*UNIQUE\s*\(\s*(?:SELECT|WITH)\b",
-                RegexOptions.IgnoreCase,
-                TimeSpan.FromSeconds(1)))
+        if (MatchAhead(@"^\s*UNIQUE\s*\(\s*(?:SELECT|WITH)\b", RegexOptions.IgnoreCase).Success)
         {
             _ = MatchKeyword("UNIQUE");
             _ = MatchToken("(");
@@ -783,11 +775,11 @@ public partial class EnhancedSqlParser
             return literal;
 
         // Check for function call
-        var funcMatch = Regex.Match(_sql.Substring(_position), @"^\s*(\w+)\s*\(", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var funcMatch = MatchAhead(@"^\s*(\w+)\s*\(", RegexOptions.IgnoreCase);
         if (funcMatch.Success)
         {
             // Check for GRAPH_TRAVERSE specifically
-            var identifierMatch = Regex.Match(_sql.Substring(_position), @"^\s*(\w+)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var identifierMatch = MatchAhead(@"^\s*(\w+)", RegexOptions.IgnoreCase);
             if (identifierMatch.Success && identifierMatch.Groups[1].Value.Equals("GRAPH_TRAVERSE", StringComparison.OrdinalIgnoreCase))
             {
                 return ParseGraphTraverse();
@@ -833,7 +825,7 @@ public partial class EnhancedSqlParser
     /// </summary>
     private ParameterNode? ParseParameterPlaceholder()
     {
-        var namedMatch = Regex.Match(_sql.Substring(_position), @"^\s*[@:]([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var namedMatch = MatchAhead(@"^\s*[@:]([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.IgnoreCase);
         if (!namedMatch.Success)
             return null;
 
@@ -844,7 +836,7 @@ public partial class EnhancedSqlParser
     private LiteralNode? ParseLiteral()
     {
         // Positional parameter placeholder (?)
-        var paramMatch = Regex.Match(_sql.Substring(_position), @"^\s*\?", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var paramMatch = MatchAhead(@"^\s*\?", RegexOptions.IgnoreCase);
         if (paramMatch.Success)
         {
             _position += paramMatch.Length;
@@ -859,11 +851,7 @@ public partial class EnhancedSqlParser
         // ANSI SQL typed literals: DATE '…', TIME '…', TIMESTAMP '…', N'…' (national character string) and X'…'
         // (binary string). Up to this change each fell through to a column reference and was refused as trailing
         // content (with FROM) or answered as its own text (without FROM).
-        var typedMatch = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*(N|X|DATE|TIME|TIMESTAMP)\s*'((?:[^']|'')*)'",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
+        var typedMatch = MatchAhead(@"^\s*(N|X|DATE|TIME|TIMESTAMP)\s*'((?:[^']|'')*)'", RegexOptions.IgnoreCase);
         if (typedMatch.Success)
         {
             var kind = typedMatch.Groups[1].Value.ToUpperInvariant();
@@ -882,7 +870,7 @@ public partial class EnhancedSqlParser
         }
 
         // String literal
-        var stringMatch = Regex.Match(_sql.Substring(_position), @"^\s*'([^']*(?:''[^']*)*)'", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        var stringMatch = MatchAhead(@"^\s*'([^']*(?:''[^']*)*)'", RegexOptions.IgnoreCase);
         if (stringMatch.Success)
         {
             _position += stringMatch.Length;
@@ -893,11 +881,7 @@ public partial class EnhancedSqlParser
         // Numeric literal, as SQLite reads one: a sign (this parser has no arithmetic, so a minus before a number is
         // always its sign), .5 and 5. forms, and an exponent. Reading only \d+(\.\d+)? made WHERE x = -2.5, abs(-3)
         // and IN (-1, 2) syntax errors and cut 1e3 off at the e.
-        var numMatch = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*(-?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(1));
+        var numMatch = MatchAhead(@"^\s*(-?\s*(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)", RegexOptions.None);
         if (numMatch.Success)
         {
             _position += numMatch.Length;
@@ -922,11 +906,7 @@ public partial class EnhancedSqlParser
     /// <summary>Reads an ANSI <c>INTERVAL 'n' UNIT</c> literal, or returns <see langword="null"/> when none starts here.</summary>
     private LiteralNode? ParseIntervalLiteral()
     {
-        var intervalMatch = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*INTERVAL\s*'((?:[^']|'')*)'\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
+        var intervalMatch = MatchAhead(@"^\s*INTERVAL\s*'((?:[^']|'')*)'\s+(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)S?\b", RegexOptions.IgnoreCase);
         if (!intervalMatch.Success)
         {
             return null;
@@ -1395,7 +1375,7 @@ public partial class EnhancedSqlParser
     /// <returns>The data type as written, trimmed.</returns>
     private string ReadJsonReturningType()
     {
-        int match = Regex.Match(_sql[_position..], @"^\s*", RegexOptions.None, TimeSpan.FromSeconds(1)).Length;
+        int match = MatchAhead(@"^\s*", RegexOptions.None).Length;
         int typeStart = _position + match;
         int i = typeStart;
         int depth = 0;

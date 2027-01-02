@@ -112,6 +112,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ArgumentNullException` from `DictionaryOfTKeyTValueConverter.OnWriteResume` via `SingleFileCatalog.Save()`).
   Added `ConcurrentAutoIncrementInserts_WithProviderFlushes_KeepCatalogValid` and
   `Flush_WaitsForStatementLock_BeforeTouchingSharedTablesAndCatalog` in `SingleFileConcurrentWriteTests` (6/6).
+- **Catalog reads of a database with many tables no longer time out.** DB Deck (Passenger's database tool) reads every
+  column with its type through a correlated subquery over `pg_attribute`, `pg_class` and `pg_namespace`. At 50 tables that
+  passed its 60-second limit. Measured in-process: 563 ms at 50 tables and 1,183 ms at 200. Three causes, all in the engine:
+  - The parser copied the rest of the statement for every token, so parsing took time in the square of a statement's
+    length. It now matches in place. Any long statement gains, such as a large `VALUES` list.
+  - A join on the AST path compared every pair of rows. It now hashes the right side on a `column = column` of its ON
+    condition. Only text and whole numbers are hashed, and the whole condition still decides.
+  - A correlated subquery over joined or derived sources read them again for each outer row. It now reads them once when
+    they name nothing of that row, and looks rows up by its equalities. CTEs are still read each time.
+
+  Pinned by `EqualityIndexTests`, which compares each answer with the same query written so that no index applies, on both
+  storage layouts, and by `NpgsqlDeckSchemaObjectsTests.Completion_ColumnsOfSixtyTables_GiveEachColumnItsType`.
 - **AutoMaintenanceService binary compatibility:** restored the published 2.3.22 constructor
   `AutoMaintenanceService(IDatabase, int intervalSeconds = 300, int writeThreshold = 1000)` delegating to the
   extended constructor, so the package API compatibility gate no longer reports `CP0002` during `dotnet pack`.
