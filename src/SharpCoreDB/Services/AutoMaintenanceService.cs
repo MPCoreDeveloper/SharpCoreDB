@@ -102,6 +102,19 @@ public sealed class AutoMaintenanceService : IDisposable, IAsyncDisposable
     private Task _activeRun = Task.CompletedTask;
 
     /// <summary>
+    /// Initializes a new instance of the <see cref="AutoMaintenanceService"/> class with the default logger,
+    /// maintenance guards and no index manager. Kept for binary compatibility with the published 2.3.22 API.
+    /// </summary>
+    /// <param name="database">The database instance to maintain.</param>
+    /// <param name="intervalSeconds">Interval in seconds for automatic maintenance (default 300 = 5 minutes).
+    /// For read-heavy workloads, consider increasing this interval (e.g., 1800 = 30 minutes) to reduce checkpoint frequency.</param>
+    /// <param name="writeThreshold">Number of writes before triggering maintenance (default 1000).</param>
+    public AutoMaintenanceService(IDatabase database, int intervalSeconds = 300, int writeThreshold = 1000)
+        : this(database, intervalSeconds, writeThreshold, null, null, null)
+    {
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="AutoMaintenanceService"/> class.
     /// </summary>
     /// <param name="database">The database instance to maintain.</param>

@@ -91,6 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ulong popcount from 64 bytes. AVX-VNNI/AVX-512 VNNI hardware execution remains unverified
   on the ARM64 verification host and is documented as a hardware-dependent gap.
 
+### Fixed
+
+- **AutoMaintenanceService binary compatibility:** restored the published 2.3.22 constructor
+  `AutoMaintenanceService(IDatabase, int intervalSeconds = 300, int writeThreshold = 1000)` delegating to the
+  extended constructor, so the package API compatibility gate no longer reports `CP0002` during `dotnet pack`.
+
 ### Security
 
 - **JS client dependency audit:** bumped the `glob` override in
