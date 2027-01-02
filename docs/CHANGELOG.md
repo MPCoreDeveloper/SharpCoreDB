@@ -93,6 +93,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Directory storage: a process kill no longer leaves `meta.dat` empty ([#1289](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1289)):**
+  whole-file writes (`Storage.Write`, `Storage.WriteBytes`, double-encrypted metadata repair, the `.crypto` key bootstrap
+  and rewrap, `.salt`, DDL undo restore and table-file compaction/migration swaps) now write a sibling temporary file,
+  flush it to disk, and replace the destination with an atomic rename, instead of truncating the destination in place
+  with `File.WriteAllBytes`. A killed process therefore leaves the old or the new file, never a 0-byte `meta.dat` that
+  made the next open fail with `DatabasePasswordIncorrectException`. Prepared statements now save metadata only when the
+  statement changes the schema (matching `ExecuteSQL`), removing the metadata rewrite from every prepared INSERT.
+  Opening a directory whose `meta.dat` is empty now reports the empty (0-byte) metadata file instead of implying a wrong
+  password. Pinned by `DirectoryMetadataKillTests` (prepared-insert and CREATE TABLE kill loops, empty-metadata message
+  on encrypted and `NoEncryptMode` databases, prepared metadata save counts, atomic replacement and concurrent
+  `meta.dat` reads, and `.crypto` rewrap).
 - **Chaos/differential SQLite findings (issues #1274–#1280, #1285–#1286):**
   - **#1274:** `SingleFileDatabase.DisposeAsync()` now rolls back an open transaction before flushing caches, so uncommitted rows do not become durable when a handle is closed without `COMMIT`/`ROLLBACK`.
   - **#1275:** a select-list alias named `oid`/`rowid`/`_rowid_` (with or without `AS`) is no longer rewritten as a rowid pseudo-column in JOIN queries.

@@ -209,12 +209,12 @@ public partial class Table
                 File.WriteAllBytes(tempPath, Array.Empty<byte>());
             }
 
-            File.Delete(DataFile);
-            File.Move(tempPath, DataFile);
-
-            // The data file was REPLACED: cached handles still read the old, deleted file (which can
-            // answer "no magic header" for a file that now has one), so they must be dropped here.
+            // Drop cached handles before the swap: on Windows MoveFileEx refuses to replace a file that is
+            // still open, and the old handles would keep reading the replaced file (issue #1289).
             storage.InvalidateFileHandles(DataFile);
+
+            // One rename replaces the data file: a kill before it keeps the old file intact (issue #1289).
+            File.Move(tempPath, DataFile, overwrite: true);
         }
         catch
         {

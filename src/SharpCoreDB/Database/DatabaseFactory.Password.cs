@@ -225,7 +225,7 @@ public partial class DatabaseFactory
                 CryptographicOperations.ZeroMemory(dek);
             }
 
-            File.WriteAllBytes(cryptoFile, (bootstrap with { Wraps = wraps }).Serialize());
+            Services.AtomicFile.WriteAllBytes(cryptoFile, (bootstrap with { Wraps = wraps }).Serialize());
             return new EncryptionRotationResult
             {
                 Operation = EncryptionRotationOperation.PasswordChanged,

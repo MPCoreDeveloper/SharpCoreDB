@@ -651,7 +651,7 @@ public partial class SqlParser
 
                 if (restoreBytes is not null && restorePath is not null)
                 {
-                    File.WriteAllBytes(restorePath, restoreBytes);
+                    AtomicFile.WriteAllBytes(restorePath, restoreBytes);
                 }
             });
         }
@@ -1736,7 +1736,7 @@ public partial class SqlParser
                         // applies — and discards — them. Rewriting rows instead baked the uncommitted values into the
                         // file (the regression the reporter measured on #975).
                         undoTable.InvalidateDataFileHandles();
-                        File.WriteAllBytes(undoTable.DataFile, bytesBeforeAlter);
+                        AtomicFile.WriteAllBytes(undoTable.DataFile, bytesBeforeAlter);
                     }
                     else if (rowsForUndo is not null)
                     {
@@ -1825,7 +1825,7 @@ public partial class SqlParser
                         // Put the exact pre-DROP bytes back: the storage transaction buffers are laid out against
                         // that file, so the storage rollback that follows still applies — and discards — them.
                         dropUndoTable.InvalidateDataFileHandles();
-                        File.WriteAllBytes(dropUndoTable.DataFile, bytesForUndo);
+                        AtomicFile.WriteAllBytes(dropUndoTable.DataFile, bytesForUndo);
                         dropUndoTable.RebuildPrimaryKeyIndexFromDisk();
                         dropUndoTable.RebuildIndexesAfterRollback();
                     }

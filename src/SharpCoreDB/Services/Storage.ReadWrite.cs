@@ -38,19 +38,23 @@ public partial class Storage
             return;
         }
         
-        // Normal write (not in transaction)
+        // Normal write (not in transaction). Issue #1289: replace the file atomically — File.WriteAllBytes
+        // truncates the destination first, so a process kill between the truncate and the write left
+        // meta.dat at 0 bytes and the database unopenable. Drop cached handles before the rename so the
+        // replacement can replace the file on Windows, and again afterwards for any handle opened during it.
+        InvalidateFileHandles(path);
         if (this.noEncryption)
         {
-            File.WriteAllBytes(path, plain);
+            AtomicFile.WriteAllBytes(path, plain);
         }
         else
         {
             var encrypted = this.crypto.Encrypt(this.key, plain);
-            File.WriteAllBytes(path, encrypted);
+            AtomicFile.WriteAllBytes(path, encrypted);
         }
 
         InvalidateReadEncryption(path);
-        InvalidateRecordReadCache(path);
+        InvalidateFileHandles(path);
     }
 
     /// <inheritdoc />
@@ -61,7 +65,8 @@ public partial class Storage
         byte[] data;
         try
         {
-            data = File.ReadAllBytes(path);
+            // Shared read access: an atomic replace of the file must not be blocked by this brief read.
+            data = SharedFileRead.ReadAllBytes(path);
         }
         catch (FileNotFoundException)
         {
@@ -147,7 +152,7 @@ public partial class Storage
 
         try
         {
-            File.WriteAllBytes(path, this.crypto.Encrypt(this.key, recovered));
+            AtomicFile.WriteAllBytes(path, this.crypto.Encrypt(this.key, recovered));
             InvalidateReadEncryption(path);
         }
         catch
@@ -321,20 +326,24 @@ public partial class Storage
             return;
         }
         
-        // Normal write (not in transaction)
+        // Normal write (not in transaction). Issue #1289: whole-file replacement must be atomic, like
+        // Write(string, string) — this path drains buffered transaction writes (meta.dat, users.json,
+        // vector artifacts) and used to truncate the destination before writing.
+        InvalidateFileHandles(path);
         if (this.noEncryption)
         {
-            File.WriteAllBytes(path, data);
+            AtomicFile.WriteAllBytes(path, data);
         }
         else
         {
             var encrypted = this.crypto.Encrypt(this.key, data);
-            File.WriteAllBytes(path, encrypted);
+            AtomicFile.WriteAllBytes(path, encrypted);
         }
         
-        // Invalidate all cached pages for this file, and re-decide what the file is on the next read.
+        // The file behind this path was replaced: drop cached handles and pages, and re-decide what the
+        // file is on the next read.
         InvalidateReadEncryption(path);
-        InvalidateRecordReadCache(path);
+        InvalidateFileHandles(path);
         if (this.pageCache != null)
         {
             this.pageCache.Clear(flushDirty: false);
