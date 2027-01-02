@@ -1154,7 +1154,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             if (!_isBatchUpdateActive)
             {
-                throw new InvalidOperationException("No active batch update to end");
+                throw new InvalidOperationException("cannot commit - no transaction is active");
             }
 
             try
@@ -1264,7 +1264,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         {
             if (!_isBatchUpdateActive)
             {
-                throw new InvalidOperationException("No active batch update to cancel");
+                throw new InvalidOperationException("cannot rollback - no transaction is active");
             }
 
             WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] CancelBatchUpdate: Rolling back transaction\n");
@@ -1668,6 +1668,21 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     {
         lock (_statementLock)
         {
+            // Issue #1274: disposing with an open transaction rolls it back, as closing a connection does in SQLite
+            // and as the directory layout already does. Flushing the uncommitted caches below would otherwise
+            // commit those rows to the file.
+            if (_isBatchUpdateActive)
+            {
+                try
+                {
+                    CancelBatchUpdate();
+                }
+                catch (Exception)
+                {
+                    // Dispose must still release the handles; a failed rollback must not hide disposal.
+                }
+            }
+
             // ✅ FIX: Flush all table caches before disposing storage provider
             // This ensures dirty data is persisted to disk before shutdown
             foreach (var table in _tables.Values)
@@ -1999,7 +2014,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
     /// name at its first space, so <c>DROP TABLE "my table"</c> looked up <c>my</c> and a re-create failed with
     /// "already exists" (issue #778).
     /// </summary>
-    private const string SingleFileIdentifierPattern = @"""[^""]*""|\[[^\]]*\]|`[^`]*`|'[^']*'|\w+";
+    private const string SingleFileIdentifierPattern = @"""(?:[^""]|"")*""|\[[^\]]*\]|`(?:[^`]|``)*`|'(?:[^']|'')*'|\w+";
 
     /// <summary>
     /// A table name that may carry a schema qualifier (<c>s1.x</c> — issue #789, item D11): the bare identifier

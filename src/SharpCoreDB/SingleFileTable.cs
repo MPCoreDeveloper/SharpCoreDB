@@ -1361,7 +1361,121 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     /// <inheritdoc />
-    public List<Dictionary<string, object>> FindByIndex(string column, object value) => [];
+    public List<Dictionary<string, object>> FindByIndex(string column, object value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(column);
+        ArgumentNullException.ThrowIfNull(value);
+        EnsureCacheLoaded();
+
+        if (!IsHashIndexedColumn(column))
+        {
+            // Match directory storage: an unregistered lookup on the primary key still reads the authoritative key
+            // (single-file tables keep their PK map even without an explicit index).
+            if (PrimaryKeyIndex >= 0 &&
+                PrimaryKeyIndex < Columns.Count &&
+                Columns[PrimaryKeyIndex].Equals(column, StringComparison.OrdinalIgnoreCase) &&
+                FindByPrimaryKey(value) is { } pkRow)
+            {
+                return [pkRow];
+            }
+
+            return [];
+        }
+
+        var colIndex = Columns.FindIndex(existing => existing.Equals(column, StringComparison.OrdinalIgnoreCase));
+        if (colIndex < 0)
+        {
+            return [];
+        }
+
+        var lookup = ParseIndexLookupValue(value.ToString() ?? string.Empty, ColumnTypes[colIndex]);
+        var collation = colIndex < ColumnCollations.Count ? ColumnCollations[colIndex] : CollationType.Binary;
+        var results = new List<Dictionary<string, object>>();
+        lock (_tableLock)
+        {
+            foreach (var row in _rowCache)
+            {
+                if (!row.TryGetValue(Columns[colIndex], out var stored) ||
+                    stored is null or DBNull ||
+                    !IndexKeysEqual(stored, lookup, collation))
+                {
+                    continue;
+                }
+
+                results.Add(new Dictionary<string, object>(row, row.Comparer));
+            }
+        }
+
+        return results;
+    }
+
+    private bool IsHashIndexedColumn(string columnName)
+    {
+        lock (_indexDefinitionLock)
+        {
+            if (_hashIndexColumns.Contains(columnName) ||
+                _hashIndexNames.Values.Contains(columnName, StringComparer.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            foreach (var definition in _indexDefinitions)
+            {
+                if (definition.Kind is PersistedIndexDto.VectorKind or PersistedIndexDto.JsonKind)
+                {
+                    continue;
+                }
+
+                if ((definition.Columns ?? []).Any(column => column.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    private static object ParseIndexLookupValue(string value, DataType type)
+    {
+        return type switch
+        {
+            DataType.Integer => int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var i) ? i : value,
+            DataType.Long => long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var l) ? l : value,
+            DataType.Real => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : value,
+            DataType.Boolean => bool.TryParse(value, out var b) ? b : value,
+            _ => value,
+        };
+    }
+
+    private static bool IndexKeysEqual(object stored, object lookup, CollationType collation)
+    {
+        if (stored is string storedText && lookup is string lookupText)
+        {
+            return CollationExtensions.AreEqual(storedText, lookupText, collation);
+        }
+
+        if (stored is byte[] storedBytes && lookup is byte[] lookupBytes)
+        {
+            return storedBytes.AsSpan().SequenceEqual(lookupBytes);
+        }
+
+        if (stored is byte[] || lookup is byte[])
+        {
+            return false;
+        }
+
+        if (IsNumeric(stored) && IsNumeric(lookup))
+        {
+            return Convert.ToDecimal(stored, System.Globalization.CultureInfo.InvariantCulture) ==
+                   Convert.ToDecimal(lookup, System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return stored.Equals(lookup);
+
+        static bool IsNumeric(object value) =>
+            value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -1580,16 +1694,86 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     }
 
     /// <inheritdoc />
-    public void CreateHashIndex(string columnName) { }
+    public void CreateHashIndex(string columnName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+        if (!Columns.Contains(columnName, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Column {columnName} not found");
+        }
+
+        var canonical = Columns.First(column => column.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        lock (_indexDefinitionLock)
+        {
+            _hashIndexColumns.Add(canonical);
+        }
+    }
 
     /// <inheritdoc />
-    public void CreateHashIndex(string indexName, string columnName, bool isUnique = false) { }
+    public void CreateHashIndex(string indexName, string columnName, bool isUnique = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+        if (!Columns.Contains(columnName, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Column {columnName} not found");
+        }
+
+        var canonical = Columns.First(column => column.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        lock (_indexDefinitionLock)
+        {
+            if (_hashIndexNames.ContainsKey(indexName))
+            {
+                throw new InvalidOperationException($"Index {indexName} already exists");
+            }
+
+            _hashIndexNames[indexName] = canonical;
+            _hashIndexColumns.Add(canonical);
+        }
+    }
 
     /// <inheritdoc />
-    public bool HasHashIndex(string columnName) => false;
+    public bool HasHashIndex(string columnName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+        return IsHashIndexedColumn(columnName);
+    }
 
     /// <inheritdoc />
-    public (int UniqueKeys, int TotalRows, double AvgRowsPerKey)? GetHashIndexStatistics(string columnName) => null;
+    public (int UniqueKeys, int TotalRows, double AvgRowsPerKey)? GetHashIndexStatistics(string columnName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+        if (!IsHashIndexedColumn(columnName))
+        {
+            return null;
+        }
+
+        EnsureCacheLoaded();
+        var colIndex = Columns.FindIndex(column => column.Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        if (colIndex < 0)
+        {
+            return null;
+        }
+
+        var collation = colIndex < ColumnCollations.Count ? ColumnCollations[colIndex] : CollationType.Binary;
+        var keys = new HashSet<object>();
+        var total = 0;
+        lock (_tableLock)
+        {
+            foreach (var row in _rowCache)
+            {
+                if (!row.TryGetValue(Columns[colIndex], out var stored) || stored is null or DBNull)
+                {
+                    continue;
+                }
+
+                total++;
+                keys.Add(stored is string text ? CollationExtensions.NormalizeIndexKey(text, collation) : stored);
+            }
+        }
+
+        return (keys.Count, total, keys.Count > 0 ? (double)total / keys.Count : 0);
+    }
 
     /// <inheritdoc />
     public void IncrementColumnUsage(string columnName)
@@ -1614,7 +1798,22 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     public void TrackColumnUsage(string columnName) => IncrementColumnUsage(columnName);
 
     /// <inheritdoc />
-    public bool RemoveHashIndex(string columnName) => false;
+    public bool RemoveHashIndex(string columnName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(columnName);
+        lock (_indexDefinitionLock)
+        {
+            var removed = _hashIndexColumns.Remove(columnName);
+            foreach (var pair in _hashIndexNames.Where(pair => pair.Key.Equals(columnName, StringComparison.OrdinalIgnoreCase) ||
+                         pair.Value.Equals(columnName, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                _hashIndexNames.Remove(pair.Key);
+                removed = true;
+            }
+
+            return removed;
+        }
+    }
 
     /// <inheritdoc />
     public void ClearAllIndexes() { }
@@ -4019,6 +4218,15 @@ public sealed class SingleFileTable(string tableName, IStorageProvider storagePr
     private readonly List<PersistedIndexDto> _indexDefinitions = [];
 
     private readonly Lock _indexDefinitionLock = new();
+
+    /// <summary>
+    /// Columns with an in-memory hash index requested through <see cref="CreateHashIndex(string)"/> or the named
+    /// overload. Single-file storage answers index lookups by scanning the authoritative row cache, so UPDATE/DELETE,
+    /// rollback and reopen are always in sync without a separate physical index to rebuild (issue #1279).
+    /// </summary>
+    private readonly HashSet<string> _hashIndexColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<string, string> _hashIndexNames = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Resolves the engine type for a declared SQL type name (single-file ALTER TABLE ADD COLUMN).

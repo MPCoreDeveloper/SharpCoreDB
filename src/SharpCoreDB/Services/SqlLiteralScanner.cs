@@ -93,7 +93,7 @@ public static class SqlLiteralScanner
     public static string[] SplitStatement(string sql)
     {
         var text = sql.AsSpan().Trim();
-        if (text.IndexOf('\'') < 0)
+        if (text.IndexOfAny(['\'', '"', '`', '[']) < 0)
         {
             return text.ToString().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         }
@@ -104,20 +104,37 @@ public static class SqlLiteralScanner
         while (i < text.Length)
         {
             char c = text[i];
-            if (c == '\'')
+            if (c is '\'' or '"' or '`')
             {
                 if (start < 0)
                 {
                     start = i;
                 }
 
-                int end = SkipLiteral(text, i);
-                if (end < 0)
+                int closing = FindClosingQuote(text, i, out _);
+                if (closing < 0)
                 {
                     break;   // unterminated: the rest of the text is one word, as the caller's own parser will report
                 }
 
-                i = end;
+                i = closing + 1;
+                continue;
+            }
+
+            if (c == '[')
+            {
+                if (start < 0)
+                {
+                    start = i;
+                }
+
+                int closing = text[i..].IndexOf(']');
+                if (closing < 0)
+                {
+                    break;
+                }
+
+                i += closing + 1;
                 continue;
             }
 

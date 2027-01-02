@@ -874,11 +874,11 @@ public partial class SqlParser
                 && defaultRow.TryGetValue(table.Columns[defaultRowIdColumn], out var defaultRowId)
                 && defaultRowId is not null and not DBNull)
             {
-                _lastInsertRowId = Convert.ToInt64(defaultRowId);
+                PublishLastInsertRowId(Convert.ToInt64(defaultRowId));
             }
             else
             {
-                _lastInsertRowId++;
+                PublishLastInsertRowId(_lastInsertRowId + 1);
             }
 
             if (returningColumns is not null)
@@ -1014,7 +1014,7 @@ public partial class SqlParser
             int changedFromSelect = insertedFromSelectCount + updatedFromSelectCount;
             LastChanges = changedFromSelect;
             _totalChanges += changedFromSelect;
-            if (insertedFromSelectCount > 0) _lastInsertRowId++;
+            if (insertedFromSelectCount > 0) PublishLastInsertRowId(_lastInsertRowId + 1);
             if (returningColumns is not null)
             {
                 _pendingQueryResults = ProjectReturningRows(affectedFromSelect, returningColumns);
@@ -1299,7 +1299,7 @@ public partial class SqlParser
 
                 if (pkRowId.HasValue)
                 {
-                    Database?.SetLastInsertRowId(pkRowId.Value);
+                    PublishLastInsertRowId(pkRowId.Value);
                 }
             }
 
@@ -1323,11 +1323,11 @@ public partial class SqlParser
                 && lastInsertedRow!.TryGetValue(table.Columns[firstIntColIdx], out var idVal)
                 && idVal is not null and not DBNull)
             {
-                _lastInsertRowId = Convert.ToInt64(idVal);
+                PublishLastInsertRowId(Convert.ToInt64(idVal));
             }
             else
             {
-                _lastInsertRowId++;
+                PublishLastInsertRowId(_lastInsertRowId + 1);
             }
         }
         if (needsReturning) _pendingQueryResults = ProjectReturningRows(returningRows!, returningColumns!);

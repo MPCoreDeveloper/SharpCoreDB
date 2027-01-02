@@ -100,7 +100,10 @@ public partial class SqlParser
         Dictionary<string, ITable> tables,
         ref List<(string Name, ITable Table)>? sources)
     {
-        if (token.Quote != '\0' || !IsRowIdName(sql, token))
+        if (token.Quote != '\0' ||
+            !IsRowIdName(sql, token) ||
+            FollowsAsAlias(sql, token.Start) ||
+            FollowsImplicitAlias(sql, token.Start))
         {
             return null;
         }
@@ -150,6 +153,76 @@ public partial class SqlParser
                word.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
                word.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>Whether the word immediately before <paramref name="tokenStart"/> is <c>AS</c> (a select-list alias).</summary>
+    private static bool FollowsAsAlias(string sql, int tokenStart)
+    {
+        int i = tokenStart - 1;
+        while (i >= 0 && char.IsWhiteSpace(sql[i]))
+        {
+            i--;
+        }
+
+        int end = i + 1;
+        while (i >= 0 && (char.IsLetterOrDigit(sql[i]) || sql[i] == '_'))
+        {
+            i--;
+        }
+
+        int start = i + 1;
+        return end - start == 2 &&
+               sql.AsSpan(start, 2).Equals("AS", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tokenStart"/> directly follows an expression in a select list, making the word an
+    /// implicit column alias (<c>SELECT a.id oid</c>) rather than the SQLite rowid pseudo-column. A preceding
+    /// keyword (SELECT, WHERE, BY, AND, …) or punctuation/operator (<c>,</c>, <c>.</c>, <c>(</c>, <c>=</c>) keeps
+    /// the rowid reading.
+    /// </summary>
+    private static bool FollowsImplicitAlias(string sql, int tokenStart)
+    {
+        int i = tokenStart - 1;
+        while (i >= 0 && char.IsWhiteSpace(sql[i]))
+        {
+            i--;
+        }
+
+        if (i < 0)
+        {
+            return false;
+        }
+
+        char previous = sql[i];
+        if (!(char.IsLetterOrDigit(previous) || previous is '_' or ')' or ']' or '\'' or '"' or '`'))
+        {
+            return false;
+        }
+
+        if (char.IsLetterOrDigit(previous) || previous == '_')
+        {
+            int end = i + 1;
+            while (i >= 0 && (char.IsLetterOrDigit(sql[i]) || sql[i] == '_'))
+            {
+                i--;
+            }
+
+            if (ImplicitAliasPrecedingKeywords.Contains(sql[(i + 1)..end]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static readonly FrozenSet<string> ImplicitAliasPrecedingKeywords = FrozenSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "SELECT", "DISTINCT", "ALL", "AS", "FROM", "WHERE", "AND", "OR", "NOT", "ON", "BY", "GROUP", "ORDER",
+        "HAVING", "LIMIT", "OFFSET", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "NATURAL", "UNION",
+        "EXCEPT", "INTERSECT", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CASE", "WHEN", "THEN",
+        "ELSE", "END", "IS", "NULL", "IN", "LIKE", "BETWEEN", "EXISTS", "RETURNING", "WITH", "USING", "OVER",
+        "PARTITION", "ASC", "DESC", "CAST");
 
     /// <summary>
     /// The source a rowid name reads: the one its qualifier names, or the only one in scope. <see langword="null"/> when

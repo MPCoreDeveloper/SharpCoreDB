@@ -93,6 +93,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Chaos/differential SQLite findings (issues #1274–#1280, #1285–#1286):**
+  - **#1274:** `SingleFileDatabase.DisposeAsync()` now rolls back an open transaction before flushing caches, so uncommitted rows do not become durable when a handle is closed without `COMMIT`/`ROLLBACK`.
+  - **#1275:** a select-list alias named `oid`/`rowid`/`_rowid_` (with or without `AS`) is no longer rewritten as a rowid pseudo-column in JOIN queries.
+  - **#1276:** the single-file identifier pattern accepts SQL-standard doubled quotes inside quoted table/column names (`"weird""name"`, `"col""q"`).
+  - **#1277/#1278:** `SqlLiteralScanner.SplitStatement` keeps double-quoted, backticked and bracketed identifiers whole (including spaces, keywords and padded names) instead of splitting on the whitespace inside them.
+  - **#1279:** `SingleFileTable.FindByIndex`/`CreateHashIndex`/`HasHashIndex`/`RemoveHashIndex`/`GetHashIndexStatistics` implement the single-file hash-index API over the authoritative row cache, matching SQL and staying correct across `INSERT`, `UPDATE`, `DELETE`, `ROLLBACK` and reopen; `CREATE INDEX` definitions are honoured.
+  - **#1280:** `GetLastInsertRowId()` is published to the owning single-file database (and directory) after every insert path, returning the explicit/generated rowid instead of `0`.
+  - **#1285:** `COMMIT`/`ROLLBACK` without an active transaction now report `cannot commit/rollback - no transaction is active` on both layouts instead of referring to an internal batch update.
+  - **#1286:** concurrent writers racing `SingleFileStorageProvider.DisposeAsync()` get `ObjectDisposedException`/`OperationCanceledException` instead of an internal `ChannelClosedException`.
+  - Pinned by `ChaosDifferentialFixesTests` (18 cases) and `FindByIndex` coverage on both storage layouts.
+  - Deliberately unchanged multi-dialect/permissive findings: **#1281** strict column typing rejects non-numeric text in an `INTEGER` column in native/PostgreSQL/T-SQL/ANSI mode (SQLite dynamic affinity is a separate dialect); **#1282** the persisted table-directory metadata has a 63-byte identifier limit (matching PostgreSQL's 63-byte limit); **#1283** double-quoted string literals remain supported for SQLite DQS compatibility; **#1284** embedded NULs in .NET string values remain representable without crashing.
 - **Single-file concurrent flush integrity:** `SingleFileDatabase.Flush()` and `DisposeAsync()` now hold the
   reentrant `_statementLock` while flushing table caches and persisting auto-increment/vector catalog state, so
   concurrent pooled connections cannot mutate or serialize `SingleFileCatalog`'s dictionaries at the same time.

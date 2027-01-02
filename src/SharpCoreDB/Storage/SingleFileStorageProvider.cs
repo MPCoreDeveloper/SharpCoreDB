@@ -1599,7 +1599,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         bool takeOwnership,
         CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_disposed || _isDisposing, this);
 
         // Second lock on the read-only mode, at the storage entry point: the engine refuses a write at the statement and
         // table level, and this makes the provider itself refuse one as well instead of writing into a read-only handle.
@@ -1743,8 +1743,17 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 Entry = SetChecksum(entry, checksumArray)
             };
 
-            // Queue the operation (non-blocking - returns immediately)
-            await _writeQueue.Writer.WriteAsync(writeOp, cancellationToken).ConfigureAwait(false);
+            // Queue the operation (non-blocking - returns immediately). Issue #1286: a concurrent DisposeAsync completes
+            // the channel while a writer is between its disposed check and this enqueue; surface the documented
+            // ObjectDisposedException contract instead of leaking the internal ChannelClosedException to the writer.
+            try
+            {
+                await _writeQueue.Writer.WriteAsync(writeOp, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                throw new ObjectDisposedException(nameof(SingleFileStorageProvider), "The single-file database is closing or has been disposed.");
+            }
 
             // Issue #921: the pending flag is raised *after* the operation is queued. Raised before, a flush that ran
             // between the two saw an empty queue, cleared the flag, and the operation that landed right after it was
