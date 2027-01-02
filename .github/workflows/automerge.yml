@@ -1,0 +1,44 @@
+# Enables GitHub auto-merge for non-draft pull requests; the merge itself waits for every required
+# status check configured on the master ruleset (CI matrix, coverage, locale, smoke, SonarCloud and CodeQL).
+# pull_request_target is used only to obtain a write-scoped token — no PR code is checked out or executed.
+name: Auto-Merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  enable-auto-merge:
+    name: Enable auto-merge
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge when required checks pass
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          # Changes to CI or tooling are never auto-merged; they need an owner review.
+          if gh pr diff "$PR_NUMBER" --name-only | grep -Eq '^(\.github/(workflows|actions)/|scripts/|tools/)'; then
+            echo "PR changes CI or tooling; leaving auto-merge disabled for manual review."
+            exit 0
+          fi
+
+          if [ "$(gh pr view "$PR_NUMBER" --json autoMergeRequest --jq '.autoMergeRequest != null')" = "true" ]; then
+            echo "Auto-merge is already enabled for PR #$PR_NUMBER."
+            exit 0
+          fi
+
+          # Merge commits are this repository's convention; branches are kept.
+          gh pr merge "$PR_NUMBER" --auto --merge
