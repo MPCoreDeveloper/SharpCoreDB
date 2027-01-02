@@ -4160,7 +4160,7 @@ public partial class Table
         // Primary-key B-tree cleanup: bulk-delete in descending key order (one pass through the
         // rightmost leaf path instead of arbitrary per-row order → fewer separator promotions).
         long indexStart = WritePathProfiler.Stamp();
-        bool deferIndexMaintenance = _config?.EnableDeferredDeleteIndexes == true;
+        bool deferIndexMaintenance = DeferDeleteIndexMaintenance;
         if (this.PrimaryKeyIndex >= 0)
         {
             var pkCol = this.Columns[this.PrimaryKeyIndex];
@@ -6020,7 +6020,10 @@ public partial class Table
     /// default: true). Diagnostics only — it is the condition that decides whether a batch delete's row payloads
     /// are ever read, so a test can assert which side of it a delete ran on instead of inferring it.
     /// </summary>
-    public bool DeferredDeleteIndexesEnabled => _config?.EnableDeferredDeleteIndexes == true;
+    public bool DeferredDeleteIndexesEnabled => DeferDeleteIndexMaintenance;
+
+    private bool DeferDeleteIndexMaintenance =>
+        _config?.EnableDeferredDeleteIndexes == true && _config?.EnableSlotReuse != true;
 
     private long _bulkContiguousDeleteBatches;
 
@@ -6202,7 +6205,7 @@ public partial class Table
         // reopen. Skipping the hash removal is deliberately NOT paired with marking the hash index stale, for the
         // reason DeleteRecordsCore gives: the next DELETE's EnsureAllRegisteredIndexesLoaded would otherwise
         // rebuild it O(n) per delete.
-        bool deferIndexMaintenance = _config?.EnableDeferredDeleteIndexes == true;
+        bool deferIndexMaintenance = DeferDeleteIndexMaintenance;
 
         // Resolve every target record's position through the PK B-tree and verify the span — shared by the
         // UPDATE and DELETE contiguous fast paths. §2 instrumentation: this fast path bypassed

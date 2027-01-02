@@ -8886,3 +8886,31 @@ inside the timed window; READ raw=default and includes a per-read dictionary/str
   self-test **10/10**; five-suite coverage **PASS 65.48%** (`97,416` lines / `63,785` covered; core 72.02%;
   SharpCoreDB.Functional 67.53%, up from 9.68%; EF Core 337/337; linq2db 99/99). Pushed as a follow-up head for
   PR #1158; codecov/patch and CI re-verification follow on that head; no merge/pack/publish.
+
+### 2027-01-02 — Feature 026: opt-in DELETE slot reuse + PageBased UPDATE evaluation (#1260–#1264)
+
+- Owner decision (#1261): implement performance work when it beats the engine's own current baseline; compare
+  against ourselves first and SQLite beside it. Scope kept conservative: `DatabaseConfig.EnableSlotReuse` default
+  `false`, no on-disk format change, fixed-width AppendOnly default unchanged, PageBased stays opt-in.
+- Implemented in `Storage.Append.cs`: in-memory exact stored-payload-length slot free list derived lazily from
+  negative-prefix tombstone markers, reset on `InvalidateFileHandles`, fed by all tombstone writers; immediate
+  non-transaction/non-buffered `AppendBytes`/`AppendBytesMultiple` write payload then positive prefix so a crash
+  before prefix leaves the tombstone. Overflow arenas and single-file excluded. `Table.CRUD.cs` forces eager
+  DELETE index maintenance when slot reuse is on (`DeferDeleteIndexMaintenance`), preventing stale PK/hash index
+  entries from returning a recycled row. PageBased instrumentation adds `PageManager` counters
+  (`updatesInPlace`, `updatesRelocatedSamePage`, `updatesRelocatedCrossPage`, `recordsDeleted`, `cacheEvictions`)
+  exposed through `PageBasedEngine.GetMetrics` custom metrics.
+- Tests: new `SlotReuseTests` 16/0 (off/on encrypted+plain, reopen rebuild, length mismatch, transaction
+  rollback/commit, buffered path, indexed lookups, churn, bulk delete, overflow) and
+  `PageBasedInstrumentationTests` 2/0; delete/durability canaries green. Full core suite **11,231 / 0 failed /
+  1 skipped** after feature changes.
+- Benchmark (`--slot-reuse`, 2,000 rows, 2,000 delete+equal-insert cycles, 3 reps, archive
+  `tests/benchmarks/SharpCoreDB.Benchmarks.Comparative/results/slot_reuse_20270102_061337.json`): paired
+  AppendOnly on/off **11.23x encrypted** (5,866 → 65,848 ops/s) and **11.57x plain** (6,150 → 71,162 ops/s),
+  data-file growth **+136 KB/+80 KB → 0 B**. Against SQLite plaintext (56,022 ops/s): slot reuse on is **1.18x
+  encrypted** / **1.27x plain**. PageBased encrypted/plain 3,146/3,552 ops/s = **0.54x/0.58x** of AppendOnly
+  off, growth +57,344 B both — PageBased does not beat AppendOnly on this churn workload, so it remains opt-in
+  and the default is unchanged. Report: `docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`.
+- Docs updated: `docs/CHANGELOG.md`, `docs/FEATURE_MATRIX.md`, report, and `specs/026-slot-reuse-pagebased/tasks.md`
+  all checked. Verification to follow: CI slnf build, server suite, coverage, Sonar gate on master after push;
+  close #1260–#1264 once evidence is on remote.

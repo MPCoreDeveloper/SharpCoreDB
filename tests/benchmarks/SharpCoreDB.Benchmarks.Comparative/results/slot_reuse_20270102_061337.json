@@ -1,0 +1,74 @@
+{
+  "Workload": {
+    "Rows": 2000,
+    "Cycles": 2000,
+    "Reps": 3,
+    "StatementsPerCycle": 2,
+    "Mode": "Delete \u002B equal-size INSERT from equal-size seed; auto-commit per statement"
+  },
+  "Medians": {
+    "AppendOnly-off-encrypted": {
+      "OpsPerSec": 5865.974794492905,
+      "InitialBytes": 136833,
+      "FinalBytes": 272833,
+      "GrowthBytes": 136000,
+      "Rows": 2000
+    },
+    "AppendOnly-on-encrypted": {
+      "OpsPerSec": 65847.74027017328,
+      "InitialBytes": 136833,
+      "FinalBytes": 136833,
+      "GrowthBytes": 0,
+      "Rows": 2000
+    },
+    "AppendOnly-off-plain": {
+      "OpsPerSec": 6149.584019076009,
+      "InitialBytes": 80797,
+      "FinalBytes": 160797,
+      "GrowthBytes": 80000,
+      "Rows": 2000
+    },
+    "AppendOnly-on-plain": {
+      "OpsPerSec": 71161.58839781463,
+      "InitialBytes": 80797,
+      "FinalBytes": 80797,
+      "GrowthBytes": 0,
+      "Rows": 2000
+    },
+    "PageBased-encrypted": {
+      "OpsPerSec": 3145.900576958166,
+      "InitialBytes": 57344,
+      "FinalBytes": 114688,
+      "GrowthBytes": 57344,
+      "Rows": 2000
+    },
+    "PageBased-plain": {
+      "OpsPerSec": 3552.27136227209,
+      "InitialBytes": 57344,
+      "FinalBytes": 114688,
+      "GrowthBytes": 57344,
+      "Rows": 2000
+    },
+    "SQLite-plain": {
+      "OpsPerSec": 56022.09511431308,
+      "InitialBytes": 98696,
+      "FinalBytes": 90112,
+      "GrowthBytes": -8584,
+      "Rows": 2000
+    }
+  },
+  "Ratios": {
+    "AppendOnlyOnOverOffEncrypted": 11.225370475848697,
+    "AppendOnlyOnOverOffPlain": 11.571772688538182,
+    "PageBasedOverAppendOnlyEncrypted": 0.5362962997917414,
+    "PageBasedOverAppendOnlyPlain": 0.5776441709313905,
+    "AppendOnlyOnEncryptedOverSqlite": 1.1753887485966201,
+    "AppendOnlyOnPlainOverSqlite": 1.270241469059831
+  },
+  "Environment": {
+    "OS": "Microsoft Windows NT 10.0.28000.0",
+    "Runtime": "11.0.1",
+    "Architecture": "Arm64",
+    "TimestampUtc": "2027-01-02T05:13:37.3118523Z"
+  }
+}

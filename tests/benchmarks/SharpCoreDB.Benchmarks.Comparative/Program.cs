@@ -381,6 +381,12 @@ class Program
             return;
         }
 
+        if (args.Any(a => a.Equals("--slot-reuse", StringComparison.OrdinalIgnoreCase)))
+        {
+            SlotReuseBenchmark.Run();
+            return;
+        }
+
         // Optional: --fair-ni (S5, plan §4) → the fair non-PK arm. Neither side declares a primary key,
         // both resolve the same predicate through a secondary index, and both carry an index on every
         // column, so the default job's two asymmetries (SQLite's rowid shortcut, and the updated column
@@ -1699,12 +1705,13 @@ class Program
         return dir;
     }
 
-    static DatabaseConfig BuildConfig(
+    internal static DatabaseConfig BuildConfig(
         SharpCoreDB.Interfaces.StorageEngineType engineType,
         bool fixedWidth = false,
         bool noEncrypt = true,
         bool? atRestRecords = null,
-        bool legacyVariableLength = false)
+        bool legacyVariableLength = false,
+        bool? slotReuse = null)
     {
         return new DatabaseConfig
         {
@@ -1764,6 +1771,7 @@ class Program
             // v2.1, so this arm follows the default unless the env var explicitly opts out — set
             // SHARPCOREDB_DEFER_DELETE_INDEXES=0 to measure the eager behaviour.
             EnableDeferredDeleteIndexes = Environment.GetEnvironmentVariable("SHARPCOREDB_DEFER_DELETE_INDEXES") != "0",
+            EnableSlotReuse = slotReuse ?? Environment.GetEnvironmentVariable("SHARPCOREDB_SLOT_REUSE") == "1",
             // Buffered appends (product default: off). This is the switch that decides whether an append —
             // in the table file or in the overflow arena — does a write-through file open per value or
             // shares one buffer, so the arms need to be able to turn it on. Set

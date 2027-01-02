@@ -16,6 +16,10 @@
 > notification service (epic #1230) adds commit-time gRPC/WebSocket subscriptions, client SDK streams, resume
 > tokens and PostgreSQL `scdb_changes_<table>` auto-NOTIFY channels, off by default under
 > `Notifications:Enabled` (see `CHANGELOG.md` › Unreleased and `docs/server/CHANGE_NOTIFICATIONS.md`). Optional
+> DELETE slot reuse (`DatabaseConfig.EnableSlotReuse`, default off) recycles exact-size deleted append-only slots
+> from an in-memory tombstone-derived free list with no format change; paired churn benchmark shows 11.23x/11.57x
+> throughput (encrypted/NoEncrypt) and zero file growth, while PageBased stays opt-in after the UPDATE evaluation
+> ([`docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`](performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md)). Optional
 > cross-node fan-out (epic #1244) propagates committed changes over TLS peer streams with origin/commit-sequence
 > de-duplication and resume, and the optional EventSourcing/Projections packages bridge change notifications into
 > ordered event-store entries with persistent checkpoints, projection catch-up and rebuild (see

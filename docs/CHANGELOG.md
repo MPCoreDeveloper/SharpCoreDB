@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **DELETE slot reuse and PageBased UPDATE evaluation (epic [#1260](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1260),
+  issues [#1261](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1261)–[#1264](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1264)):**
+  `DatabaseConfig.EnableSlotReuse` (default `false`) lets append-only table INSERTs reuse an exactly matching
+  deleted record slot. The free list is in-memory, rebuilt from tombstone markers on reopen and clear on file
+  replacement; no on-disk format change. Slot reuse runs outside transactions/buffered appends, excludes overflow
+  arenas and single-file storage, keeps per-record AES-GCM encryption, and eagerly removes DELETE index entries
+  so recycled offsets never answer for old keys. In the paired 2,000-row/2,000-cycle churn benchmark, slot reuse
+  improved AppendOnly throughput **11.23x encrypted** / **11.57x `NoEncryptMode`** with **0 B** file growth
+  (vs +136 KB/+80 KB off). PageBased UPDATE gained in-place/relocation/delete/cache metrics in
+  `StorageEngineMetrics.CustomMetrics`; the paired result kept PageBased opt-in (0.54x/0.58x of AppendOnly) and
+  left the fixed-width AppendOnly default unchanged. Documented in
+  [`docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`](performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md);
+  covered by `SlotReuseTests` (16 cases) and `PageBasedInstrumentationTests` (2 cases).
 - **Cross-node notification fan-out (epic [#1244](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1244),
   issues [#1245](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1245)–[#1249](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1249)):**
   optional peer-to-peer propagation of committed changes through a TLS-only gRPC `NotificationFanOut.StreamChanges`

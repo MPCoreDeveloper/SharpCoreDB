@@ -355,18 +355,39 @@ public partial class PageBasedEngine : IStorageEngine
     {
         var totalOps = totalInserts + totalUpdates + totalDeletes + totalReads;
         
-        // Calculate page statistics
+        // Calculate page statistics and aggregate write/cache instrumentation.
         long totalPages = 0;
         long totalFreeSpace = 0;
         int totalCompactionCandidates = 0;
+        long updatesInPlace = 0;
+        long updatesRelocatedSamePage = 0;
+        long updatesRelocatedCrossPage = 0;
+        long recordsDeleted = 0;
+        long cacheEvictions = 0;
+        long cacheHits = 0;
+        long cacheMisses = 0;
+        long cachedPages = 0;
+        long cacheCapacity = 0;
         
         foreach (var manager in tableManagers.Values)
         {
-            // Note: This is a simplified metric calculation
-            // A production implementation would track these metrics more efficiently
             totalPages++;
+            var write = manager.GetWriteStats();
+            updatesInPlace += write.UpdatesInPlace;
+            updatesRelocatedSamePage += write.UpdatesRelocatedSamePage;
+            updatesRelocatedCrossPage += write.UpdatesRelocatedCrossPage;
+            recordsDeleted += write.RecordsDeleted;
+            cacheEvictions += write.CacheEvictions;
+            var cache = manager.GetCacheStats();
+            cacheHits += cache.Hits;
+            cacheMisses += cache.Misses;
+            cachedPages += cache.Size;
+            cacheCapacity += cache.Capacity;
         }
         
+        var cacheTotal = cacheHits + cacheMisses;
+        var cacheHitRate = cacheTotal > 0 ? (double)cacheHits / cacheTotal : 0.0;
+
         return new StorageEngineMetrics
         {
             TotalInserts = Interlocked.Read(ref totalInserts),
@@ -386,7 +407,16 @@ public partial class PageBasedEngine : IStorageEngine
                 ["TotalPages"] = totalPages,
                 ["AvgFreeSpacePerPage"] = totalPages > 0 ? totalFreeSpace / totalPages : 0,
                 ["CompactionCandidates"] = totalCompactionCandidates,
-                ["UpdatesInPlace"] = totalUpdates, // All updates are in-place in this engine
+                ["UpdatesInPlace"] = updatesInPlace,
+                ["UpdatesRelocatedSamePage"] = updatesRelocatedSamePage,
+                ["UpdatesRelocatedCrossPage"] = updatesRelocatedCrossPage,
+                ["RecordsDeleted"] = recordsDeleted,
+                ["CacheHits"] = cacheHits,
+                ["CacheMisses"] = cacheMisses,
+                ["CacheHitRate"] = cacheHitRate,
+                ["CacheEvictions"] = cacheEvictions,
+                ["CachedPages"] = cachedPages,
+                ["CacheCapacity"] = cacheCapacity,
                 ["WriteAmplification"] = 1.0 // Page-based has ~1.0 write amplification for updates
             }
         };

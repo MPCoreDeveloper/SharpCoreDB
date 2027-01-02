@@ -119,6 +119,11 @@ public partial class PageManager : IDisposable
     // Cache statistics
     private long cacheHits = 0;
     private long cacheMisses = 0;
+    private long cacheEvictions = 0;
+    private long updatesInPlace = 0;
+    private long updatesRelocatedSamePage = 0;
+    private long updatesRelocatedCrossPage = 0;
+    private long recordsDeleted = 0;
     
     protected internal sealed class FreePageBitmap(int maxPages)
     {
@@ -544,6 +549,7 @@ public partial class PageManager : IDisposable
                 pageCache[pageId.Value] = page;
                 dirtyPages.Add(pageId.Value);
                 RecomputeFreeSpace(page);
+                updatesInPlace++;
                 return (pageId, recordId);
             }
 
@@ -561,6 +567,7 @@ public partial class PageManager : IDisposable
                 pageCache[pageId.Value] = page;
                 dirtyPages.Add(pageId.Value);
                 RecomputeFreeSpace(page);
+                updatesRelocatedSamePage++;
                 return (pageId, recordId);
             }
 
@@ -573,6 +580,7 @@ public partial class PageManager : IDisposable
 
             var newPageId = FindPageWithSpace(page.TableId, newData.Length);
             var newRecordId = InsertRecord(newPageId, newData);
+            updatesRelocatedCrossPage++;
             return (newPageId, newRecordId);
         }
     }
@@ -657,6 +665,7 @@ public partial class PageManager : IDisposable
             
             // Mark as deleted
             page.Slots[recordId.SlotIndex] = (slot.offset, slot.length, RecordFlags.Deleted);
+            recordsDeleted++;
             
             page.IsDirty = true;
             pageCache[pageId.Value] = page;
@@ -807,6 +816,18 @@ public partial class PageManager : IDisposable
         }
     }
     
+    /// <summary>
+    /// Gets write-path instrumentation counters for this manager: in-place updates, same-page relocations,
+    /// cross-page relocations, deletes and cache evictions.
+    /// </summary>
+    public virtual (long UpdatesInPlace, long UpdatesRelocatedSamePage, long UpdatesRelocatedCrossPage, long RecordsDeleted, long CacheEvictions) GetWriteStats()
+    {
+        lock (writeLock)
+        {
+            return (updatesInPlace, updatesRelocatedSamePage, updatesRelocatedCrossPage, recordsDeleted, cacheEvictions);
+        }
+    }
+
     public virtual void ResetCacheStats()
     {
         lock (writeLock)
@@ -850,6 +871,7 @@ public partial class PageManager : IDisposable
                 }
                 
                 pageCache.Remove(evictPageId);
+                cacheEvictions++;
             }
         }
     }

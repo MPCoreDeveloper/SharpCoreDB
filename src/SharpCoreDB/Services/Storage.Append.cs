@@ -120,6 +120,37 @@ public partial class Storage
     /// byte-for-byte identical to the original engine (plaintext length-prefixed records).
     /// </summary>
     private readonly bool enableAtRestRecordEncryption;
+    private readonly bool enableSlotReuse;
+    private readonly Dictionary<string, SlotFreeList> reusableSlots = new(StringComparer.Ordinal);
+    private readonly HashSet<string> slotIndexInitialized = new(StringComparer.Ordinal);
+
+    private sealed class SlotFreeList
+    {
+        private readonly Dictionary<int, Stack<long>> byPayloadLength = new();
+
+        internal void Add(int payloadLength, long offset)
+        {
+            if (!byPayloadLength.TryGetValue(payloadLength, out var offsets))
+            {
+                offsets = new Stack<long>();
+                byPayloadLength[payloadLength] = offsets;
+            }
+
+            offsets.Push(offset);
+        }
+
+        internal bool TryTake(int payloadLength, out long offset)
+        {
+            if (byPayloadLength.TryGetValue(payloadLength, out var offsets) && offsets.Count > 0)
+            {
+                offset = offsets.Pop();
+                return true;
+            }
+
+            offset = -1;
+            return false;
+        }
+    }
 
     /// <summary>
     /// Returns true when the current configuration wants per-record at-rest encryption.
@@ -727,6 +758,162 @@ public partial class Storage
         // Session 134: the file behind this path was replaced or removed, so the record read cache's pages
         // for it can never match again.
         DropRecordReadCache(path);
+
+        lock (appendLock)
+        {
+            reusableSlots.Remove(path);
+            slotIndexInitialized.Remove(path);
+        }
+    }
+
+    private void EnsureSlotIndexInitializedLocked(string path)
+    {
+        if (!enableSlotReuse || slotIndexInitialized.Contains(path))
+        {
+            return;
+        }
+
+        var free = new SlotFreeList();
+        if (!path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
+        {
+            ScanTombstonesForSlotReuse(path, free);
+        }
+
+        reusableSlots[path] = free;
+        slotIndexInitialized.Add(path);
+    }
+
+    private static void ScanTombstonesForSlotReuse(string path, SlotFreeList free)
+    {
+        try
+        {
+            using var fs = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                65536,
+                FileOptions.SequentialScan);
+            long length = fs.Length;
+            long position = 0;
+            Span<byte> header = stackalloc byte[PersistenceConstants.EncryptedTableMagicLength];
+            if (length >= header.Length)
+            {
+                int read = fs.Read(header);
+                if (read == header.Length && header.SequenceEqual(PersistenceConstants.EncryptedTableMagic))
+                {
+                    position = header.Length;
+                }
+            }
+
+            Span<byte> prefix = stackalloc byte[4];
+            while (position + 4 <= length)
+            {
+                fs.Position = position;
+                if (fs.Read(prefix) != 4)
+                {
+                    break;
+                }
+
+                int recordLength = BinaryPrimitives.ReadInt32LittleEndian(prefix);
+                if (recordLength < 0)
+                {
+                    int slotSize = -recordLength;
+                    if (slotSize < 4 || position + slotSize > length)
+                    {
+                        break;
+                    }
+
+                    int payloadLength = slotSize - 4;
+                    if (payloadLength > 0)
+                    {
+                        free.Add(payloadLength, position);
+                    }
+
+                    position += slotSize;
+                }
+                else if (recordLength == 0)
+                {
+                    position += 4;
+                }
+                else
+                {
+                    if (recordLength > MaxRecordSize || position + 4 + recordLength > length)
+                    {
+                        break;
+                    }
+
+                    position += 4 + recordLength;
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // Missing/unreadable file: start with an empty free list.
+        }
+    }
+
+    private bool TryTakeReusableSlot(string path, int recordLength, out long offset)
+    {
+        offset = -1;
+        if (!enableSlotReuse || path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        lock (appendLock)
+        {
+            EnsureSlotIndexInitializedLocked(path);
+            return reusableSlots.TryGetValue(path, out var free) && free.TryTake(recordLength, out offset);
+        }
+    }
+
+    private void RegisterReusableSlots(string path, List<(long Offset, int PayloadLength)> slots)
+    {
+        if (!enableSlotReuse || slots.Count == 0 || path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        lock (appendLock)
+        {
+            if (!slotIndexInitialized.Contains(path))
+            {
+                EnsureSlotIndexInitializedLocked(path);
+                return;
+            }
+
+            if (!reusableSlots.TryGetValue(path, out var free))
+            {
+                free = new SlotFreeList();
+                reusableSlots[path] = free;
+            }
+
+            foreach (var (offset, payloadLength) in slots)
+            {
+                if (offset >= 0 && payloadLength > 0)
+                {
+                    free.Add(payloadLength, offset);
+                }
+            }
+        }
+    }
+
+    private void WriteReusedSlot(string path, long offset, int recordLength, byte[] record)
+    {
+        // Write payload first and the positive prefix last: a crash before the prefix leaves the
+        // durable negative tombstone marker in place, so readers still skip the slot.
+        InvalidateRecordReadCacheRange(path, offset, offset + 4 + record.Length);
+        SafeFileHandle writeHandle = GetOrOpenWriteHandle(path);
+        RandomAccess.Write(writeHandle, record, offset + 4);
+        Span<byte> lengthPrefix = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, recordLength);
+        RandomAccess.Write(writeHandle, lengthPrefix, offset);
+
+        if (this.pageCache != null)
+        {
+            this.pageCache.EvictPage(ComputePageId(path, offset));
+        }
     }
 
     /// <inheritdoc />
@@ -744,6 +931,13 @@ public partial class Storage
         bool encryptWrites = ShouldEncryptWrites(path);
         byte[] record = EncryptRecord(data, encryptWrites);
         int recordLength = record.Length;
+
+        if (enableSlotReuse && !IsInTransaction && !BuffersAppends &&
+            TryTakeReusableSlot(path, recordLength, out long reusableOffset))
+        {
+            WriteReusedSlot(path, reusableOffset, recordLength, record);
+            return reusableOffset;
+        }
 
         // ✅ CRITICAL FIX: Check if in transaction - if so, BUFFER the append!
         // ✅ Buffered append mode: the SAME buffer serves single-row appends outside a transaction — one
@@ -1293,6 +1487,11 @@ public partial class Storage
             return false;
         }
 
+        if (enableSlotReuse)
+        {
+            RegisterReusableSlots(path, [(offset, slotSize - 4)]);
+        }
+
         // Invalidate the app-level page cache (mirrors the other in-place writers).
         if (this.pageCache != null)
         {
@@ -1314,6 +1513,7 @@ public partial class Storage
         InvalidateRecordReadCacheRanges(path, offsets, 0);
 
         HashSet<int>? pagesToEvict = this.pageCache != null ? new HashSet<int>() : null;
+        var reusable = enableSlotReuse ? new List<(long Offset, int PayloadLength)>() : null;
 
         try
         {
@@ -1345,7 +1545,7 @@ public partial class Storage
 
             if (wholeFile is not null)
             {
-                WriteTombstoneMarkersBatched(path, offsets, wholeFile, pagesToEvict);
+                WriteTombstoneMarkersBatched(path, offsets, wholeFile, pagesToEvict, reusable);
             }
             else
             {
@@ -1369,6 +1569,7 @@ public partial class Storage
 
                     BinaryPrimitives.WriteInt32LittleEndian(marker, -(4 + currentLength));
                     WriteRecordInPlace(path, offset, marker, ReadOnlySpan<byte>.Empty);
+                    reusable?.Add((offset, currentLength));
 
                     pagesToEvict?.Add(ComputePageId(path, offset));
                 }
@@ -1377,6 +1578,11 @@ public partial class Storage
         catch (IOException)
         {
             return;
+        }
+
+        if (reusable is { Count: > 0 })
+        {
+            RegisterReusableSlots(path, reusable);
         }
 
         if (pagesToEvict != null)
@@ -1545,6 +1751,21 @@ public partial class Storage
             return;
         }
 
+        if (enableSlotReuse)
+        {
+            var reusable = new List<(long Offset, int PayloadLength)>(sortedOffsets.Length);
+            for (int i = 0; i < sortedOffsets.Length; i++)
+            {
+                long offset = sortedOffsets[i];
+                if (offset >= 0 && offset + 4 + slotSize <= fileLength)
+                {
+                    reusable.Add((offset, slotSize));
+                }
+            }
+
+            RegisterReusableSlots(path, reusable);
+        }
+
         if (pagesToEvict != null)
         {
             foreach (var pageId in pagesToEvict)
@@ -1641,7 +1862,12 @@ public partial class Storage
     /// Because each page is written at most once and always from the patched in-memory snapshot, a
     /// rollback can never observe a partially applied marker.
     /// </remarks>
-    private void WriteTombstoneMarkersBatched(string path, long[] offsets, byte[] wholeFile, HashSet<int>? pagesToEvict)
+    private void WriteTombstoneMarkersBatched(
+        string path,
+        long[] offsets,
+        byte[] wholeFile,
+        HashSet<int>? pagesToEvict,
+        List<(long Offset, int PayloadLength)>? reusable)
     {
         InvalidateRecordReadCacheRanges(path, offsets, 0);
 
@@ -1667,6 +1893,7 @@ public partial class Storage
             }
 
             BinaryPrimitives.WriteInt32LittleEndian(wholeFile.AsSpan((int)offset, 4), -(4 + currentLength));
+            reusable?.Add((offset, currentLength));
             pages.Add((offset / pageBytes) * pageBytes);
             pages.Add(((offset + 3) / pageBytes) * pageBytes);
         }
@@ -1778,33 +2005,48 @@ public partial class Storage
         }
 
         int appendBufferSize = (int)Math.Clamp(pendingBytes, 4096L, 65536L);
-
-        using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, appendBufferSize, FileOptions.WriteThrough);
-        long batchStart = fs.Position;
+        bool encryptWritesBatch = ShouldEncryptWrites(path);
+        FileStream? fs = null;
+        long appendStart = -1;
+        long appendEnd = -1;
 
         Span<byte> lengthBuffer = stackalloc byte[4];
 
+        try
+        {
         for (int i = 0; i < dataBlocks.Count; i++)
         {
             var data = dataBlocks[i];
+                byte[] record = EncryptRecord(data, encryptWritesBatch);
 
-            // ✅ Known Issue 1 FIX: Encrypt each record individually before writing.
-            bool encryptWrites = ShouldEncryptWrites(path);
-            byte[] record = EncryptRecord(data, encryptWrites);
+                if (enableSlotReuse && !path.EndsWith(".ovf", StringComparison.OrdinalIgnoreCase) &&
+                    TryTakeReusableSlot(path, record.Length, out long reusableOffset))
+                {
+                    WriteReusedSlot(path, reusableOffset, record.Length, record);
+                    positions[i] = reusableOffset;
+                    continue;
+                }
 
+                fs ??= new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, appendBufferSize, FileOptions.WriteThrough);
             positions[i] = fs.Position;
 
-            if (positions[i] == 0 && encryptWrites)
+                if (positions[i] == 0 && encryptWritesBatch)
             {
                 WriteEncryptedHeader(fs);
                 _encryptedHeaderCache[path] = true;
                 positions[i] = fs.Position;
             }
 
+                if (appendStart < 0)
+                {
+                    appendStart = positions[i];
+                }
+
             BinaryPrimitives.WriteInt32LittleEndian(lengthBuffer, record.Length);
             fs.Write(lengthBuffer);
 
             fs.Write(record.AsSpan());
+                appendEnd = fs.Position;
 
             if (this.pageCache != null)
             {
@@ -1812,8 +2054,16 @@ public partial class Storage
                 this.pageCache.EvictPage(pageId);
             }
         }
+        }
+        finally
+        {
+            fs?.Dispose();
+        }
 
-        InvalidateRecordReadCacheRange(path, batchStart, fs.Position);
+        if (appendStart >= 0)
+        {
+            InvalidateRecordReadCacheRange(path, appendStart, appendEnd);
+        }
 
         return positions;
     }

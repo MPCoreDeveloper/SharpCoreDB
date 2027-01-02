@@ -375,6 +375,19 @@ public class DatabaseConfig
     public int DeferredDeleteIndexThreshold { get; init; } = 100000;
 
     /// <summary>
+    /// Gets a value indicating whether deleted append-only record slots with an exact matching stored payload
+    /// length may be reused by a later INSERT. <b>Off by default.</b>
+    /// <para>
+    /// The free list is in-memory and rebuilt from tombstone markers on reopen, so there is no on-disk format
+    /// change. Reuse runs only outside a transaction and only when <see cref="EnableBufferedAppends"/> is off;
+    /// transactional and buffered inserts keep appending. Overflow arenas and single-file storage are unchanged.
+    /// When enabled, DELETE removes PK/hash index entries eagerly instead of deferring them, so a recycled offset
+    /// can never answer for a previously deleted key.
+    /// </para>
+    /// </summary>
+    public bool EnableSlotReuse { get; init; } = false;
+
+    /// <summary>
     /// Gets a value indicating whether batch encryption is enabled during bulk operations.
     /// When true, rows are accumulated in plaintext and encrypted in 64KB batches.
     /// Expected gain: 6-10x faster than per-row encryption for bulk inserts.

@@ -111,6 +111,7 @@ public partial class Storage : IStorage
         // ✅ Opt-in buffered appends (default false). Registered last so the encryption flags above are
         // already final when the append path starts consulting them.
         this.enableBufferedAppends = config?.EnableBufferedAppends ?? false;
+        this.enableSlotReuse = config?.EnableSlotReuse ?? false;
         this.appendBufferFlushThresholdBytes = Math.Max(0, config?.AppendBufferFlushThresholdBytes ?? 1024 * 1024);
         this.appendBufferFlushIntervalMs = Math.Max(0, config?.AppendBufferFlushIntervalMs ?? 10);
 
