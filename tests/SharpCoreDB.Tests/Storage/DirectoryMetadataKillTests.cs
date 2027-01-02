@@ -450,18 +450,52 @@ public sealed class DirectoryMetadataKillTests : IDisposable
         var staleMeta = Path.Combine(path, $"meta.dat.{Guid.NewGuid():N}.tmp");
         var staleUsers = Path.Combine(path, $"users.json.{Guid.NewGuid():N}.tmp");
         var unrelatedTemp = Path.Combine(path, "notes.tmp");
-        File.WriteAllText(staleMeta, "stale");
-        File.WriteAllText(staleUsers, "stale");
-        File.WriteAllText(unrelatedTemp, "kept");
+        var unrelatedFile = Path.Combine(path, "notes.dat");
+        var nonHexTemp = Path.Combine(path, $"meta.dat.{new string('z', 32)}.tmp");
+        var noDotTemp = Path.Combine(path, $"x{Guid.NewGuid():N}.tmp");
+        var shortTemp = Path.Combine(path, "meta.dat.tmp");
+        foreach (var kept in new[] { staleMeta, staleUsers, unrelatedTemp, unrelatedFile, nonHexTemp, noDotTemp, shortTemp })
+        {
+            File.WriteAllText(kept, "stale");
+        }
 
         using (var reopened = (Database)_factory.Create(path, Password))
         {
             Assert.Empty(reopened.ExecuteQuery("SELECT id FROM t", new Dictionary<string, object?>()));
+            // Cleanup of a missing directory is a no-op and must not throw.
+            SharpCoreDB.Services.AtomicFile.CleanupStaleTemporaryFiles(Path.Combine(path, "does-not-exist"));
         }
 
         Assert.False(File.Exists(staleMeta));
         Assert.False(File.Exists(staleUsers));
-        Assert.True(File.Exists(unrelatedTemp));
+        foreach (var kept in new[] { unrelatedTemp, unrelatedFile, nonHexTemp, noDotTemp, shortTemp })
+        {
+            Assert.True(File.Exists(kept), $"cleanup must leave {Path.GetFileName(kept)} alone");
+        }
+    }
+
+    [Fact]
+    public void CreateTable_WithReaderBlockingDeleteSharing_FailsWithoutCorruptingMetadata()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var path = NewDatabasePath("meta_blocked");
+        using (var db = (Database)_factory.Create(path, Password))
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+            var metaPath = Path.Combine(path, "meta.dat");
+
+            using (var reader = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                Assert.ThrowsAny<Exception>(() => db.ExecuteSQL("CREATE TABLE blocked (id INTEGER PRIMARY KEY)"));
+            }
+        }
+
+        using var reopened = (Database)_factory.Create(path, Password);
+        Assert.Contains(reopened.GetTables(), table => string.Equals(table.Name, "t", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
