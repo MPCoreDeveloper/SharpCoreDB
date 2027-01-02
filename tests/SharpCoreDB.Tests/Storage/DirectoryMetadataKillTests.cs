@@ -571,7 +571,6 @@ public sealed class DirectoryMetadataKillProbe
             db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)");
             var insert = db.Prepare("INSERT INTO t VALUES (@id, @body)");
             using var ackStream = new FileStream(ackPath, FileMode.Create, FileAccess.Write, FileShare.Read, bufferSize: 0);
-            File.WriteAllText(sentinel, "ready");
 
             Span<byte> idBuffer = stackalloc byte[sizeof(long)];
             for (long i = 1; ; i++)
@@ -580,6 +579,12 @@ public sealed class DirectoryMetadataKillProbe
                 BinaryPrimitives.WriteInt64LittleEndian(idBuffer, i);
                 ackStream.Write(idBuffer);
                 ackStream.Flush();
+                if (i == 1)
+                {
+                    // Signal only after the first acknowledged write so the kill can never
+                    // race ahead of any ack on a slow CI worker (empty ack file).
+                    File.WriteAllText(sentinel, "ready");
+                }
             }
         }
 
