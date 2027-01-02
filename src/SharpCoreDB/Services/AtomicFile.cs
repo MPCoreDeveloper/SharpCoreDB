@@ -101,7 +101,7 @@ internal static class AtomicFile
                 return;
             }
 
-            foreach (var path in Directory.EnumerateFiles(directory, "*.tmp", SearchOption.TopDirectoryOnly))
+            foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
             {
                 if (IsAtomicTemporaryName(Path.GetFileName(path)))
                 {
