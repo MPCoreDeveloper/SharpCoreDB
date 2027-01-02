@@ -489,3 +489,17 @@ Gate read on `master` `c22501d9` (analysis 2026-12-29T21:04:07Z): **`status = OK
 `new_security_rating = 1`, `new_maintainability_rating = 1`, `new_duplicated_lines_density = 0.5`,
 `new_security_hotspots_reviewed = 100` — with **0 open vulnerabilities** and 0 hotspots. Server integration build: 0
 errors; 37 registry/backup/bootstrap tests and 74 PgWire authorization/security tests passed locally.
+
+## State 2027-01-02 — feature 026 DELETE slot reuse and PageBased evaluation; master gate green
+
+`master` at `4ee011d1` (feature 026, #1260–#1264) was analyzed by SonarCloud at 06:30:25 (analysis of
+`4ee011d1f664f8459b655403dae395bebce4e037`): **`status = OK`** — `new_reliability_rating = 1`,
+`new_security_rating = 1`, `new_maintainability_rating = 1`, `new_duplicated_lines_density = 0.6`,
+`new_security_hotspots_reviewed = 100.0`, **0 open vulnerabilities**, **0 open bugs**, **0 hotspots to review**.
+
+Coverage (`tools/measure-coverage.ps1 -SkipBuild -Floor 0.18 -Filter
+"Category!=Debug&Category!=Manual&Category!=Performance&Category!=Allocation"`, five suites):
+**PASS 65.88%** (`99,709` lines / `65,693` covered; `SharpCoreDB` 72.34%). Core suite after feature changes:
+**11,231 passed / 0 failed / 1 skipped**; server integration **1,171 / 0 failed**; `SharpCoreDB.CI.slnf` Release
+build **0 errors**; new tests `SlotReuseTests` 16/0 and `PageBasedInstrumentationTests` 2/0, plus delete/durability
+canaries and `ReopenRoundTripMatrixTests` 80/0 in the targeted run. No version bump or package change.
