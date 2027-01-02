@@ -224,6 +224,12 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
         {
         AcquireDirectoryFileLock(isReadOnly, storageProvider);
 
+        if (!isReadOnly && storageProvider is null)
+        {
+            // Issue #1289 follow-up: remove sibling temporary files a killed writer left behind.
+            Services.AtomicFile.CleanupStaleTemporaryFiles(_dbPath);
+        }
+
         var crypto = services.GetRequiredService<ICryptoService>();
         
         // SECURITY: Database-specific salt prevents rainbow table attacks. A directory with a .crypto bootstrap

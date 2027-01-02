@@ -1,11 +1,15 @@
-# Enables GitHub auto-merge for non-draft pull requests; the merge itself waits for every required
-# status check configured on the master ruleset (CI matrix, coverage, locale, smoke, SonarCloud and CodeQL).
-# pull_request_target is used only to obtain a write-scoped token — no PR code is checked out or executed.
+# Enables GitHub auto-merge for non-draft pull requests after the CI/CD Pipeline succeeds.
+# workflow_run runs on the default branch with a write-scoped token and never checks out or executes PR
+# code; the required status checks on the master ruleset still gate the actual merge.
+#
+# GitHub Actions blocks pull_request_target by default in public repositories since 2026-12-02, which
+# made the earlier pull_request_target trigger end in startup_failure before any job was created.
 name: Auto-Merge
 
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    workflows: ["CI/CD Pipeline"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -13,7 +17,7 @@ permissions:
 jobs:
   enable-auto-merge:
     name: Enable auto-merge
-    if: github.event.pull_request.draft == false
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.pull_requests[0].number != null
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,9 +29,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
         run: |
           set -euo pipefail
+
+          if [ "$(gh pr view "$PR_NUMBER" --json state --jq .state)" != "OPEN" ]; then
+            echo "PR #$PR_NUMBER is not open; nothing to do."
+            exit 0
+          fi
+
+          if [ "$(gh pr view "$PR_NUMBER" --json isDraft --jq .isDraft)" = "true" ]; then
+            echo "PR #$PR_NUMBER is a draft; auto-merge stays disabled."
+            exit 0
+          fi
 
           # Changes to CI or tooling are never auto-merged; they need an owner review.
           if gh pr diff "$PR_NUMBER" --name-only | grep -Eq '^(\.github/(workflows|actions)/|scripts/|tools/)'; then

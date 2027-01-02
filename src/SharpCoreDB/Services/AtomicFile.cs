@@ -21,7 +21,8 @@ using System.Threading;
 /// </summary>
 internal static class AtomicFile
 {
-    private const int MoveAttempts = 20;
+    private const int MoveAttempts = 60;
+    private const int ReplaceFallbackAttempt = 20;
 
     /// <summary>
     /// Replaces <paramref name="path"/> with <paramref name="content"/> atomically: write + flush a sibling
@@ -85,6 +86,62 @@ internal static class AtomicFile
         stream.Flush(flushToDisk: true);
     }
 
+    /// <summary>
+    /// Removes stale sibling temporary files left behind by a writer that was killed before its rename.
+    /// Only names matching the <c>&lt;target&gt;.&lt;32 hex digits&gt;.tmp</c> shape this class creates are
+    /// removed; other temporary files in the directory are left alone.
+    /// </summary>
+    /// <param name="directory">The database directory to clean.</param>
+    internal static void CleanupStaleTemporaryFiles(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return;
+            }
+
+            foreach (var path in Directory.EnumerateFiles(directory, "*.tmp", SearchOption.TopDirectoryOnly))
+            {
+                if (IsAtomicTemporaryName(Path.GetFileName(path)))
+                {
+                    TryDelete(path);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A leftover temporary file is harmless; opening the database must not fail because cleanup did.
+        }
+    }
+
+    private static bool IsAtomicTemporaryName(string fileName)
+    {
+        const string Suffix = ".tmp";
+        const int GuidLength = 32;
+        if (!fileName.EndsWith(Suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        int suffixStart = fileName.Length - Suffix.Length;
+        int guidStart = suffixStart - GuidLength;
+        if (guidStart <= 0 || fileName[guidStart - 1] != '.')
+        {
+            return false;
+        }
+
+        for (int i = guidStart; i < suffixStart; i++)
+        {
+            if (!char.IsAsciiHexDigit(fileName[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void MoveOverwriting(string temporaryPath, string destination)
     {
         for (int attempt = 1; ; attempt++)
@@ -96,11 +153,33 @@ internal static class AtomicFile
             }
             catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < MoveAttempts)
             {
-                // A concurrent reader of the destination (a probe, an indexer) can hold it for a moment on
-                // Windows, where MoveFileEx refuses to replace a file that is still open; retry briefly before
-                // surfacing the failure. On Unix rename(2) does not need this path.
+                // On Windows MoveFileEx refuses to replace a destination that another handle has open, even
+                // when that handle allows delete sharing; ReplaceFile can swap it and leaves the open reader
+                // on the old bytes (issue #1289 follow-up). Short-lived readers (a probe, an indexer) usually
+                // release the file within the first few retries, so ReplaceFile is only tried after a short
+                // grace period. A reader that never allows delete sharing still blocks both paths, so the
+                // loop retries before surfacing the failure. On Unix rename(2) does not need this path.
+                if (OperatingSystem.IsWindows() && attempt % ReplaceFallbackAttempt == 0 &&
+                    TryReplaceOpenDestination(temporaryPath, destination))
+                {
+                    return;
+                }
+
                 Thread.Sleep(5);
             }
+        }
+    }
+
+    private static bool TryReplaceOpenDestination(string temporaryPath, string destination)
+    {
+        try
+        {
+            File.Replace(temporaryPath, destination, destinationBackupFileName: null, ignoreMetadataErrors: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
