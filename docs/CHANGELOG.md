@@ -93,6 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file concurrent flush integrity:** `SingleFileDatabase.Flush()` and `DisposeAsync()` now hold the
+  reentrant `_statementLock` while flushing table caches and persisting auto-increment/vector catalog state, so
+  concurrent pooled connections cannot mutate or serialize `SingleFileCatalog`'s dictionaries at the same time.
+  This fixes the Windows CI failure in
+  `SingleFileConcurrentWriteTests.ConcurrentInserts_OfDistinctKeys_KeepEveryRow(mode: "single-file")`
+  (`ArgumentNullException` from `DictionaryOfTKeyTValueConverter.OnWriteResume` via `SingleFileCatalog.Save()`).
+  Added `ConcurrentAutoIncrementInserts_WithProviderFlushes_KeepCatalogValid` and
+  `Flush_WaitsForStatementLock_BeforeTouchingSharedTablesAndCatalog` in `SingleFileConcurrentWriteTests` (6/6).
 - **AutoMaintenanceService binary compatibility:** restored the published 2.3.22 constructor
   `AutoMaintenanceService(IDatabase, int intervalSeconds = 300, int writeThreshold = 1000)` delegating to the
   extended constructor, so the package API compatibility gate no longer reports `CP0002` during `dotnet pack`.

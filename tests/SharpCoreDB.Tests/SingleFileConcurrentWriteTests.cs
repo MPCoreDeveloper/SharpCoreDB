@@ -10,6 +10,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using SharpCoreDB.Data.Provider;
 using Xunit;
@@ -132,5 +134,64 @@ public sealed class SingleFileConcurrentWriteTests : IDisposable
 
         Assert.Equal("20", Scalar(path, "SELECT COUNT(*) FROM v"));
         Assert.Equal("210", Scalar(path, "SELECT SUM(n) FROM v"));
+    }
+
+    [Fact]
+    public async Task ConcurrentAutoIncrementInserts_WithProviderFlushes_KeepCatalogValid()
+    {
+        var path = CreateDatabase(NewPath("single-file"), "CREATE TABLE ai (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER)");
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var workers = Enumerable.Range(0, Tasks).Select(worker => Task.Run(async () =>
+        {
+            using var connection = new SharpCoreDBConnection(ConnectionString(path));
+            connection.Open();
+            await start.Task;
+            for (int i = 0; i < 10; i++)
+            {
+                Execute(connection, $"INSERT INTO ai (n) VALUES ({worker * 10 + i})");
+            }
+        })).ToArray();
+
+        start.SetResult(true);
+        await Task.WhenAll(workers);
+
+        Assert.Equal("200", Scalar(path, "SELECT COUNT(*) FROM ai"));
+        Assert.Equal("19900", Scalar(path, "SELECT SUM(n) FROM ai"));
+    }
+
+    [Fact]
+    public void Flush_WaitsForStatementLock_BeforeTouchingSharedTablesAndCatalog()
+    {
+        var path = CreateDatabase(NewPath("single-file"), "CREATE TABLE f (id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER)");
+        using var connection = new SharpCoreDBConnection(ConnectionString(path));
+        connection.Open();
+        Execute(connection, "INSERT INTO f (n) VALUES (1)");
+
+        var db = connection.DbInstance!;
+        var lockField = db.GetType().GetField("_statementLock", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(lockField);
+        var gate = (Lock)lockField!.GetValue(db)!;
+
+        var started = new ManualResetEventSlim();
+        Task flush;
+        gate.Enter();
+        try
+        {
+            flush = Task.Run(() =>
+            {
+                started.Set();
+                db.Flush();
+            });
+            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+            Thread.Sleep(250);
+            Assert.False(flush.IsCompleted, "Flush must serialize with statements before touching shared tables and catalog.");
+        }
+        finally
+        {
+            gate.Exit();
+        }
+
+        Assert.True(flush.Wait(TimeSpan.FromSeconds(10)));
     }
 }

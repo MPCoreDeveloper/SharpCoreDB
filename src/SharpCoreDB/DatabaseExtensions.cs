@@ -1356,16 +1356,24 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public void Flush()
     {
-        // Flush all table row caches to storage before flushing the provider to disk
-        foreach (var table in _tables.Values)
+        // Concurrent connections share this instance through SharedDatabasePool. The provider flushes after each
+        // statement outside ExecuteSQL's statement lock, so an unlocked flush could iterate _tables and mutate/serialize
+        // the catalog while another connection's flush or statement was doing the same (the JSON catalog serializer
+        // then observed a torn dictionary and threw ArgumentNullException). Hold the same reentrant statement lock for
+        // the whole flush so flushes, statements and DDL are one critical section.
+        lock (_statementLock)
         {
-            table.FlushCache();
+            // Flush all table row caches to storage before flushing the provider to disk
+            foreach (var table in _tables.Values)
+            {
+                table.FlushCache();
+            }
+
+            PersistAutoIncrementCounters();
+            PersistVectorArtifacts();
+
+            _storageProvider.FlushAsync().GetAwaiter().GetResult();
         }
-
-        PersistAutoIncrementCounters();
-        PersistVectorArtifacts();
-
-        _storageProvider.FlushAsync().GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -1658,18 +1666,21 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
 
     public async ValueTask DisposeAsync()
     {
-        // ✅ FIX: Flush all table caches before disposing storage provider
-        // This ensures dirty data is persisted to disk before shutdown
-        foreach (var table in _tables.Values)
+        lock (_statementLock)
         {
-            table.FlushCache();
+            // ✅ FIX: Flush all table caches before disposing storage provider
+            // This ensures dirty data is persisted to disk before shutdown
+            foreach (var table in _tables.Values)
+            {
+                table.FlushCache();
+            }
+
+            // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
+            PersistAutoIncrementCounters();
+
+            // And the built vector indexes: their serialized form is the only copy, and the storage is still open here.
+            PersistVectorArtifacts();
         }
-
-        // The key sequence's high-water mark lives in memory only, so it has to be written on the way out.
-        PersistAutoIncrementCounters();
-
-        // And the built vector indexes: their serialized form is the only copy, and the storage is still open here.
-        PersistVectorArtifacts();
 
         // IStorageProvider always implements IAsyncDisposable, so the sync-dispose fallback was dead code.
         await _storageProvider.DisposeAsync().ConfigureAwait(false);
