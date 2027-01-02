@@ -17,7 +17,7 @@ on:
       version:
         description: 'Release version matching the open "Release <version>" PR'
         required: true
-        default: '2.3.24'
+        default: '2.3.23'
       reason:
         description: 'Reason recorded in the publish run summaries'
         required: false
@@ -40,7 +40,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
-      VERSION: ${{ inputs.version || '2.3.24' }}
+      VERSION: ${{ inputs.version || '2.3.23' }}
       REASON: ${{ inputs.reason || 'Scheduled 2027-01-01 release' }}
 
     steps:
