@@ -92,6 +92,13 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     // ✅ Phase 3 Fix: Flush signal to immediately trigger batch processing
     private readonly SemaphoreSlim _flushSignal = new(0, 1);
     private int _hasPendingWrites;
+
+    // Issue #1287: a logical write advances the write generation; a complete durable flush advances the durable
+    // generation to the write generation it captured before it started. A statement boundary can therefore ask
+    // whether anything it wrote has not yet reached the disk even if the write-behind worker or a concurrent read
+    // already cleared _hasPendingWrites by draining the queue (which only hands bytes to the OS and does not fsync).
+    private long _writeGeneration;
+    private long _durableGeneration;
     
     // ✅ Phase 3.2: Block metadata cache for fast lookups
     private readonly BlockMetadataCache _metadataCache = new();
@@ -1309,11 +1316,47 @@ public sealed class SingleFileStorageProvider : IStorageProvider
     public DatabaseOptions Options => _options;
 
     internal bool HasPendingChanges => Volatile.Read(ref _hasPendingWrites) != 0
+        || NeedsDurableFlush
         || _blockRegistry.InFlush
         || _blockRegistry.HasDirtyEntries
         || _freeSpaceManager.IsDirty
         || _tableDirectoryManager.IsDirty
         || _walManager.HasPendingEntries;
+
+    /// <summary>
+    /// True when a logical write (block write/delete, in-place block update or raw write stream close) has happened
+    /// since the last complete durable flush (issue #1287). A queue drain with <c>flushToDisk: false</c> hands bytes
+    /// to the OS and can clear <see cref="_hasPendingWrites"/>, but it is not a durability boundary; this flag keeps
+    /// the flush point from early-returning while those bytes are still only in the OS cache.
+    /// </summary>
+    internal bool NeedsDurableFlush =>
+        Interlocked.Read(ref _writeGeneration) > Interlocked.Read(ref _durableGeneration);
+
+    /// <summary>Marks a logical write as pending for the durability boundary and advances its generation.</summary>
+    private void MarkLogicalWrite()
+    {
+        Volatile.Write(ref _hasPendingWrites, 1);
+        Interlocked.Increment(ref _writeGeneration);
+    }
+
+    /// <summary>Records that every logical write up to <paramref name="generation"/> reached the disk in a durable flush.</summary>
+    /// <param name="generation">The write generation captured before the flush started.</param>
+    private void AdvanceDurableGeneration(long generation)
+    {
+        while (true)
+        {
+            var current = Interlocked.Read(ref _durableGeneration);
+            if (generation <= current)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _durableGeneration, generation, current) == current)
+            {
+                return;
+            }
+        }
+    }
 
     /// <summary>
     /// Issue #921 test seam: awaited at the tail of a flush, after the write queue has been drained and before the
@@ -1746,13 +1789,6 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // Queue the operation (non-blocking - returns immediately)
             await _writeQueue.Writer.WriteAsync(writeOp, cancellationToken).ConfigureAwait(false);
 
-            // Issue #921: the pending flag is raised *after* the operation is queued. Raised before, a flush that ran
-            // between the two saw an empty queue, cleared the flag, and the operation that landed right after it was
-            // left in the queue with the flag down — the next FlushAsync() early-returned on "nothing pending", the
-            // registry was never persisted with the new block offset, and a reopen read the previous block (an
-            // UPDATE that set a column to '' came back as the old value under the instrumented run).
-            Volatile.Write(ref _hasPendingWrites, 1);
-
             // ✅ Update cache immediately (allows reads to see written data)
             _blockCache[blockName] = new BlockMetadata
             {
@@ -1773,6 +1809,15 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // serializing the block's last committed entry until the write worker has put the bytes on disk
             // (WriteBatchToDiskCoreLocked commits the entry after the physical write).
             _blockRegistry.AddPendingBlock(blockName, writeOp.Entry);
+
+            // Issue #921: the pending flag is raised *after* the operation is queued and the registry/cache know about
+            // it. Raised before the queue, a flush that ran between the two saw an empty queue, cleared the flag, and
+            // the operation that landed right after it was left in the queue with the flag down — the next
+            // FlushAsync() early-returned on "nothing pending", the registry was never persisted with the new block
+            // offset, and a reopen read the previous block (an UPDATE that set a column to '' came back as the old
+            // value under the instrumented run). Issue #1287: also advances the durable-flush generation so a
+            // statement's FullSync flush point cannot early-return after a read drained the queue without fsyncing.
+            MarkLogicalWrite();
         }
         finally
         {
@@ -1855,7 +1900,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 });
             }
             
-            Volatile.Write(ref _hasPendingWrites, 1);
+            MarkLogicalWrite();
             
             // ✅ WAL logging for crash recovery
             if (_isInTransaction)
@@ -1978,7 +2023,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 });
             }
 
-            Volatile.Write(ref _hasPendingWrites, 1);
+            MarkLogicalWrite();
             
             return totalBytesWritten;
         }
@@ -2346,14 +2391,15 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
         var pages = (entry.Length + (ulong)_header.PageSize - 1) / (ulong)_header.PageSize;
         _freeSpaceManager.FreePages(entry.Offset, (int)pages);
 
-        Volatile.Write(ref _hasPendingWrites, 1);
-
         // Remove from registry
         _blockRegistry.RemoveBlock(blockName);
 
         // Remove from cache (the metadata cache too: a read would otherwise follow the freed pages)
         _blockCache.TryRemove(blockName, out _);
         _metadataCache.Remove(blockName);
+
+        // Issue #1287: mark the deletion for the durability boundary after the registry and caches agree with it.
+        MarkLogicalWrite();
     }
 
     /// <summary>
@@ -2521,6 +2567,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
 
     private async Task FlushInternalAsync(CancellationToken cancellationToken, bool flushToDisk)
     {
+        // Issue #1287: every logical write that completed before this durable flush started is covered by the fsync
+        // and registry snapshot below. The captured generation is only advanced once that flush has finished, so a
+        // write racing the flush stays "needs durable flush" until its own bytes and registry entry are fsynced.
+        long durableTarget = flushToDisk ? Interlocked.Read(ref _writeGeneration) : 0;
+
         // ✅ CRITICAL FIX: Flush write-behind queue FIRST
         // Without this, queued writes may not be persisted, causing:
         // 1. Data loss on crash
@@ -2576,6 +2627,11 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
             // dirty flag just before the entry lands). Persist it here, so a flush that returns has left both the
             // data AND the registry naming it on disk — the pin test caught this window under load.
             await FlushRegistryIfDirtyAsync(cancellationToken, flushToDisk).ConfigureAwait(false);
+        }
+
+        if (flushToDisk)
+        {
+            AdvanceDurableGeneration(durableTarget);
         }
 
         if (NothingPendingLocked())
@@ -4254,7 +4310,7 @@ internal BlockRegistry BlockRegistry => _blockRegistry;
                 {
                     Flags = (entry.Flags & ~(uint)BlockFlags.Compressed) | (uint)BlockFlags.Dirty
                 });
-                Volatile.Write(ref _hasPendingWrites, 1);
+                MarkLogicalWrite();
             }
         }
     }

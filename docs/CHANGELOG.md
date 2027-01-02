@@ -93,6 +93,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Single-file FullSync statement durability (issue [#1287](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1287)):**
+  on single-file (`.scdb`) storage a write made with `ExecuteSQL`/`ExecuteSQLAsync` outside a transaction was lost
+  when the process was killed before `Flush()`, a transaction commit or a clean close, even with
+  `WalDurabilityMode = FullSync`; `UPDATE`/`DELETE` on already-flushed rows were undone too, and the implicit undo log
+  added for #1168/#1169 rewound returned statements to the last consistent flush point. In `FullSync`, a statement
+  that returns outside a transaction is now a durable flush point on `.scdb`: the table block, block registry,
+  free-space map and header are fsynced and the implicit undo log is cleared before the call returns (directory
+  storage already behaved this way). `Async` keeps the write-behind behaviour and documents `Flush()`/commit/clean
+  close as its durability boundaries. The single-file provider now tracks logical writes with a write generation and
+  only advances the durable generation after a full fsync that includes them, so a queue-draining read or the
+  registry timer cannot make the flush point early-return without fsyncing. Added
+  `SingleFileFullSyncDurabilityTests` (12 child-process kill tests on both layouts: the reporter's 100-row
+  `ExecuteSQL` scenario encrypted and plaintext, idle before kill, `ExecuteSQLAsync`, `UPDATE`/`DELETE`, and an
+  acknowledged-ids-vs-reopened-rows test), updated `StorageCorruptionIssue1168Tests.ProcessKilledMidWrite_ReopenPreservesCommittedRows`
+  to expect acknowledged probe rows to survive and every row to be whole, and documented the modes in
+  `docs/server/DURABILITY.md`, `docs/scdb/PRODUCTION_GUIDE.md`, `docs/manual/database.md` and
+  `DatabaseConfig.WalDurabilityMode`.
 - **Single-file concurrent flush integrity:** `SingleFileDatabase.Flush()` and `DisposeAsync()` now hold the
   reentrant `_statementLock` while flushing table caches and persisting auto-increment/vector catalog state, so
   concurrent pooled connections cannot mutate or serialize `SingleFileCatalog`'s dictionaries at the same time.

@@ -1073,6 +1073,9 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
                 && !StartsWithWithKeyword(sql);
             var selectSql = useTemplate ? sql : BindPreparedSql(sql, parameters);
             var results = ExecuteSelectInternal(selectSql, parameters);
+            // A statement that returns rows can still write (INSERT/UPDATE/DELETE ... RETURNING, SELECT NEXT VALUE FOR):
+            // in FullSync it is a flush point just like ExecuteSQL.
+            FlushStatementIfDurable();
             if (IsBatchLogEnabled())
             {
                 WriteBatchLog($"[{DateTime.Now:HH:mm:ss.fff}] ExecuteQuery returned {results.Count} rows");
@@ -1373,6 +1376,37 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
             PersistVectorArtifacts();
 
             _storageProvider.FlushAsync().GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Issue #1287: in <see cref="DurabilityMode.FullSync"/> a statement that returned outside a transaction is a
+    /// durable flush point, exactly as <see cref="Flush"/> is — it must survive a process kill, matching directory
+    /// storage. <see cref="DurabilityMode.Async"/> keeps the write-behind behaviour: <see cref="Flush"/>, a
+    /// transaction commit and a clean close are its durability boundaries; after a kill the database still opens
+    /// cleanly with every remaining row whole, but the most recent statements may be missing.
+    /// </summary>
+    private void FlushStatementIfDurable()
+    {
+        if (_options.IsReadOnly || _isBatchUpdateActive)
+        {
+            return;
+        }
+
+        if ((_options.DatabaseConfig?.WalDurabilityMode ?? DurabilityMode.FullSync) != DurabilityMode.FullSync)
+        {
+            return;
+        }
+
+        // ExecuteBatchSQL drives the storage transaction directly (without setting _isBatchUpdateActive), so the
+        // provider's own transaction flag is checked too: a statement inside that batch joins its single commit.
+        // HasPendingChanges includes NeedsDurableFlush (issue #1287), so a write whose queue already drained without
+        // an fsync still flushes here.
+        if (_storageProvider is SingleFileStorageProvider provider
+            && provider.HasPendingChanges
+            && !provider.IsInTransaction)
+        {
+            Flush();
         }
     }
 
@@ -1801,6 +1835,7 @@ internal sealed class SingleFileDatabase : IDatabase, IMetadataProvider, IDispos
         try
         {
             ExecuteSQLCore(sql, parameters);
+            FlushStatementIfDurable();
         }
         finally
         {

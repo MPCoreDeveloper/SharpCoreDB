@@ -533,6 +533,16 @@ public class DatabaseConfig
     /// <see cref="EnableBufferedAppends"/> — which the bulk-oriented presets now set explicitly.
     /// </para>
     /// <para>
+    /// <b>Single-file storage (issue #1287):</b> in <see cref="DurabilityMode.FullSync"/> a statement that returns
+    /// outside a transaction (<c>ExecuteSQL</c>, <c>ExecuteSQLAsync</c>, a DML query with <c>RETURNING</c> or the
+    /// ADO.NET provider) is a durable flush point: the data block, block registry, free-space map and header are
+    /// fsynced before it returns, so the row survives a process kill, matching directory storage. This costs an
+    /// fsync per single-row statement on a <c>.scdb</c> database — use <c>ExecuteBatchSQL</c> or a transaction for
+    /// bulk work. In <see cref="DurabilityMode.Async"/> the single-file write-behind queue is kept: <c>Flush()</c>,
+    /// a transaction commit and a clean close are its durability boundaries; after a kill the database opens
+    /// cleanly with every row it holds whole, but statements since the last boundary may be missing.
+    /// </para>
+    /// <para>
     /// <b>Trade:</b> buffered rows are lost by a crash — process kill as well as power loss — until a
     /// boundary flushes them, so choose <c>Async</c> only where that window is acceptable.
     /// </para>
