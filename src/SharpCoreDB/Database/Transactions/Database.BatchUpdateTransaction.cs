@@ -518,7 +518,7 @@ public partial class Database
         lock (_walLock)
         {
             if (!_batchUpdateActive)
-                throw new InvalidOperationException("No batch update active. Call BeginBatchUpdate() first.");
+                throw new InvalidOperationException("cannot commit - no transaction is active");
 
             var flushStarted = false;
             var committed = false;
@@ -679,7 +679,7 @@ public partial class Database
         lock (_walLock)
         {
             if (!_batchUpdateActive)
-                throw new InvalidOperationException("No batch update active.");
+                throw new InvalidOperationException("cannot rollback - no transaction is active");
 
             try
             {

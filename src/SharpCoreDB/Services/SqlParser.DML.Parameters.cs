@@ -136,11 +136,11 @@ public partial class SqlParser
                 && defaultRow.TryGetValue(defaultTable.Columns[defaultIntColumn], out var defaultId)
                 && defaultId is not null and not DBNull)
             {
-                _lastInsertRowId = Convert.ToInt64(defaultId);
+                PublishLastInsertRowId(Convert.ToInt64(defaultId));
             }
             else
             {
-                _lastInsertRowId++;
+                PublishLastInsertRowId(_lastInsertRowId + 1);
             }
 
             wal?.Log(sql);
@@ -220,11 +220,11 @@ public partial class SqlParser
             && row.TryGetValue(table.Columns[firstIntColIdx], out var idVal)
             && idVal is not null and not DBNull)
         {
-            _lastInsertRowId = Convert.ToInt64(idVal);
+            PublishLastInsertRowId(Convert.ToInt64(idVal));
         }
         else
         {
-            _lastInsertRowId++;
+            PublishLastInsertRowId(_lastInsertRowId + 1);
         }
 
         wal?.Log(sql);

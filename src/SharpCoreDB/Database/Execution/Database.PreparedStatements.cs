@@ -140,7 +140,19 @@ public partial class Database
             
             if (!isReadOnly)
             {
-                SaveMetadata();
+                // Issue #1289: persist the schema only when the statement changed it, as ExecuteSQL does.
+                // Rewriting meta.dat after every prepared INSERT reopened the truncate-then-write gap on
+                // every row and cost a full metadata serialization per statement.
+                if (IsSchemaChangingCommand(stmt.Sql))
+                {
+                    _schemaDirty = true;
+                    ForceSave();
+                    ApplyColumnarCompactionThresholdToTables();
+                }
+                else
+                {
+                    _metadataDirty = true;
+                }
             }
         }
     }

@@ -161,6 +161,30 @@ public partial class SqlParser(Dictionary<string, ITable> tables, string dbPath,
     private long _lastInsertRowId;
 
     /// <summary>
+    /// Records the last inserted row id on the parser and on the owning database handle (directory or single-file),
+    /// so <see cref="Interfaces.IDatabase.GetLastInsertRowId"/> agrees on both storage layouts (issue #1280).
+    /// </summary>
+    /// <param name="rowId">The row id of the inserted row.</param>
+    private void PublishLastInsertRowId(long rowId)
+    {
+        _lastInsertRowId = rowId;
+
+        if (HostDatabase is SharpCoreDB.SingleFileDatabase singleFile)
+        {
+            singleFile.SetLastInsertRowId(rowId);
+        }
+
+        if (HostDatabase is SharpCoreDB.Database directory)
+        {
+            directory.SetLastInsertRowId(rowId);
+        }
+        else if (Database is not null && !ReferenceEquals(Database, HostDatabase))
+        {
+            Database.SetLastInsertRowId(rowId);
+        }
+    }
+
+    /// <summary>
     /// Gets the row ID of the last inserted row (for LAST_INSERT_ROWID()).
     /// </summary>
     internal long LastInsertRowId => _lastInsertRowId;

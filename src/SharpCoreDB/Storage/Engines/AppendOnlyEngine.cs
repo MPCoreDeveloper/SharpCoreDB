@@ -525,13 +525,13 @@ public class AppendOnlyEngine : IStorageEngine
                 File.WriteAllBytes(tempPath, Array.Empty<byte>());
             }
             
-            // Replace original file with compacted file
-            File.Delete(filePath);
-            File.Move(tempPath, filePath);
-
-            // The table file was REPLACED: cached handles would keep reading the deleted file, whose
-            // first bytes decide whether records are read as plaintext or ciphertext.
+            // Drop cached handles before the rename: on Windows MoveFileEx refuses to replace a file that is
+            // still open, and the old cached handles would keep reading the replaced file (issue #1289).
             storage.InvalidateFileHandles(filePath);
+
+            // Replace original file with compacted file in one rename: a kill before the rename keeps the
+            // original file instead of leaving the table without a data file (issue #1289).
+            File.Move(tempPath, filePath, overwrite: true);
             
             var newSize = new FileInfo(filePath).Length;
             var bytesReclaimed = originalSize - newSize;

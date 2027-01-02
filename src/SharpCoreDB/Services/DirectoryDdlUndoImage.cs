@@ -7,6 +7,7 @@ namespace SharpCoreDB.Services;
 
 using System.Buffers.Binary;
 using System.Text;
+using SharpCoreDB.Constants;
 
 /// <summary>
 /// The durable undo image of DDL executed inside a directory-layout transaction (issue #1097).
@@ -215,7 +216,19 @@ internal static class DirectoryDdlUndoImage
                 return;
             }
 
-            File.WriteAllBytes(target, content);
+            if (string.Equals(Path.GetFileName(target), PersistenceConstants.MetaFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                // meta.dat is read whole through IStorage and has no cached handle; restore it atomically so a
+                // kill during rollback cannot leave the metadata empty or partly written (issue #1289).
+                AtomicFile.WriteAllBytes(target, content);
+            }
+            else
+            {
+                // Table files are restored idempotently: the image is replayed before Load() on the next open,
+                // and writing through the destination works while the rolled-back tables still hold cached
+                // handles on Windows.
+                File.WriteAllBytes(target, content);
+            }
         }
     }
 

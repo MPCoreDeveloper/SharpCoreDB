@@ -48,6 +48,31 @@ public sealed class NpgsqlDeckSchemaObjectsTests
     [Theory]
     [InlineData(Directory)]
     [InlineData(SingleFile)]
+    public async Task Completion_ColumnsOfSixtyTables_GiveEachColumnItsType(string mode)
+    {
+        await using var server = await DeckServer.StartAsync(mode);
+        await using var connection = await server.OpenAsync();
+        for (int i = 10; i < 70; i++)
+        {
+            await ExecuteAsync(connection, $"CREATE TABLE t{i} (id INTEGER PRIMARY KEY, {(i % 2 == 0 ? "a TEXT" : "a BIGINT")}, c DECIMAL)");
+        }
+
+        // The type is looked up for each column, over three catalog tables: 60 tables took longer than the tool waits.
+        var rows = await RowsAsync(connection,
+            "SELECT table_schema, table_name, column_name, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a "
+            + "JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=table_schema "
+            + "AND c.relname=table_name AND a.attname=column_name) FROM information_schema.columns "
+            + "WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1, 2, ordinal_position");
+
+        Assert.Equal(Enumerable.Range(10, 60).SelectMany(static i => new[]
+        {
+            $"public|t{i}|id|integer", $"public|t{i}|a|{(i % 2 == 0 ? "text" : "bigint")}", $"public|t{i}|c|numeric",
+        }), rows);
+    }
+
+    [Theory]
+    [InlineData(Directory)]
+    [InlineData(SingleFile)]
     public async Task ShowDdl_TableThatIsNoPartition_ReadsNoParentAndItsIndexes(string mode)
     {
         await using var server = await DeckServer.StartAsync(mode);

@@ -110,6 +110,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to expect acknowledged probe rows to survive and every row to be whole, and documented the modes in
   `docs/server/DURABILITY.md`, `docs/scdb/PRODUCTION_GUIDE.md`, `docs/manual/database.md` and
   `DatabaseConfig.WalDurabilityMode`.
+- **Directory storage: a process kill no longer leaves `meta.dat` empty ([#1289](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1289)):**
+  whole-file writes (`Storage.Write`, `Storage.WriteBytes`, double-encrypted metadata repair, the `.crypto` key bootstrap
+  and rewrap, `.salt`, DDL undo restore and table-file compaction/migration swaps) now write a sibling temporary file,
+  flush it to disk, and replace the destination with an atomic rename, instead of truncating the destination in place
+  with `File.WriteAllBytes`. A killed process therefore leaves the old or the new file, never a 0-byte `meta.dat` that
+  made the next open fail with `DatabasePasswordIncorrectException`. Prepared statements now save metadata only when the
+  statement changes the schema (matching `ExecuteSQL`), removing the metadata rewrite from every prepared INSERT.
+  Opening a directory whose `meta.dat` is empty now reports the empty (0-byte) metadata file instead of implying a wrong
+  password. Pinned by `DirectoryMetadataKillTests` (prepared-insert and CREATE TABLE kill loops, empty-metadata message
+  on encrypted and `NoEncryptMode` databases, prepared metadata save counts, atomic replacement and concurrent
+  `meta.dat` reads, and `.crypto` rewrap).
+- **Chaos/differential SQLite findings (issues #1274–#1280, #1285–#1286):**
+  - **#1274:** `SingleFileDatabase.DisposeAsync()` now rolls back an open transaction before flushing caches, so uncommitted rows do not become durable when a handle is closed without `COMMIT`/`ROLLBACK`.
+  - **#1275:** a select-list alias named `oid`/`rowid`/`_rowid_` (with or without `AS`) is no longer rewritten as a rowid pseudo-column in JOIN queries.
+  - **#1276:** the single-file identifier pattern accepts SQL-standard doubled quotes inside quoted table/column names (`"weird""name"`, `"col""q"`).
+  - **#1277/#1278:** `SqlLiteralScanner.SplitStatement` keeps double-quoted, backticked and bracketed identifiers whole (including spaces, keywords and padded names) instead of splitting on the whitespace inside them.
+  - **#1279:** `SingleFileTable.FindByIndex`/`CreateHashIndex`/`HasHashIndex`/`RemoveHashIndex`/`GetHashIndexStatistics` implement the single-file hash-index API over the authoritative row cache, matching SQL and staying correct across `INSERT`, `UPDATE`, `DELETE`, `ROLLBACK` and reopen; `CREATE INDEX` definitions are honoured.
+  - **#1280:** `GetLastInsertRowId()` is published to the owning single-file database (and directory) after every insert path, returning the explicit/generated rowid instead of `0`.
+  - **#1285:** `COMMIT`/`ROLLBACK` without an active transaction now report `cannot commit/rollback - no transaction is active` on both layouts instead of referring to an internal batch update.
+  - **#1286:** concurrent writers racing `SingleFileStorageProvider.DisposeAsync()` get `ObjectDisposedException`/`OperationCanceledException` instead of an internal `ChannelClosedException`.
+  - Pinned by `ChaosDifferentialFixesTests` (18 cases) and `FindByIndex` coverage on both storage layouts.
+  - Deliberately unchanged multi-dialect/permissive findings: **#1281** strict column typing rejects non-numeric text in an `INTEGER` column in native/PostgreSQL/T-SQL/ANSI mode (SQLite dynamic affinity is a separate dialect); **#1282** the persisted table-directory metadata has a 63-byte identifier limit (matching PostgreSQL's 63-byte limit); **#1283** double-quoted string literals remain supported for SQLite DQS compatibility; **#1284** embedded NULs in .NET string values remain representable without crashing.
+
 - **Single-file concurrent flush integrity:** `SingleFileDatabase.Flush()` and `DisposeAsync()` now hold the
   reentrant `_statementLock` while flushing table caches and persisting auto-increment/vector catalog state, so
   concurrent pooled connections cannot mutate or serialize `SingleFileCatalog`'s dictionaries at the same time.
@@ -118,6 +141,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ArgumentNullException` from `DictionaryOfTKeyTValueConverter.OnWriteResume` via `SingleFileCatalog.Save()`).
   Added `ConcurrentAutoIncrementInserts_WithProviderFlushes_KeepCatalogValid` and
   `Flush_WaitsForStatementLock_BeforeTouchingSharedTablesAndCatalog` in `SingleFileConcurrentWriteTests` (6/6).
+- **Catalog reads of a database with many tables no longer time out.** DB Deck (Passenger's database tool) reads every
+  column with its type through a correlated subquery over `pg_attribute`, `pg_class` and `pg_namespace`. At 50 tables that
+  passed its 60-second limit. Measured in-process: 563 ms at 50 tables and 1,183 ms at 200. Three causes, all in the engine:
+  - The parser copied the rest of the statement for every token, so parsing took time in the square of a statement's
+    length. It now matches in place. Any long statement gains, such as a large `VALUES` list.
+  - A join on the AST path compared every pair of rows. It now hashes the right side on a `column = column` of its ON
+    condition. Only text and whole numbers are hashed, and the whole condition still decides.
+  - A correlated subquery over joined or derived sources read them again for each outer row. It now reads them once when
+    they name nothing of that row, and looks rows up by its equalities. CTEs are still read each time.
+
+  Pinned by `EqualityIndexTests`, which compares each answer with the same query written so that no index applies, on both
+  storage layouts, and by `NpgsqlDeckSchemaObjectsTests.Completion_ColumnsOfSixtyTables_GiveEachColumnItsType`.
 - **AutoMaintenanceService binary compatibility:** restored the published 2.3.22 constructor
   `AutoMaintenanceService(IDatabase, int intervalSeconds = 300, int writeThreshold = 1000)` delegating to the
   extended constructor, so the package API compatibility gate no longer reports `CP0002` during `dotnet pack`.
