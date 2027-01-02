@@ -317,9 +317,8 @@ public sealed class DirectoryMetadataKillTests : IDisposable
         var metaPath = Path.Combine(path, "meta.dat");
         var key = _crypto.DeriveKey(Password, Convert.ToBase64String(File.ReadAllBytes(Path.Combine(path, ".salt"))));
 
-        // Deterministic half of I3: replacement never writes through the destination. With a handle that blocks
-        // replacement, the complete old bytes survive; on Windows the write is refused instead of truncating the
-        // open file in place.
+        // Deterministic half of I3: replacement never writes through the destination. A reader that keeps the
+        // old file open still sees the complete old bytes afterwards, while the path serves the new content.
         var target = Path.Combine(path, "atomic_target.dat");
         var storage = new SharpCoreDB.Services.Storage(_crypto, key, new DatabaseConfig(), null);
         storage.Write(target, "first-content");
@@ -327,20 +326,13 @@ public sealed class DirectoryMetadataKillTests : IDisposable
 
         using (var held = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.ThrowsAny<Exception>(() => storage.Write(target, "second-content"));
-                Assert.Equal(firstBytes, File.ReadAllBytes(target));
-            }
-            else
-            {
-                storage.Write(target, "second-content");
-                held.Position = 0;
-                var heldBytes = new byte[held.Length];
-                held.ReadExactly(heldBytes);
-                Assert.Equal(firstBytes, heldBytes);
-            }
+            storage.Write(target, "second-content");
+            held.Position = 0;
+            var heldBytes = new byte[held.Length];
+            held.ReadExactly(heldBytes);
+            Assert.Equal(firstBytes, heldBytes);
         }
+        Assert.Equal("second-content", storage.Read(target));
 
         storage.Write(target, "third-content");
         Assert.Equal("third-content", storage.Read(target));
@@ -414,6 +406,62 @@ public sealed class DirectoryMetadataKillTests : IDisposable
         }
 
         Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void CreateTable_WithMetaDatHeldOpenByReader_SucceedsAndReaderKeepsOldBytes()
+    {
+        var path = NewDatabasePath("meta_reader");
+        using (var db = (Database)_factory.Create(path, Password))
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+            var metaPath = Path.Combine(path, "meta.dat");
+
+            byte[] before;
+            using (var reader = new FileStream(metaPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                before = new byte[reader.Length];
+                reader.ReadExactly(before);
+
+                // On Windows the rename cannot replace the open meta.dat; the ReplaceFile fallback must let the
+                // CREATE TABLE complete without throwing while the reader stays on its old handle.
+                db.ExecuteSQL("CREATE TABLE u (id INTEGER PRIMARY KEY)");
+
+                reader.Position = 0;
+                var after = new byte[reader.Length];
+                reader.ReadExactly(after);
+                Assert.Equal(before, after);
+            }
+        }
+
+        using var reopened = (Database)_factory.Create(path, Password);
+        Assert.Contains(reopened.GetTables(), table => string.Equals(table.Name, "u", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void OpeningDatabaseForWriting_RemovesStaleAtomicTemporaryFiles()
+    {
+        var path = NewDatabasePath("stale_temps");
+        using (var db = (Database)_factory.Create(path, Password))
+        {
+            db.ExecuteSQL("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+        }
+
+        var staleMeta = Path.Combine(path, $"meta.dat.{Guid.NewGuid():N}.tmp");
+        var staleUsers = Path.Combine(path, $"users.json.{Guid.NewGuid():N}.tmp");
+        var unrelatedTemp = Path.Combine(path, "notes.tmp");
+        File.WriteAllText(staleMeta, "stale");
+        File.WriteAllText(staleUsers, "stale");
+        File.WriteAllText(unrelatedTemp, "kept");
+
+        using (var reopened = (Database)_factory.Create(path, Password))
+        {
+            Assert.Empty(reopened.ExecuteQuery("SELECT id FROM t", new Dictionary<string, object?>()));
+        }
+
+        Assert.False(File.Exists(staleMeta));
+        Assert.False(File.Exists(staleUsers));
+        Assert.True(File.Exists(unrelatedTemp));
     }
 
     [Fact]

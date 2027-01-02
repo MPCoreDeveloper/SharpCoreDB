@@ -101,9 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made the next open fail with `DatabasePasswordIncorrectException`. Prepared statements now save metadata only when the
   statement changes the schema (matching `ExecuteSQL`), removing the metadata rewrite from every prepared INSERT.
   Opening a directory whose `meta.dat` is empty now reports the empty (0-byte) metadata file instead of implying a wrong
-  password. Pinned by `DirectoryMetadataKillTests` (prepared-insert and CREATE TABLE kill loops, empty-metadata message
+  password. On Windows, a destination held open by a delete-sharing reader falls back from `MoveFileEx` to `ReplaceFile`
+  so `CREATE TABLE` completes, and opening a database for writing removes stale sibling `*.tmp` files left by a killed
+  writer. Pinned by `DirectoryMetadataKillTests` (prepared-insert and CREATE TABLE kill loops, empty-metadata message
   on encrypted and `NoEncryptMode` databases, prepared metadata save counts, atomic replacement and concurrent
-  `meta.dat` reads, and `.crypto` rewrap).
+  `meta.dat` reads, open-reader replacement, stale temporary cleanup, and `.crypto` rewrap).
 - **Chaos/differential SQLite findings (issues #1274–#1280, #1285–#1286):**
   - **#1274:** `SingleFileDatabase.DisposeAsync()` now rolls back an open transaction before flushing caches, so uncommitted rows do not become durable when a handle is closed without `COMMIT`/`ROLLBACK`.
   - **#1275:** a select-list alias named `oid`/`rowid`/`_rowid_` (with or without `AS`) is no longer rewritten as a rowid pseudo-column in JOIN queries.
