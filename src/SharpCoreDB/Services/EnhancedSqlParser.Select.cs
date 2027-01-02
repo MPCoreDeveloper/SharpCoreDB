@@ -781,10 +781,7 @@ public partial class EnhancedSqlParser
             }
 
             // Scalar MIN/MAX with 2+ arguments — parse as function expression before aggregate check
-            var scalarMinMaxCheck = Regex.Match(
-                _sql.Substring(_position),
-                @"^\s*(MIN|MAX)\s*\(\s*[a-zA-Z_]\w*\s*,",
-                RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var scalarMinMaxCheck = MatchAhead(@"^\s*(MIN|MAX)\s*\(\s*[a-zA-Z_]\w*\s*,", RegexOptions.IgnoreCase);
             if (scalarMinMaxCheck.Success)
             {
                 var funcExpr = ParseFunctionCall();
@@ -799,10 +796,7 @@ public partial class EnhancedSqlParser
             }
 
             // Check for aggregate function
-            var funcMatch = Regex.Match(
-                _sql.Substring(_position),
-                @"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|LISTAGG|JSON_GROUP_ARRAY|JSON_GROUP_OBJECT|TOTAL)\s*\(",
-                RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            var funcMatch = MatchAhead(@"^\s*(COUNT|SUM|AVG|MIN|MAX|STDDEV|STDDEV_SAMP|STDDEV_POP|VAR|VARIANCE|VAR_SAMP|VAR_POP|MEDIAN|PERCENTILE|MODE|CORR|CORRELATION|COVAR|COVARIANCE|COVAR_SAMP|COVAR_POP|GROUP_CONCAT|STRING_AGG|LISTAGG|JSON_GROUP_ARRAY|JSON_GROUP_OBJECT|TOTAL)\s*\(", RegexOptions.IgnoreCase);
 
             if (funcMatch.Success)
             {
@@ -1089,7 +1083,7 @@ public partial class EnhancedSqlParser
     private bool TryParseLeadingExpressionItem(ColumnNode column)
     {
         bool startsWithCase = PeekKeyword()?.ToUpperInvariant() == "CASE";
-        var aggregate = startsWithCase ? Match.Empty : AggregateCallHead.Match(_sql[_position..]);
+        var aggregate = startsWithCase ? Match.Empty : AggregateCallHead.Match(_sql, _position, _sql.Length - _position);
         return (startsWithCase || (aggregate.Success && !AggregateArgumentIsColumn(aggregate.Length))) &&
                TryParseExpressionItem(column);
     }
@@ -1588,11 +1582,7 @@ public partial class EnhancedSqlParser
     /// <returns>The type as written, trimmed; empty when there is none.</returns>
     private string ConsumeJsonTableType()
     {
-        var match = Regex.Match(
-            _sql[_position..],
-            @"^\s*(?:[A-Za-z_]\w*(?:\s+(?:PRECISION|VARYING|OBJECT))?(?:\s*\([^)]*\))?)",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*(?:[A-Za-z_]\w*(?:\s+(?:PRECISION|VARYING|OBJECT))?(?:\s*\([^)]*\))?)", RegexOptions.IgnoreCase);
         if (!match.Success)
         {
             return string.Empty;
@@ -1606,8 +1596,7 @@ public partial class EnhancedSqlParser
     /// <returns>The path text, unescaped.</returns>
     private string ReadJsonTablePathText()
     {
-        var match = Regex.Match(
-            _sql[_position..], @"^\s*'((?:[^']|'')*)'", RegexOptions.None, TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*'((?:[^']|'')*)'", RegexOptions.None);
         if (!match.Success)
         {
             RecordError("Expected a path string literal in JSON_TABLE");
@@ -1738,11 +1727,7 @@ public partial class EnhancedSqlParser
     /// <returns>The path text, or <see langword="null"/> when no string literal follows.</returns>
     private string? ConsumeOpenJsonPath()
     {
-        var match = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*N?'((?:[^']|'')*)'",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
+        var match = MatchAhead(@"^\s*N?'((?:[^']|'')*)'", RegexOptions.IgnoreCase);
         if (!match.Success)
         {
             return null;
@@ -1982,11 +1967,7 @@ public partial class EnhancedSqlParser
     /// <summary>Consumes a leading <c>ROLLUP(</c>, <c>CUBE(</c> or <c>GROUPING SETS (</c> and returns its keyword.</summary>
     private string? MatchGroupingConstruct()
     {
-        var construct = Regex.Match(
-            _sql.Substring(_position),
-            @"^\s*(ROLLUP|CUBE|GROUPING\s+SETS)\s*\(",
-            RegexOptions.IgnoreCase,
-            TimeSpan.FromSeconds(1));
+        var construct = MatchAhead(@"^\s*(ROLLUP|CUBE|GROUPING\s+SETS)\s*\(", RegexOptions.IgnoreCase);
         if (!construct.Success)
         {
             return null;
@@ -2334,7 +2315,7 @@ public partial class EnhancedSqlParser
             do
             {
                 // Peek ahead to check if it's a numeric column position
-                var numMatch = Regex.Match(_sql[_position..], @"^\s*(\d+)", RegexOptions.None, TimeSpan.FromSeconds(1));
+                var numMatch = MatchAhead(@"^\s*(\d+)", RegexOptions.None);
                 if (numMatch.Success && int.TryParse(numMatch.Groups[1].Value, out var ordinal))
                 {
                     _position += numMatch.Length;

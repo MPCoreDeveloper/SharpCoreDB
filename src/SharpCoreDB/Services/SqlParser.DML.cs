@@ -7004,7 +7004,8 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         List<Dictionary<string, object>> sourceRows;
         bool whereApplied = false;
         if (outerRow is not null && selectNode.Where?.Condition is { } correlatedCondition &&
-            TryFilterByAutoIndex(selectNode, correlatedCondition, outerRow, out var indexedRows))
+            (TryFilterByAutoIndex(selectNode, correlatedCondition, outerRow, out var indexedRows) ||
+                TryFilterStandaloneSources(selectNode, correlatedCondition, outerRow, out indexedRows)))
         {
             sourceRows = indexedRows;
             whereApplied = true;
@@ -8393,9 +8394,10 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         ExpressionNode? onCondition)
     {
         var output = new List<Dictionary<string, object>>();
+        var candidates = JoinCandidates(left, right, onCondition);
         foreach (var leftRow in left)
         {
-            foreach (var rightRow in right)
+            foreach (var rightRow in RowsAt(right, candidates(leftRow)))
             {
                 var merged = MergeRows(leftRow, rightRow);
                 if (onCondition is null || EvaluateJoinCondition(onCondition, merged))
@@ -8412,10 +8414,11 @@ internal sealed partial class AstExecutor : ISqlVisitor<List<Dictionary<string, 
         Dictionary<string, object>? rightNullTemplate = null)
     {
         var output = new List<Dictionary<string, object>>();
+        var candidates = JoinCandidates(left, right, onCondition);
         foreach (var leftRow in left)
         {
             bool matched = false;
-            foreach (var rightRow in right)
+            foreach (var rightRow in RowsAt(right, candidates(leftRow)))
             {
                 var merged = MergeRows(leftRow, rightRow);
                 if (onCondition is null || EvaluateJoinCondition(onCondition, merged))
