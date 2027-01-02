@@ -1,8 +1,8 @@
 # SharpCoreDB Project Status
 
-**Version:** 2.3.23 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
-**Status:** ✅ v2.3.23 release (2027-01-01) · ✅ all 38 issues #1181–#1222 closed (PR #1225) · ✅ documentation audit merged (PR #1226) · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
-**Last Updated:** January 1, 2027
+**Version:** 2.3.24 (`master`, net11.0 / C# 15) · 2.0.0.3 (net10.0 / C# 14 stable, parked on `release/v2.0`)
+**Status:** ✅ v2.3.24 release (2027-01-02) · ✅ p1 durability fixes #1287/#1289 confirmed by the reporter · ✅ change notifications, cross-node fan-out, change-feed bridge, automatic maintenance, DELETE slot reuse and SIMD VNNI/SVE2 · ✅ SonarCloud gate OK · ✅ v2.0 stable line parked on `release/v2.0` · ✅ Performance-first line
+**Last Updated:** January 2, 2027
 
 **Definition of done:** this project — like every project in this repository — is finished only when **Sonar is green**:
 the SonarCloud quality gate `OK` on every condition, `security` / `reliability` / `maintainability` all at **A**, **0
@@ -21,7 +21,24 @@ registry now resolves exact names from its untainted entries, with the same ordi
 change (`src/SharpCoreDB.Server.Core/DatabaseRegistry.cs`, PR #1111). Earlier, 2.3.12 had cleared four real security
 sinks — see [`quality/SONAR_AND_COVERAGE.md`](quality/SONAR_AND_COVERAGE.md) › *State 2026-12-29* and *State 2026-12-12*.
 
-**2.3.23 release (2027-01-01, scheduled release PR + PR #1225 fix sweep + PR #1226 documentation audit).**
+**2.3.24 release (2027-01-02).** A reliability and feature release on the .NET 11 / C# 15 line:
+
+- **Crash durability (p1):** single-file `FullSync` statements are durable flush points (#1287) and directory
+  whole-file metadata writes use an atomic temporary-file replace, so a killed process can no longer leave an empty
+  `meta.dat` (#1289); the reporter (CastleSoft) confirmed both fixes across kill matrices (100/100 acknowledged rows
+  kept; 0/320 unopenable databases).
+- **Change notifications and streaming:** optional, off-by-default server change notifications with gRPC/WebSocket/
+  PostgreSQL-wire subscriptions and resume tokens (#1230–#1243), TLS-only cross-node fan-out (#1244–#1249) and the
+  EventSourcing/CQRS/Projections change-feed bridge (#1250–#1254).
+- **Storage, maintenance and performance:** opt-in DELETE slot reuse and PageBased metrics (#1260–#1264), optional
+  automatic maintenance with guarded VACUUM and adaptive index plans (#1267–#1272), single-file concurrent flush
+  integrity, and faster catalog reads of many tables.
+- **SIMD and SQL details:** AVX-VNNI/AVX-512 VNNI/SVE2 quantized kernels and SVE2/NEON binary Hamming (#1255);
+  chaos/differential SQLite fixes (#1274–#1280, #1285–#1286) and the JS client `glob` security bump.
+
+The SonarCloud gate on `master` is `OK` (read 2027-01-02) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.24]`.
+
+**The previous release was `2.3.23` (2027-01-01, scheduled release PR + PR #1225 fix sweep + PR #1226 documentation audit).**
 Issues #1181–#1222 are fixed, regression-tested and closed: Graph edge-table traversal and GraphRAG
 validation/idempotent init; FullTextIndex duplicate ids; distributed 2PC prepare/commit, replica/shard validation;
 embedded backup snapshot re-keying/counts and atomic temporary-target copies; Serilog sink database ownership;
@@ -446,8 +463,12 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
 - ✅ `#122` Runtime tenant database provisioning APIs (gRPC + REST) — completed and closed.
 - ✅ `#121` Tenant catalog in master database for SaaS lifecycle metadata — completed and closed.
 
-## Roadmap / TODO (v2.3.23)
+## Roadmap / TODO (v2.3.24)
 
+- [ ] **PostgreSQL single-file parity wave (filed 2027-01-02, issues #1294–#1313)** — open p1/p2 reports covering
+  transaction, error-contract and parameter parity (#1295, #1299–#1301), type-system parity (#1297, #1304–#1307,
+  #1309–#1310, #1312), dialect/UPSERT parity (#1296, #1302, #1303, #1308, #1311), catalog/ORM compatibility
+  (#1298, #1313) and the pgvector/tsvector roadmap item (#1294).
 - [x] **Close UPDATE/DELETE gap vs SQLite — delivered by Spec 019 epic #1116** (v2.3.22 provisional
   fair-PK product-default encrypted arm: INSERT **1.14x**, READ **1.04x**, UPDATE **1.09x**, DELETE **1.79x**
   same-run SQLite; see [`manual/performance.md`](manual/performance.md) §7.1/§7.14 and
@@ -465,13 +486,14 @@ The **v2.0 stable packages (`2.0.0.3`)** are the net10.0 / C# 14 line, parked on
     current §7.14 measurements.
   - ✅ **Deferred index maintenance on bulk DELETE (since 2.1.0-RC.3)** — the contiguous bulk-delete fast
     path honours the deferred-index default; this is the lever that closed the DELETE column.
-  - [ ] Storage-level DELETE reuse (free-slot reuse / compaction on PageBased deletes) — design-only
-    owner-gated note (T028), not implemented; durability/WAL semantics unchanged.
+  - [x] Storage-level DELETE reuse (opt-in) — `DatabaseConfig.EnableSlotReuse` recycles exact-size deleted
+    append-only slots from an in-memory tombstone-derived free list with no format change (2.3.24, #1261–#1264);
+    durability/WAL semantics unchanged; PageBased slot reuse remains the owner-gated T028 note.
   - [x] **INSERT deficit on the fair-PK shape** — addressed in Spec 019 T013–T017 (auto PK hash index
     removal, key-slice reuse/capacity, validation plan; provisional fair-PK INSERT 1.14x SQLite); the
     original plan is in `docs/performance/INSERT_UPDATE_PERFORMANCE_PLAN.md` §11.
-  - [ ] **PageBased UPDATE** — still open; profiled in the spec 019 T028 design-only note, needs the
-    same instrumentation the append-only batch path has. Fixed-width default is deliberately unchanged.
+  - [ ] **PageBased UPDATE** — still open; the instrumentation landed in 2.3.24 (`StorageEngineMetrics.CustomMetrics`
+    in-place/relocation/delete/cache metrics, #1264) and PageBased stays opt-in; the fixed-width default is deliberately unchanged.
 - [ ] **.NET 11 / C# 15 line** — adopted as `master` since 2.1.0; Runtime Async ✅, optional Zstandard
   compression ✅ (`DatabaseOptions.BlockCompression = BlockCompressionMode.Zstd`, in-box .NET 11
   `ZstandardStream`, header-recorded mode enforced on open); AVX-VNNI/AVX-512 VNNI and ARM64

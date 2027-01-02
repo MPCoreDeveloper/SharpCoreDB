@@ -2,9 +2,14 @@
 
 Entity Framework Core 10 provider for `SharpCoreDB`.
 
-**Version:** `v2.3.23`
+**Version:** `v2.3.24`
 **Target framework:** `.NET 11`
 **Status:** Production-ready provider package
+
+## Patch updates in v2.3.24
+
+-  **Inherits the engine changes of SharpCoreDB v2.3.24**: single-file `FullSync` and directory `meta.dat` durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity, faster catalog reads, and the optional automatic maintenance, change notifications, cross-node fan-out, change-feed bridge, DELETE slot reuse and SIMD VNNI/SVE2 kernels.
+-  Aligned package metadata and version references to the synchronized 2.3.24 release line.
 
 ## Patch updates in v2.3.23
 
@@ -44,7 +49,7 @@ by `tests/SharpCoreDB.EntityFrameworkCore.Tests` only.
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.23
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.24
 ```
 
 ## Migrations

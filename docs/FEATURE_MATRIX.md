@@ -1,6 +1,6 @@
-# SharpCoreDB Feature Matrix (2.3.23)
+# SharpCoreDB Feature Matrix (2.3.24)
 
-> Consolidated feature coverage by package. The **published** release is **2.3.23** (`master`, net11.0 / C# 15); the
+> Consolidated feature coverage by package. The **published** release is **2.3.24** (`master`, net11.0 / C# 15); the
 > v2.0.x record is the parked net10.0 / C# 14 line on `release/v2.0`.
 > Status measured 2026-12-30 on `master` (Release build, CI filter): core suite **10 966 / 0 failed / 1 skipped**
 > (coverage **65.48%** over five suites, floor 18%); Functional **99 / 0**; the other package suites as last measured:
@@ -10,21 +10,22 @@
 > **13 924 tests across the suites at their own measurement dates, 0 failed**;
 > `SharpCoreDB.CI.slnf` **0 errors** · Native AOT smoke verified (exit 0) · no deprecated, vulnerable or outdated
 > package in `SharpCoreDB.sln`.
-> Unreleased after 2.3.23: optional automatic maintenance (epic #1272) is available with `AutoVacuum` off by
-> default, guarded full/incremental VACUUM, crash recovery, real `AutoMaintenanceService`, observability fields on
-> `StorageStatistics` and an opt-in `AdaptiveIndexManager` maintenance plan; the optional secure change
-> notification service (epic #1230) adds commit-time gRPC/WebSocket subscriptions, client SDK streams, resume
-> tokens and PostgreSQL `scdb_changes_<table>` auto-NOTIFY channels, off by default under
-> `Notifications:Enabled` (see `CHANGELOG.md` › Unreleased and `docs/server/CHANGE_NOTIFICATIONS.md`). Optional
-> DELETE slot reuse (`DatabaseConfig.EnableSlotReuse`, default off) recycles exact-size deleted append-only slots
-> from an in-memory tombstone-derived free list with no format change; paired churn benchmark shows 11.23x/11.57x
-> throughput (encrypted/NoEncrypt) and zero file growth, while PageBased stays opt-in after the UPDATE evaluation
-> ([`docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`](performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md)). Optional
-> cross-node fan-out (epic #1244) propagates committed changes over TLS peer streams with origin/commit-sequence
-> de-duplication and resume, and the optional EventSourcing/Projections packages bridge change notifications into
-> ordered event-store entries with persistent checkpoints, projection catch-up and rebuild (see
-> `docs/server/CROSS_NODE_FAN_OUT.md` and `docs/cqrs/CHANGE_FEED_BRIDGE.md`).
-> **2.3.23** is an issue-care, reliability and documentation release: issues #1181–#1184 and #1186–#1222 are fixed,
+> **2.3.24** is a reliability and feature release: single-file `FullSync` statements are durable flush points
+> (#1287) and directory metadata replacement is atomic (#1289), fixing both p1 data-loss reports; the
+> chaos/differential SQLite fixes (#1274–#1280, #1285–#1286), single-file concurrent flush integrity and faster
+> catalog reads land beside the optional new capabilities — automatic maintenance (epic #1272: `AutoVacuum` off by
+> default, guarded full/incremental VACUUM, crash recovery, real `AutoMaintenanceService`, `StorageStatistics`
+> observability and opt-in `AdaptiveIndexManager` maintenance plans), the secure change notification service
+> (epic #1230: commit-time gRPC/WebSocket subscriptions, client SDK streams, resume tokens and PostgreSQL
+> `scdb_changes_<table>` auto-NOTIFY channels, off by default under `Notifications:Enabled`; see
+> `docs/server/CHANGE_NOTIFICATIONS.md`), cross-node fan-out (epic #1244: TLS peer streams with
+> origin/commit-sequence de-duplication and resume; `docs/server/CROSS_NODE_FAN_OUT.md`), the EventSourcing/Projections
+> change-feed bridge (epic #1250: ordered event-store entries with persistent checkpoints, projection catch-up and
+> rebuild; `docs/cqrs/CHANGE_FEED_BRIDGE.md`), opt-in DELETE slot reuse (`DatabaseConfig.EnableSlotReuse`, default off:
+> 11.23x/11.57x churn throughput encrypted/NoEncrypt with zero file growth while PageBased stays opt-in after the
+> UPDATE evaluation — [`docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`](performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md))
+> and SIMD VNNI/SVE2 quantized kernels (#1255) — see [`CHANGELOG.md`](CHANGELOG.md) › `[2.3.24]`.
+> **2.3.23** was an issue-care, reliability and documentation release: issues #1181–#1184 and #1186–#1222 are fixed,
 > regression-tested and closed (Graph/GraphRAG/FullTextIndex, distributed 2PC and shard validation, backup snapshot
 > re-keying and atomic copies, Serilog ownership, Functional SQL, analytics overflow, tokenizer/Error/password-hasher/
 > truncation fixes, outbox ids/retries, directory single-writer enforcement, Provider.Sync metadata/crash recovery,
@@ -122,13 +123,13 @@
 > enforced). The measured matrix, with the remaining known gap (`JOIN` against a view):
 > [`docs/storage/SINGLE_FILE_SQL_LIMITATIONS.md`](storage/SINGLE_FILE_SQL_LIMITATIONS.md).
 
-## Performance (v2.3.23 provisional fair-PK headline)
+## Performance (v2.3.24 provisional fair-PK headline)
 
 Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, warm-up + median of three
 16-rep runs on a **NOISY ARM64 box** (paired medians, provisional — see the caveats and ranges in the
 [Performance Guide](manual/performance.md) §7.1/§7.14):
 
-| Operation | SharpCoreDB v2.3.23 | Same-run SQLite | Paired ratio |
+| Operation | SharpCoreDB v2.3.24 | Same-run SQLite | Paired ratio |
 |-----------|--------------------:|----------------:|-------------:|
 | INSERT | 836,740 ops/s | 744,521 ops/s | **1.14x** |
 | READ | 624,367 ops/s | 623,029 ops/s | **1.04x** |
@@ -140,7 +141,7 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 > Spec 019 also delivered parameterized UPDATE ~470 → ~37k ops/s, parameterized DELETE ~3.4k → ~43.6k ops/s,
 > deleted-key point reads ~387 ms → ~2.4 ms and mixed 70R/20U/10D 0.0039x → 0.1687x SQLite provisionally.
 
-## Engine fast paths (current v2.3.23 line)
+## Engine fast paths (current v2.3.24 line)
 
 | Capability | Detail |
 |------------|--------|
@@ -151,6 +152,9 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 | Compiled regexes | Batch UPDATE/DELETE parsing, provider fast paths |
 | SIMD numeric WHERE | `Vector<T>` batch filters for Integer/Long columns |
 | SIMD quantized kernels (epic #1255) | `QuantizedDotProduct` int8/uint8 dot products with AVX-VNNI / AVX-512 VNNI (x64, runtime-dispatched; hardware verification pending) and ARM64 SVE2 `SDOT`/`UDOT` + NEON fallback; `BinaryQuantizer.HammingDistance` gains SVE2/NEON popcount from 64 bytes. Ratio benchmarks and parity tests in [`docs/performance/SIMD_VNNI_SVE2.md`](performance/SIMD_VNNI_SVE2.md) |
+| `DatabaseConfig.EnableSlotReuse` (epic #1260) | Opt-in reuse of exact-size deleted append-only slots from an in-memory tombstone-derived free list, no on-disk format change; 11.23x encrypted / 11.57x `NoEncryptMode` churn throughput with 0 B growth; PageBased stays opt-in ([verdict](performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md)) |
+| Automatic maintenance (epic #1272) | `AutoVacuum`/`AutoVacuumMode`/`FragmentationThreshold` after a completed durable flush; guarded full/incremental VACUUM (16 MiB file floor, 1 MiB free-space floor, 2x headroom), crash recovery, `AutoMaintenanceService`, `StorageStatistics` observability and opt-in `AdaptiveIndexManager` plans |
+| Change notifications and fan-out (epics #1230, #1244) | Off-by-default server change feed over gRPC streaming, HTTPS WebSocket and PostgreSQL-wire `scdb_changes_<table>` NOTIFY channels with resume tokens and backpressure, plus TLS-only cross-node peer fan-out with origin/commit-sequence de-duplication |
 | Keyed `HashIndex.Add/Remove` | No full row copies on index maintenance |
 | `LookupPositionsUnsafe` | No-copy position lookup with explicit write-lock contract |
 | Cached `IGraphRagProvider` DI | No per-call `GetService` in `GetSharedSqlParser` |
@@ -161,7 +165,7 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 
 | Capability | Detail |
 |------------|--------|
-| Index DDL | `CREATE [UNIQUE] [NON]CLUSTERED INDEX … INCLUDE (…) WHERE <predicate> WITH (…) ON [filegroup]`, `DROP INDEX … ON t`, `ALTER INDEX … REBUILD/REORGANIZE` (no-ops), filtered indexes (the predicate is recorded and a `UNIQUE` filter is enforced over the rows it selects only), `CREATE CLUSTERED INDEX` refused (the primary key is the one ordered index) |
+| Index DDL | `CREATE [UNIQUE] [NON]CLUSTERED INDEX … INCLUDE (…) WHERE <predicate> WITH (…) ON [filegroup]`, `DROP INDEX … ON t`, `ALTER INDEX … REBUILD/REORGANIZE` (executes the rebuild hook on directory tables since 2.3.24), filtered indexes (the predicate is recorded and a `UNIQUE` filter is enforced over the rows it selects only), `CREATE CLUSTERED INDEX` refused (the primary key is the one ordered index) |
 | Index catalogue | `sys.indexes` in SQL Server's vocabulary (`index_id` 1 clustered key, 2.. nonclustered, 0 heap), `sys.index_columns` (`key_ordinal`, `is_included_column`), `sys.key_constraints`, `OBJECT_NAME`/`COL_NAME`, `EXEC sp_helpindex 't'` |
 | Constraint DDL | `PRIMARY KEY [NON]CLUSTERED`, `UNIQUE [NON]CLUSTERED`, per-column `ASC`/`DESC`, declared `CONSTRAINT [name]`, trailing `WITH (…) ON [PRIMARY]` through the `CREATE INDEX` option allow-list |
 | Script preamble | `SET NOCOUNT`/`ANSI_NULLS`/`QUOTED_IDENTIFIER`/`ANSI_PADDING`/`ANSI_WARNINGS`/`ARITHABORT`/`CONCAT_NULL_YIELDS_NULL`/`NUMERIC_ROUNDABORT`/`XACT_ABORT`/`STATISTICS IO|TIME`/`DATEFORMAT ymd` (the `OFF` spellings that would change an answer are refused), `USE [db]`, `SET IDENTITY_INSERT t ON|OFF` honoured per session (Msg 544/8101/8107 wording), `GO` batches, `BEGIN`/`COMMIT`/`ROLLBACK TRAN` |
@@ -264,11 +268,11 @@ Fair-PK comparative harness, product-default encrypted arm vs same-run SQLite, w
 
 ## Quality and compatibility summary
 
-- **10 966 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-30) at 2.3.23
+- **10 966 core tests / 0 failures / 0 errors / 1 skipped** through the CI filter on `master` (2026-12-30, 2.3.23 line)
 - **Native AOT smoke test** publishes and runs successfully (CREATE/INSERT/query/StructRow/reopen, exit 0)
 - 2.x is **drop-in backward compatible** with 1.9.x — no public API breaking changes; 2.3.x add
   members and proto fields, they remove none
-- **.NET 11 / C# 15 is the `master` line (2.3.23)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
+- **.NET 11 / C# 15 is the `master` line (2.3.24)**; .NET 10 / C# 14 is the parked v2.0.x line on `release/v2.0`
 - **A studio consumes it end to end:** SCDMS pins the 2.3.x packages and every contract it advertises is verified —
   see [`SCDMS.md`](SCDMS.md)
 

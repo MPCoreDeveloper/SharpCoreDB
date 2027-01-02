@@ -1,11 +1,11 @@
 # SharpCoreDB Documentation
 
-This folder contains the maintained documentation set for SharpCoreDB (`v2.3.23`).
+This folder contains the maintained documentation set for SharpCoreDB (`v2.3.24`).
 
 ## Start Here
 
 - `manual/README.md` — **Manual index** — the full feature manual with an index of every capability
-- `manual/performance.md` — **Performance Guide** — when SharpCoreDB is fastest, with current v2.3.23 provisional fair-PK numbers (§7.1/§7.14) and code examples
+- `manual/performance.md` — **Performance Guide** — when SharpCoreDB is fastest, with current v2.3.24 provisional fair-PK numbers (§7.1/§7.14) and code examples
 - `INDEX.md` - Canonical documentation index.
 - `FEATURE_MATRIX.md` - Consolidated feature coverage by package.
 - `../CONFORMANCE.md` - Declared ANSI SQL conformance profile (Core areas + optional packages, gated by `ConformanceProfileTests`).

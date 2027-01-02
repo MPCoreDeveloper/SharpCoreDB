@@ -1,8 +1,11 @@
-# SharpCoreDB.Client 2.3.23
+# SharpCoreDB.Client 2.3.24
 .NET client library for `SharpCoreDB.Server` — the gRPC connection a studio, a service or a test harness uses.
 
 ## What's new in 2.3.x
 
+- **Change notifications (2.3.24)** — `SubscribeAsync`, `SubscribeQueryAsync`, `OnChange` and `UnsubscribeAsync` consume the
+  server change notifications described in `docs/server/CHANGE_NOTIFICATIONS.md` over gRPC streaming and WebSocket with
+  resume tokens and backpressure (#1230-#1243).
 - **A graceful close ends the session (2.3.6)** — `CloseAsync`/`DisposeAsync` send a best-effort `Disconnect`
   before dropping the channel, so the storage transaction the session held is released immediately instead of
   waiting for the 30-minute reaper. A client that truly vanishes is still reclaimed by that reaper.
@@ -37,7 +40,7 @@
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Client --version 2.3.23
+dotnet add package SharpCoreDB.Client --version 2.3.24
 ```
 
 ## Documentation

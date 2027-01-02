@@ -2,13 +2,13 @@
 
 Advanced analytics extension for `SharpCoreDB`.
 
-**Version:** `v2.3.23`
+**Version:** `v2.3.24`
 **Package:** `SharpCoreDB.Analytics`
 
-## Patch updates in v2.3.23
+## Patch updates in v2.3.24
 
--  **Aligned package metadata and version references to the synchronized 2.3.23 release line.**
--  Inherits the core 2.3.23 changes: the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit.
+-  **Aligned package metadata and version references to the synchronized 2.3.24 release line.**
+-  Inherits the core 2.3.24 changes: the single-file FullSync and directory meta.dat durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity and faster catalog reads, plus the optional new capabilities - automatic maintenance (#1272), secure change notifications (#1230), cross-node fan-out (#1244), the EventSourcing/Projections change-feed bridge (#1250), DELETE slot reuse (#1260) and SIMD VNNI/SVE2 kernels (#1255).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
@@ -18,17 +18,17 @@ Advanced analytics extension for `SharpCoreDB`.
 - Time-series and OLAP-oriented helpers
 - SIMD-friendly execution for high-throughput analytics workloads
 
-## Changes in v2.3.23
+## Changes in v2.3.24
 
-- Package version synchronized to `v2.3.23`
+- Package version synchronized to `v2.3.24`
 - Analytics docs aligned with production feature set
-- Inherits the engine, wire and EF Core improvements of SharpCoreDB v2.3.23
+-  Inherits the core 2.3.24 changes: the single-file FullSync and directory meta.dat durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity and faster catalog reads, plus the optional new capabilities - automatic maintenance (#1272), secure change notifications (#1230), cross-node fan-out (#1244), the EventSourcing/Projections change-feed bridge (#1250), DELETE slot reuse (#1260) and SIMD VNNI/SVE2 kernels (#1255).
 - No intended breaking changes from v1.5.0
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Analytics --version 2.3.23
+dotnet add package SharpCoreDB.Analytics --version 2.3.24
 ```
 
 ## Documentation

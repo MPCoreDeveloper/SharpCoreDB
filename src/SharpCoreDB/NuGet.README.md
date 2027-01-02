@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB --version 2.3.24
 ```
 
 ```csharp
@@ -101,16 +101,17 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.23 (2026-12-29)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.24 (2027-01-02)** — the .NET 11 / C# 15 line on `master`.
 
-A security, compatibility and provider release:
+A reliability and feature release:
 
-- **PostgreSQL-wire security hardening** — TLS and password authentication are required before startup (GHSA-7fhm-ff59-2gx2), SCRAM-SHA-256 is supported, role / tenant / database-grant authorization and RLS-safe catalog routing are enforced (GHSA-xxm7-gph5-rvqp), and a single-file wire `ROLLBACK` discards the transaction's writes and DDL.
-- **SQL/JSON, SQLite parity and durability** — JSON constructors, accessors, aggregates, path indexes and table-valued `json_each`/`json_tree`, plus ANSI and T-SQL JSON spellings; one `WHERE` evaluator across both layouts, DDL in transactions, trailing-semicolon and predicate fixes; single-file rollback and registry-flush race fixes (#970).
-- **EF Core 11 provider parity** — JSON columns (`ToJson`), SQL/JSON translations, vector mapping and search, temporal/complex-type mappings, ordered string aggregation and the migrations generator.
-- **Indexing, search and T-SQL** — persisted/configured DiskANN indexes with optional sq8 traversal, vector-index maintenance and filtered graph queries, covering and filtered B-tree indexes with index-usage statistics, and broad T-SQL syntax/function/catalog parity.
+- **Crash durability fixes (p1)** — single-file `FullSync` statements are now durable flush points (#1287) and directory metadata is written through an atomic temporary-file replace, so a process kill can no longer leave `meta.dat` empty (#1289); both fixes were confirmed by the reporter across kill matrices.
+- **Change notifications and event streaming** — an opt-in, off-by-default server change feed with gRPC, WebSocket and PostgreSQL-wire subscriptions, resume tokens and `scdb_changes_<table>` NOTIFY channels (#1230–#1243), TLS-only cross-node fan-out (#1244–#1249), and the EventSourcing/CQRS/Projections change-feed bridge with persistent checkpoints and projection rebuild (#1250–#1254).
+- **Storage and maintenance** — opt-in DELETE slot reuse (`DatabaseConfig.EnableSlotReuse`, 11.23x/11.57x churn throughput, zero file growth; #1260–#1264), optional automatic maintenance with guarded full/incremental VACUUM and adaptive index maintenance plans (#1267–#1272), and a parser/hash-join/correlated-subquery pass so catalog reads of many tables no longer time out.
+- **SIMD kernels** — quantized int8/uint8 dot-product kernels for AVX-VNNI, AVX-512 VNNI and ARM64 SVE2 `SDOT`/`UDOT`, plus an SVE2/NEON binary Hamming kernel (#1255).
+- **SQL details** — chaos/differential SQLite fixes (#1274–#1280, #1285–#1286) and single-file concurrent flush integrity.
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.21 (2026-12-26)**, made a process kill during a transaction harmless on both layouts (single-file undo log and directory `batch.commit` journal, #930), accepted SQL Server's covering-index DDL (`INCLUDE`, #931) and read `NULLS FIRST|LAST` / `COLLATE` in a grouped `ORDER BY`.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.23 (2027-01-01)**, was an issue-care, reliability and documentation release fixing #1181–#1184 and #1186–#1222 and auditing the documentation.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

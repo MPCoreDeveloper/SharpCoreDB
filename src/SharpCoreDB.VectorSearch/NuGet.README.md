@@ -1,19 +1,20 @@
-# SharpCoreDB.VectorSearch 2.3.23
+# SharpCoreDB.VectorSearch 2.3.24
 
-> Current package version **2.3.23**; the release notes below describe the version they name.
+> Current package version **2.3.24**; the release notes below describe the version they name.
 **SIMD-Accelerated Vector Similarity Search**
 
 Semantic search and similarity matching **50-100x faster than SQLite** using HNSW indexing and SIMD acceleration.
 
-## Patch updates in v2.3.23
+## Patch updates in v2.3.24
 
--  **Aligned package metadata and version references to the synchronized 2.3.23 release line.**
--  Inherits the core 2.3.23 changes: the #1181?#1222 issue sweep (Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC and shard validation, backup snapshot re-keying/atomic copies, Serilog ownership, Functional SQL predicates, analytics overflow, tokenizer fixes, Error equality, password-hasher empty hash, file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, NetworkServer gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator) and the documentation audit.
+-  **Quantized SIMD kernels (#1255)**: `QuantizedDotProduct` int8/uint8 dot products with AVX-VNNI/AVX-512 VNNI/SVE2 tiers and `BinaryQuantizer` SVE2/NEON popcount kernels ([docs/performance/SIMD_VNNI_SVE2.md](../../docs/performance/SIMD_VNNI_SVE2.md))
+-  **Aligned package metadata and version references to the synchronized 2.3.24 release line.**
+-  Inherits the core 2.3.24 changes: the single-file FullSync and directory meta.dat durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity and faster catalog reads, plus the optional new capabilities - automatic maintenance (#1272), secure change notifications (#1230), cross-node fan-out (#1244), the EventSourcing/Projections change-feed bridge (#1250), DELETE slot reuse (#1260) and SIMD VNNI/SVE2 kernels (#1255).
 -  No public API removed and no breaking change from 2.3.16.
 
 ## Features
 
--  Inherits the engine changes of SharpCoreDB v2.3.23
+-  Inherits the core 2.3.24 changes: the single-file FullSync and directory meta.dat durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity and faster catalog reads, plus the optional new capabilities - automatic maintenance (#1272), secure change notifications (#1230), cross-node fan-out (#1244), the EventSourcing/Projections change-feed bridge (#1250), DELETE slot reuse (#1260) and SIMD VNNI/SVE2 kernels (#1255).
 -  Phase 8 complete: HNSW-accelerated semantic search
 -  50-100x faster than SQLite
 -  NativeAOT compatible
@@ -51,12 +52,12 @@ Semantic search and similarity matching **50-100x faster than SQLite** using HNS
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.VectorSearch --version 2.3.23
+dotnet add package SharpCoreDB.VectorSearch --version 2.3.24
 ```
 
-**Requires:** SharpCoreDB v2.3.23+
+**Requires:** SharpCoreDB v2.3.24+
 
 ---
 
-**Version:** 2.3.23 | **Status:**  Production Ready | **Phase:** 8 Complete
+**Version:** 2.3.24 | **Status:**  Production Ready | **Phase:** 8 Complete
 

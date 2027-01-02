@@ -1,13 +1,13 @@
-# SharpCoreDB.CQRS Quickstart (v2.3.23)
+# SharpCoreDB.CQRS Quickstart (v2.3.24)
 
 This quickstart shows the fastest way to run CQRS + outbox dispatch with `SharpCoreDB.CQRS` on the current .NET 11 / C# 15 line.
 
 ## 1) Install
 
 ```bash
-dotnet add package SharpCoreDB.CQRS --version 2.3.23
-dotnet add package SharpCoreDB.EventSourcing --version 2.3.23
-dotnet add package SharpCoreDB.Projections --version 2.3.23
+dotnet add package SharpCoreDB.CQRS --version 2.3.24
+dotnet add package SharpCoreDB.EventSourcing --version 2.3.24
+dotnet add package SharpCoreDB.Projections --version 2.3.24
 ```
 
 ## 2) Define a command and handler

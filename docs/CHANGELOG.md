@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.24] - 2027-01-02
+
+A reliability and feature release on the .NET 11 / C# 15 line. The two p1 data-loss issues reported after 2.3.23
+are fixed — single-file `FullSync` statements are now durable flush points (#1287) and directory metadata is
+replaced atomically (#1289) — together with the chaos/differential SQLite findings, and the line adds optional
+change notifications, cross-node fan-out, the EventSourcing/CQRS change-feed bridge, automatic maintenance,
+DELETE slot reuse and SIMD VNNI/SVE2 kernels.
+
 ### Added
 
 - **DELETE slot reuse and PageBased UPDATE evaluation (epic [#1260](https://github.com/MPCoreDeveloper/SharpCoreDB/issues/1260),

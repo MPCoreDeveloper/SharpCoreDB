@@ -1,6 +1,6 @@
 # SharpCoreDB SCDB - Production Deployment Guide
 
-**Version:** 2.3.23
+**Version:** 2.3.24
 **Last Updated:** 2026-12-30  
 **Target:** Production environments
 
@@ -46,7 +46,7 @@ This guide covers deploying SharpCoreDB with the **SCDB (SharpCore DataBase)** s
 dotnet --version  # Should show 11.0 or higher
 
 # NuGet Package
-dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB --version 2.3.24
 ```
 
 The 2.0.x servicing line on `release/v2.0` targets .NET 10 instead; match the runtime to the package
@@ -704,7 +704,7 @@ Before going live:
 ---
 
 **Last Updated:** 2026-12-30  
-**Version:** 2.3.23 (single-file format v2 - see [`README.md`](./README.md) and
+**Version:** 2.3.24 (single-file format v2 - see [`README.md`](./README.md) and
 [`../CHANGELOG.md`](../CHANGELOG.md))
 
 🎉 **You're ready for production!**

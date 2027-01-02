@@ -1,4 +1,4 @@
-# SharpCoreDB Binary Protocol Specification (v2.3.23)
+# SharpCoreDB Binary Protocol Specification (v2.3.24)
 
 **Protocol Version:** 1.0  
 **Compatible With:** PostgreSQL Wire Protocol (extended)  

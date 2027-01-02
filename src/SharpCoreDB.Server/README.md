@@ -2,8 +2,14 @@
 
 Network database server package for `SharpCoreDB`.
 
-**Version:** `v2.3.23`
+**Version:** `v2.3.24`
 **Package:** `SharpCoreDB.Server`
+
+## Patch updates in v2.3.24
+
+-  **Change notifications and cross-node fan-out**: the optional, off-by-default change notification service (`Notifications:Enabled`) delivers commit-time changes over gRPC streaming, HTTPS WebSocket and PostgreSQL-wire `scdb_changes_<table>` NOTIFY channels with resume tokens, and TLS-only peer fan-out propagates changes across nodes (#1230-#1249).
+-  **Catalog reads of wide schemas no longer time out** — parser, hash-join and correlated-subquery improvements answer `pg_attribute`/`pg_class` probes for many tables in linear time.
+-  Inherits the core 2.3.24 durability fixes (#1287, #1289) and the synchronized 2.3.24 release line.
 
 ## Patch updates in v2.3.23
 
@@ -18,9 +24,9 @@ Network database server package for `SharpCoreDB`.
 - JWT auth, RBAC, TLS 1.2+, optional mTLS
 - Multi-database hosting and production operations support
 
-## Changes in v2.3.23
+## Changes in v2.3.24
 
-- Package/docs synchronized to `v2.3.23`
+- Package/docs synchronized to `v2.3.24`
 - Documentation aligned to production server capabilities
 - Companion client/SDK guidance updated for current release line
 
@@ -38,8 +44,8 @@ docker run -p 5001:5001 -p 8443:8443 ghcr.io/mpcoredeveloper/sharpcoredb-server:
 The packable server-side libraries are:
 
 ```bash
-dotnet add package SharpCoreDB.Server.Core --version 2.3.23
-dotnet add package SharpCoreDB.Server.Protocol --version 2.3.23
+dotnet add package SharpCoreDB.Server.Core --version 2.3.24
+dotnet add package SharpCoreDB.Server.Protocol --version 2.3.24
 ```
 
 ## Documentation
