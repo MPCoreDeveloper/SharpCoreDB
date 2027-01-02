@@ -1,6 +1,6 @@
 # OpenAI Integration Guide for GraphRAG
 
-**SharpCoreDB.Graph.Advanced v2.3.23**
+**SharpCoreDB.Graph.Advanced v2.3.24**
 **Integration:** OpenAI Embeddings API  
 **Time to Complete:** 20 minutes
 

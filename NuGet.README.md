@@ -24,7 +24,7 @@ If you mainly need unencrypted SQLite on a single process, SQLite remains the sm
 ## Quick start
 
 ```bash
-dotnet add package SharpCoreDB --version 2.3.23
+dotnet add package SharpCoreDB --version 2.3.24
 ```
 
 ```csharp
@@ -101,15 +101,17 @@ Each package has its own `README.md` and `NuGet.README.md` under `src/`.
 
 ## Current release
 
-**v2.3.23 (2027-01-01)** — the .NET 11 / C# 15 line on `master`.
+**v2.3.24 (2027-01-02)** — the .NET 11 / C# 15 line on `master`.
 
-An issue-care, reliability and documentation release:
+A reliability and feature release:
 
-- **Issue sweep (#1181–#1184, #1186–#1222)** — Graph edge-table traversal and GraphRAG validation/idempotent init, FullTextIndex duplicate ids, distributed 2PC prepare/commit and shard validation, backup snapshot re-keying/counts and atomic temporary-target copies, Serilog sink database ownership, Functional SQL predicates, analytics floating-point/overflow aggregates, tokenizer fixes, `Error` equality, password-hasher empty-hash handling, single-file truncation validation, outbox payload-hash ids and shared retry validation, in-memory event-store validation, projection runtime names, directory single-writer enforcement, Provider.Sync metadata/PK mapping and killed-sync recovery, protocol deduplication, backup client integrity/kind parsing, `NetworkServer` gRPC-port guard, ADO.NET factory auto-registration, EF Core concurrency tokens and FluentMigrator SQLite generator.
-- **Documentation audit** — active docs, package READMEs and examples now describe resolved behaviour instead of old shortcomings; historical records remain dated.
-- **Validation** — all 38 issues (#1181–#1222) are closed; CI (Windows/macOS/Ubuntu Build and Test, Coverage, Locale, Server Compatibility Smoke, CodeQL, Codecov patch) and SonarCloud are green.
+- **Crash durability fixes (p1)** — single-file `FullSync` statements are now durable flush points (#1287) and directory metadata is written through an atomic temporary-file replace, so a process kill can no longer leave `meta.dat` empty (#1289); both fixes were confirmed by the reporter across kill matrices.
+- **Change notifications and event streaming** — an opt-in, off-by-default server change feed with gRPC, WebSocket and PostgreSQL-wire subscriptions, resume tokens and `scdb_changes_<table>` NOTIFY channels (#1230–#1243), TLS-only cross-node fan-out (#1244–#1249), and the EventSourcing/CQRS/Projections change-feed bridge with persistent checkpoints and projection rebuild (#1250–#1254).
+- **Storage and maintenance** — opt-in DELETE slot reuse (`DatabaseConfig.EnableSlotReuse`, 11.23x/11.57x churn throughput, zero file growth; #1260–#1264), optional automatic maintenance with guarded full/incremental VACUUM and adaptive index maintenance plans (#1267–#1272), and a parser/hash-join/correlated-subquery pass so catalog reads of many tables no longer time out.
+- **SIMD kernels** — quantized int8/uint8 dot-product kernels for AVX-VNNI, AVX-512 VNNI and ARM64 SVE2 `SDOT`/`UDOT`, plus an SVE2/NEON binary Hamming kernel (#1255).
+- **SQL details** — chaos/differential SQLite fixes (#1274–#1280, #1285–#1286) and single-file concurrent flush integrity.
 
-See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.22 (2026-12-29)**, delivered PostgreSQL-wire TLS/password authentication and SCRAM-SHA-256, RBAC/database grants and RLS-safe catalog routing, SQL/JSON, EF Core 11 provider parity, DiskANN/vector-index work, covering/filtered indexes and broader SQLite/T-SQL parity.
+See [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for the full record and [`ROADMAP.md`](ROADMAP.md) for direction. The previous release, **v2.3.23 (2027-01-01)**, was an issue-care, reliability and documentation release fixing #1181–#1184 and #1186–#1222 and auditing the documentation.
 
 The v2.0 line remains parked on the `release/v2.0` branch for net10.0 consumers.
 

@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**Last updated: 2.3.23 · 2027-01-01 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
+**Last updated: 2.3.24 · 2027-01-02 · Maintained by [@MPCoreDeveloper](https://github.com/MPCoreDeveloper)**
 
 </div>
 
@@ -205,6 +205,15 @@ durability suite under concurrent writes (#913), advisory locks including shared
 - ✅ **2.3.5 (2026-12-05)** — the **#563** fix: an abandoned session no longer leaves the storage transaction
   open — every session-removal path rolls it back, and a reaper now runs the expiry sweep that nothing
   scheduled before.
+
+### v2.3.24 - durability fixes, change notifications and automatic maintenance (2027-01-02)
+
+- **Crash durability (p1)** Single-file `FullSync` statements are durable flush points (#1287) and directory whole-file metadata writes use an atomic temporary-file replace, so a kill can no longer leave `meta.dat` empty (#1289); single-file flush serializes with statements; both fixes were confirmed by the reporter across kill matrices.
+- **Change notifications and streaming** Opt-in server change notifications with gRPC/WebSocket/PostgreSQL-wire subscriptions, resume tokens and `scdb_changes_<table>` NOTIFY channels (#1230–#1243), TLS-only cross-node fan-out (#1244–#1249) and the EventSourcing/CQRS/Projections change-feed bridge (#1250–#1254).
+- **Storage, maintenance and search** Opt-in DELETE slot reuse with PageBased metrics (#1260–#1264), optional automatic maintenance with guarded VACUUM and adaptive index plans (#1267–#1272), faster catalog reads for wide schemas, and SIMD VNNI/SVE2 quantized kernels (#1255).
+- **SQL details** Chaos/differential SQLite fixes (#1274–#1280, #1285–#1286) and the JS client `glob` security bump.
+
+Notes: [`docs/CHANGELOG.md`](docs/CHANGELOG.md) - `[2.3.24]`.
 
 ### v2.3.23 - issue sweep and documentation audit (2027-01-01)
 
@@ -543,9 +552,9 @@ chained `FULL`/`LEFT OUTER` join, an `ON` literal) while the unknown-column rule
   `ShardRoundTripTests`, `ShardLexicalTests`, `ShardGraphTests` and `ShardProbeTests`; VectorSearch suite 372/0.
   Not included (separate follow-ups): catalog/GC, tenant-scope prefixing beyond the store root, remote stores.
 
-### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.23)
+### .NET 11 / C# 15 line — shipped (v2.1, current line 2.3.24)
 >> **Branch model:** **`master` is the net11.0 / C# 15 line** (promoted 2026-10-10 —
->> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.23**. The v2.0 stable packages stay on
+>> see `docs/net11/PROMOTION_TO_MAIN.md`), currently **2.3.24**. The v2.0 stable packages stay on
 >> **net10.0 / C# 14**, parked on `release/v2.0` and built by `ci-net10.yml`.
 
 - ✅ Runtime Async enabled on **every** net11.0 project (one definition in `Directory.Build.targets`)

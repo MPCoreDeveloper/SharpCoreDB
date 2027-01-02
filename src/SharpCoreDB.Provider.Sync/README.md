@@ -2,8 +2,13 @@
 
 Dotmim.Sync provider package for `SharpCoreDB`.
 
-**Version:** `v2.3.23`
+**Version:** `v2.3.24`
 **Package:** `SharpCoreDB.Provider.Sync`
+
+## Patch updates in v2.3.24
+
+-  **Inherits the core 2.3.24 changes**: single-file `FullSync` and directory `meta.dat` durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity, faster catalog reads, and the optional automatic maintenance, change notifications, cross-node fan-out, change-feed bridge, DELETE slot reuse and SIMD VNNI/SVE2 kernels.
+-  Aligned package metadata and version references to the synchronized 2.3.24 release line.
 
 ## Patch updates in v2.3.23
 
@@ -17,16 +22,16 @@ Dotmim.Sync provider package for `SharpCoreDB`.
 - Sync metadata/schema support for SharpCoreDB
 - Builder/adaptor abstractions for sync pipelines
 
-## Changes in v2.3.23
+## Changes in v2.3.24
 
-- Package/docs synchronized to `v2.3.23`
+- Package/docs synchronized to `v2.3.24`
 - Documentation aligned with current provider components
 - Guidance updated for modern sync and local-first scenarios
 
 ## Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.23
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.24
 ```
 
 ## Documentation

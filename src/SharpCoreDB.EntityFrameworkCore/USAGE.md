@@ -1,6 +1,6 @@
 # SharpCoreDB.EntityFrameworkCore - Usage Guide
 
-**Version:** `v2.3.23`
+**Version:** `v2.3.24`
 **Target:** `.NET 11` / `C# 15`
 
 This guide focuses on the maintained EF Core provider workflow for SharpCoreDB.
@@ -8,7 +8,7 @@ This guide focuses on the maintained EF Core provider workflow for SharpCoreDB.
 ## Install
 
 ```bash
-dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.23
+dotnet add package SharpCoreDB.EntityFrameworkCore --version 2.3.24
 dotnet add package Microsoft.EntityFrameworkCore.Design
 ```
 

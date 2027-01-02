@@ -1,9 +1,9 @@
-# SharpCoreDB v2.3.23 Manual
+# SharpCoreDB v2.3.24 Manual
 
-> **SharpCoreDB v2.3.23 — performance-first.** An embedded, encrypted, SIMD-accelerated database
+> **SharpCoreDB v2.3.24 — performance-first.** An embedded, encrypted, SIMD-accelerated database
 > engine and production gRPC server for .NET 11 / C# 15.
 >
-> Version 2.3.23 · MIT License · [GitHub](https://github.com/MPCoreDeveloper/SharpCoreDB)
+> Version 2.3.24 · MIT License · [GitHub](https://github.com/MPCoreDeveloper/SharpCoreDB)
 
 ---
 
@@ -46,7 +46,7 @@ the [`docs/`](../INDEX.md) tree and are linked from the relevant chapters.
 
 | Mark | Meaning |
 |------|---------|
-| ✅ | Fully supported in the current line (v2.3.23) |
+| ✅ | Fully supported in the current line (v2.3.24) |
 | ⚡ | Performance-relevant API — see the [Performance Guide](performance.md) |
 | 🧩 | Optional package (separate NuGet) |
 
@@ -69,7 +69,8 @@ the [`docs/`](../INDEX.md) tree and are linked from the relevant chapters.
 
 | Version | Highlights |
 |---------|-----------|
-| **2.3.23** | **Current release** — PostgreSQL-wire security/TLS/SCRAM/RBAC, SQL/JSON and SQLite parity, EF Core 11 provider parity, DiskANN/covering/filtered indexes; fair-PK INSERT/READ/UPDATE/DELETE provisional paired medians 1.14x/1.04x/1.09x/1.79x vs same-run SQLite on the NOISY ARM64 box (`performance.md` §7.1/§7.14). |
+| **2.3.24** | **Current release** — crash-durability fixes for single-file `FullSync` and directory `meta.dat` (#1287, #1289); opt-in server change notifications with gRPC/WebSocket/PostgreSQL-wire subscriptions, TLS cross-node fan-out and the EventSourcing/CQRS/Projections change-feed bridge; automatic maintenance, DELETE slot reuse and SIMD VNNI/SVE2 kernels; chaos/differential SQLite fixes and faster catalog reads. |
+| 2.3.23 | Issue sweep (#1181–#1222) and documentation audit; PostgreSQL-wire security, SQL/JSON and EF Core 11 parity (2.3.22); fair-PK INSERT/READ/UPDATE/DELETE provisional paired medians 1.14x/1.04x/1.09x/1.79x (`performance.md` §7.1/§7.14). |
 | 2.3.14–2.3.21 | Fair-PK CRUD parity, crash-atomic transactions, concurrent writers (MVCC), schema/metadata contract, security hardening |
 | **2.0.0** | **Performance-first release.** Zero-allocation `StructRow` reads, zero-reparse point-lookup fast path, SIMD numeric scan filtering, Native AOT readiness, allocation reduction, compiled regexes, cached DI. See the [Performance Guide](performance.md) for measured results (point reads **beat SQLite**; all operations **beat LiteDB**). |
 | 1.9.x | WHERE IN regression fix, EF Core provider hardening, functional adapters, SonarCloud onboarding |

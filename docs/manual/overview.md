@@ -1,6 +1,6 @@
 # 2. Feature Overview
 
-> Everything SharpCoreDB ships in v2.3.23, organized by area. Each item links to the deep-dive docs.
+> Everything SharpCoreDB ships in v2.3.24, organized by area. Each item links to the deep-dive docs.
 
 ---
 
@@ -11,6 +11,8 @@
 | Directory & single-file storage | `DirectoryStorageProvider` (default) and `.scdb` single-file (block-based, compressed metadata) | [`docs/storage/README.md`](../storage/README.md) |
 | Append-only engine | Highest-throughput sequential writes for bulk loads | [`docs/storage/STORAGE_MODE_GUIDANCE.md`](../storage/STORAGE_MODE_GUIDANCE.md) |
 | Page-based engine | In-place updates for OLTP workloads | same |
+| DELETE slot reuse (opt-in) | `DatabaseConfig.EnableSlotReuse` recycles exact-size deleted append-only slots with no on-disk format change (default off) | [`docs/performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md`](../performance/SPEC026_SLOT_REUSE_PAGEBASED_VERDICT.md) |
+| Automatic maintenance (opt-in) | `AutoVacuum`/`AutoVacuumMode`/`FragmentationThreshold` after a durable flush, guarded full/incremental VACUUM, crash recovery, `AdaptiveIndexManager` maintenance plans | [`docs/scdb/PRODUCTION_GUIDE.md`](../scdb/PRODUCTION_GUIDE.md) |
 | Columnar storage | SIMD-accelerated analytics, per-table `STORAGE = COLUMNAR` | [`docs/analytics/README.md`](../analytics/README.md) |
 | ACID + WAL | Transactions, crash recovery, group-commit WAL, batched durability | [`docs/storage/README.md`](../storage/README.md) |
 | AES-256-GCM encryption | Encrypted metadata + data; encrypted single-file or per-record at rest | [`docs/storage/README.md`](../storage/README.md) |
@@ -50,6 +52,7 @@ See [Data Modeling](data-modeling.md) and [`docs/serialization/README.md`](../se
 - **B-tree index** — range scans, `BETWEEN`, `ORDER BY` optimization
 - **Expression index**, **partial index**, **unique index**
 - **Adaptive index manager** — picks hash vs B-tree based on query shape
+- **`ALTER INDEX … REBUILD | REORGANIZE`** — executes the rebuild hook on directory tables (2.3.24)
 
 See [Indexing](indexing.md) and [`docs/internals/OPTIMIZER_ARCHITECTURE.md`](../internals/OPTIMIZER_ARCHITECTURE.md).
 
@@ -58,6 +61,7 @@ See [Indexing](indexing.md) and [`docs/internals/OPTIMIZER_ARCHITECTURE.md`](../
 - **Columnar SIMD analytics** — SUM/AVG/MIN/MAX on millions of rows in milliseconds
   (`Vector128/256/512`, AVX2/AVX-512/NEON with scalar fallback)
 - **Vector search** — HNSW index, SIMD distance kernels, 10M+ vector workloads
+- **Quantized SIMD kernels (2.3.24)** — `QuantizedDotProduct` int8/uint8 dot products (AVX-VNNI/AVX-512 VNNI/ARM64 SVE2) and SVE2/NEON binary Hamming kernels ([SIMD VNNI/SVE2](../performance/SIMD_VNNI_SVE2.md))
 - **GraphRAG** — community detection (Louvain, LPA), centrality (degree/betweenness/eigenvector),
   subgraph analysis, hybrid graph + vector retrieval
 - **Graph traversal** — BFS, DFS, bidirectional, A* pathfinding
@@ -77,6 +81,8 @@ See [`docs/features/README.md`](../features/README.md) and `src/SharpCoreDB/Time
 - gRPC over HTTP/2 + HTTP/3, REST, binary TCP, WebSocket streaming
 - JWT + optional mTLS, RBAC (Admin/Writer/Reader), rate limiting, connection pooling
 - Multitenancy, system databases (`master`, `msdb`, `tempdb`), Prometheus metrics, health checks
+- Optional change notifications (2.3.24) — commit-time gRPC streaming, HTTPS WebSocket and PostgreSQL-wire `scdb_changes_<table>` NOTIFY subscriptions with filters, resume tokens and backpressure ([`server/CHANGE_NOTIFICATIONS.md`](../server/CHANGE_NOTIFICATIONS.md))
+- Optional cross-node fan-out (2.3.24) — TLS peer-to-peer change propagation with origin/commit-sequence de-duplication ([`server/CROSS_NODE_FAN_OUT.md`](../server/CROSS_NODE_FAN_OUT.md))
 - Deployable as Docker container, Windows service, systemd, launchd
 
 See [Server Mode](server.md) and [`docs/server/README.md`](../server/README.md).
@@ -89,10 +95,11 @@ See [Server Mode](server.md) and [`docs/server/README.md`](../server/README.md).
 - **YesSql / OrchardCore** provider
 - **Dotmim.Sync** bidirectional sync provider
 - **EventSourcing, Projections, CQRS, Distributed** architecture packages
+- **Change-feed bridge (2.3.24)** — EventSourcing/Projections adapters consume the server change feed with persistent checkpoints and projection catch-up/rebuild ([`cqrs/CHANGE_FEED_BRIDGE.md`](../cqrs/CHANGE_FEED_BRIDGE.md))
 
 See [Providers & Adapters](providers.md) and [Architecture Packages](ecosystem.md).
 
-## 2.9 Performance (v2.3.23 provisional fair-PK headline)
+## 2.9 Performance (v2.3.24 provisional fair-PK headline)
 
 Fair-PK comparative harness, product-default **encrypted** arm vs same-run SQLite, warm-up + median of three
 16-rep runs on a **NOISY ARM64 box** (paired medians, provisional; ranges and caveats in the

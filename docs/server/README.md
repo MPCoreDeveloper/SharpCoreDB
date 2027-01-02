@@ -2,7 +2,7 @@
 
 SharpCoreDB Server turns SharpCoreDB into a **real network database server** for .NET 11.
 
-**Version line:** `v2.3.23` (`master`, net11.0 / C# 15)
+**Version line:** `v2.3.24` (`master`, net11.0 / C# 15)
 
 ## Highlights
 
@@ -10,6 +10,7 @@ SharpCoreDB Server turns SharpCoreDB into a **real network database server** for
 - Multi-database hosting with system-database security model
 - JWT/RBAC baseline with optional mTLS hardening
 - Production operations guidance for health, metrics, and deployment
+- Optional change notifications and TLS cross-node fan-out (2.3.24)
 
 ## What Server Mode Means
 
@@ -52,6 +53,8 @@ For complete production installation instructions, see `INSTALLATION.md`.
 ## Eventing and Stream Model
 
 - `EVENT_STREAM_MODEL_FINAL.md`
+- `CHANGE_NOTIFICATIONS.md` — optional change notification service (gRPC/WebSocket/PostgreSQL-wire `scdb_changes_<table>`, resume tokens, backpressure)
+- `CROSS_NODE_FAN_OUT.md` — optional TLS peer-to-peer change notification fan-out
 
 ## Maintenance Note
 

@@ -1,9 +1,14 @@
-# SharpCoreDB.Provider.Sync 2.3.23
+# SharpCoreDB.Provider.Sync 2.3.24
 
-> Current package version **2.3.23**; the release notes below describe the version they name.
+> Current package version **2.3.24**; the release notes below describe the version they name.
 **Dotmim.Sync Provider for SharpCoreDB**
 
 Bidirectional synchronization with SQL Server, PostgreSQL, MySQL, and SQLite - Phase 10.1 complete with enterprise conflict resolution.
+
+## Patch updates in v2.3.24
+
+-  **Inherits the core 2.3.24 changes**: single-file `FullSync` and directory `meta.dat` durability fixes (#1287, #1289), chaos/differential SQLite fixes (#1274-#1280, #1285-#1286), single-file concurrent flush integrity, faster catalog reads, and the optional automatic maintenance, change notifications, cross-node fan-out, change-feed bridge, DELETE slot reuse and SIMD VNNI/SVE2 kernels.
+-  Aligned package metadata and version references to the synchronized 2.3.24 release line.
 
 ## Patch updates in v2.3.23
 
@@ -69,12 +74,12 @@ Console.WriteLine($"Synced {result.TotalChangesDownloaded} changes from cloud");
 ##  Installation
 
 ```bash
-dotnet add package SharpCoreDB.Provider.Sync --version 2.3.23
+dotnet add package SharpCoreDB.Provider.Sync --version 2.3.24
 ```
 
-**Requires:** SharpCoreDB v2.3.23+, Dotmim.Sync.Core v1.3.0+
+**Requires:** SharpCoreDB v2.3.24+, Dotmim.Sync.Core v1.3.0+
 
 ---
 
-**Version:** 2.3.23 | **Status:**  Production Ready | **Phase:** 10.1 Complete
+**Version:** 2.3.24 | **Status:**  Production Ready | **Phase:** 10.1 Complete
 

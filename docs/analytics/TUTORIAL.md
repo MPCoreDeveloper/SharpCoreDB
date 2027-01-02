@@ -1,11 +1,11 @@
 # Analytics Engine - Complete Tutorial
 
-**Version:** 2.3.23
+**Version:** 2.3.24
 
 > **Status (2026-12-15, labels refreshed 2026-12-30): historical tutorial — read the note in [`README.md`](README.md) first.** The aggregate and window
 > functions it demonstrates are the **C# API** of `SharpCoreDB.Analytics`; the `SELECT … STDDEV(…)` / `OVER (…)` SQL it
 > shows is **not** evaluated by the SQL engine (measured 2026-12-15). Install snippets below now use the current
-> `2.3.23` package line. The SQL aggregates the engine does evaluate are `COUNT`, `SUM`, `AVG`,
+> `2.3.24` package line. The SQL aggregates the engine does evaluate are `COUNT`, `SUM`, `AVG`,
 > `MIN`, `MAX`, `GROUP_CONCAT` and `STRING_AGG` — [`../manual/query.md`](../manual/query.md) §6.3.
 
 ## Table of Contents
@@ -29,8 +29,8 @@ Create a new console application:
 ```bash
 dotnet new console -n AnalyticsDemo
 cd AnalyticsDemo
-dotnet add package SharpCoreDB --version 2.3.23
-dotnet add package SharpCoreDB.Analytics --version 2.3.23
+dotnet add package SharpCoreDB --version 2.3.24
+dotnet add package SharpCoreDB.Analytics --version 2.3.24
 ```
 
 ### Dependency Injection Setup

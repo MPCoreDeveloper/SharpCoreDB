@@ -1,6 +1,6 @@
-# SharpCoreDB Admin Tooling & Adoption Guide (v2.3.23)
+# SharpCoreDB Admin Tooling & Adoption Guide (v2.3.24)
 
-**Version:** v2.3.23
+**Version:** v2.3.24
 **Audience:** DBAs, developers, DevOps engineers, enterprise evaluators  
 **Last updated:** 2026
 

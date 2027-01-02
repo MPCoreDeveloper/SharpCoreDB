@@ -1,6 +1,6 @@
 # Vector Search — Performance Notes (historical 2.1.0 record)
 
-> **Historical measurement record from SharpCoreDB 2.1.0 (2026-09-13).** It is not a current v2.3.23
+> **Historical measurement record from SharpCoreDB 2.1.0 (2026-09-13).** It is not a current v2.3.24
 > benchmark; for current fair-PK CRUD status see [`docs/manual/performance.md`](../manual/performance.md)
 > §7.1/§7.14. The measurements below remain as the dated vector-search record.
 

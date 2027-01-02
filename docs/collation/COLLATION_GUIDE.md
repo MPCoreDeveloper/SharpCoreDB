@@ -1,6 +1,6 @@
 # Collation Support Guide - Complete Reference
 
-**Version:** 2.3.23
+**Version:** 2.3.24
 **Status:** ✅ Complete (Phases 1-7)  
 **Last Updated:** 2026-12-30  
 
@@ -668,4 +668,4 @@ SELECT 'Café' = 'cafe' COLLATE UNICODE;  -- TRUE (full normalization)
 
 **Status:** ✅ Complete  
 **Last Updated:** 2026-12-30  
-**Version:** 2.3.23
+**Version:** 2.3.24
