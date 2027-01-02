@@ -416,8 +416,8 @@ public sealed class SingleFileFullSyncKillProbe
                 var ackPath = Environment.GetEnvironmentVariable("SCDB_1287_ACK");
                 Assert.False(string.IsNullOrEmpty(ackPath));
                 using (var ack = new StreamWriter(
-                    new FileStream(ackPath!, FileMode.Create, FileAccess.Write, FileShare.ReadWrite),
-                    System.Text.Encoding.UTF8))
+                    new FileStream(ackPath!, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, bufferSize: 0),
+                    new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
                 {
                     ack.AutoFlush = true;
                     File.WriteAllText(sentinel, "reached");
