@@ -20,7 +20,7 @@ internal static partial class CryptoMigrationRunner
     {
         var fullDirectory = System.IO.Path.GetFullPath(directory);
         var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
-        System.IO.File.WriteAllBytes(cryptoPath, BuildDirectoryBootstrap(password, policy, directory));
+        AtomicFile.WriteAllBytes(cryptoPath, BuildDirectoryBootstrap(password, policy, directory));
     }
 
     /// <summary>
@@ -36,19 +36,10 @@ internal static partial class CryptoMigrationRunner
         System.IO.Directory.CreateDirectory(fullDirectory);
         var cryptoPath = System.IO.Path.Combine(fullDirectory, ".crypto");
         var bytes = BuildDirectoryBootstrap(password, policy, directory);
-        try
-        {
-            using var stream = new System.IO.FileStream(
-                cryptoPath,
-                System.IO.FileMode.CreateNew,
-                System.IO.FileAccess.Write,
-                System.IO.FileShare.None);
-            stream.Write(bytes);
-        }
-        catch (System.IO.IOException)
-        {
-            // The directory already has a crypto bootstrap; keep it.
-        }
+
+        // Issue #1289: create the key bootstrap atomically. FileMode.CreateNew left a 0-byte .crypto behind
+        // when the process died before the write finished, and an empty key file blocks every later open.
+        _ = AtomicFile.TryCreate(cryptoPath, bytes);
     }
 
     private static byte[] BuildDirectoryBootstrap(string password, CryptoPolicy policy, string directory)

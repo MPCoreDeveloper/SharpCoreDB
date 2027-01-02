@@ -328,6 +328,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
     {
         string? metaJson;
         bool metaExists;
+        bool metaFileIsEmpty = false;
         // B5: set when auto-migration converts a legacy (1.x) table to the fixed-width layout.
         bool migratedAnyTable = false;
         
@@ -375,8 +376,28 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             System.Diagnostics.Debug.WriteLine($"[Load] Loading metadata from: {metaPath}");
             System.Diagnostics.Debug.WriteLine($"[Load] File exists: {metaExists}");
 #endif
-            
+            if (metaExists)
+            {
+                try
+                {
+                    metaFileIsEmpty = new FileInfo(metaPath).Length == 0;
+                }
+                catch (IOException)
+                {
+                    // The read below reports the missing file; nothing to decide here.
+                }
+            }
+
             metaJson = storage.Read(metaPath);
+        }
+
+        // Issue #1289: a 0-byte meta.dat is a truncated write, not a password problem. Say so explicitly,
+        // and do not fall through to the "new database" path when the metadata is unencrypted either.
+        if (metaExists && metaFileIsEmpty)
+        {
+            throw new InvalidDataException(
+                "The database metadata file 'meta.dat' exists but is empty (0 bytes), so the table definitions " +
+                "cannot be read. The file was not written completely; restore meta.dat from a backup.");
         }
 
         // ✅ CRITICAL: If metadata file exists but cannot be decrypted, abort
@@ -1022,7 +1043,7 @@ public partial class Database : IDatabase, IDisposable, IAsyncDisposable, IUserS
             var newSalt = new byte[CryptoConstants.DATABASE_SALT_SIZE];
             RandomNumberGenerator.Fill(newSalt);
             
-            File.WriteAllBytes(saltFilePath, newSalt);
+            Services.AtomicFile.WriteAllBytes(saltFilePath, newSalt);
             File.SetAttributes(saltFilePath, FileAttributes.Hidden);
             
             return Convert.ToBase64String(newSalt);

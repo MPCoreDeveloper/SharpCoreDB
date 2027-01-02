@@ -209,7 +209,7 @@ public static class DatabaseProbe
         Span<byte> head = stackalloc byte[JsonProbeLength];
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
             int read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
             return LooksLikeJsonObjectPrefix(head[..read]);
         }

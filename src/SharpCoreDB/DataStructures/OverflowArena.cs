@@ -353,18 +353,19 @@ public sealed class OverflowArena : IDisposable, IOverflowArena
             // into the stale path). (No-op by default.)
             _storage.FlushPendingAppends();
 
-            if (File.Exists(_filePath))
+            // Drop cached handles before the swap so the rename can replace the file on Windows (issue #1289).
+            _storage.InvalidateFileHandles(_filePath);
+
+            // Replace the arena in one rename: a kill before it keeps the old arena instead of leaving
+            // the table without one (issue #1289).
+            if (newCache.Count > 0)
+            {
+                File.Move(tempPath, _filePath, overwrite: true);
+            }
+            else if (File.Exists(_filePath))
             {
                 File.Delete(_filePath);
             }
-
-            if (newCache.Count > 0)
-            {
-                File.Move(tempPath, _filePath);
-            }
-
-            // The arena file was REPLACED — cached handles would keep reading the deleted one.
-            _storage.InvalidateFileHandles(_filePath);
 
             lock (_gate)
             {
