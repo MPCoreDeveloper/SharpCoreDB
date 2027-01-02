@@ -91,6 +91,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ulong popcount from 64 bytes. AVX-VNNI/AVX-512 VNNI hardware execution remains unverified
   on the ARM64 verification host and is documented as a hardware-dependent gap.
 
+### Security
+
+- **JS client dependency audit:** bumped the `glob` override in
+  `src/SharpCoreDBServerScriptClients/javascript/sharpcoredb-client/package.json` from `^14.0.6` to
+  `^15.0.21` (lockfile resolved `15.0.21`), resolving Dependabot alerts #659, #660, #663 and #666
+  (GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v, GHSA-ph72-6qx5-m2gq, GHSA-w4g8-mp59-hhc3). `npm audit` reports
+  0 vulnerabilities; `npm test` 16/16, `npm run typecheck` and `npm run build` pass.
+
 ## [2.3.23] - 2027-01-01
 
 An issue-care, reliability and documentation release on the .NET 11 / C# 15 line: issues #1181–#1184 and
